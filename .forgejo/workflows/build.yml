@@ -75,7 +75,7 @@ jobs:
       - name: Scan Dockerfile and compose config
         env:
           # renovate: datasource=docker depName=aquasec/trivy
-          TRIVY_VERSION: "0.76.2"
+          TRIVY_VERSION: "0.77.0"
         run: tar -c Dockerfile docker-compose.yml .trivyignore | docker run --rm -i --entrypoint /bin/sh "aquasec/trivy:${TRIVY_VERSION}" -ec 'mkdir -p /repo && tar -x -C /repo && exec trivy config --exit-code 1 --severity HIGH,CRITICAL --ignorefile /repo/.trivyignore /repo'
 
       - name: Lint and format check
@@ -183,7 +183,7 @@ jobs:
       - name: Scan candidate
         env:
           # renovate: datasource=docker depName=aquasec/trivy
-          TRIVY_VERSION: "0.76.2"
+          TRIVY_VERSION: "0.77.0"
           IMAGE_REF: ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           TRIVY_USERNAME: ${{ vars.REGISTRY_USERNAME }}
           TRIVY_PASSWORD: ${{ secrets.REGISTRY_TOKEN }}
@@ -201,7 +201,7 @@ jobs:
         continue-on-error: true
         env:
           # renovate: datasource=docker depName=aquasec/trivy
-          TRIVY_VERSION: "0.76.2"
+          TRIVY_VERSION: "0.77.0"
           IMAGE_REF: ${{ vars.REGISTRY }}/${{ vars.IMAGE_NAME }}@${{ steps.build.outputs.digest }}
           TRIVY_USERNAME: ${{ vars.REGISTRY_USERNAME }}
           TRIVY_PASSWORD: ${{ secrets.REGISTRY_TOKEN }}
