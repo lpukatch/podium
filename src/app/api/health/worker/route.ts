@@ -28,7 +28,15 @@ export function GET() {
       heartbeatAgeSeconds: heartbeatAge === null ? null : Math.round(heartbeatAge / 1000),
     });
   } catch {
-    return NextResponse.json({ status: 'ok', version: VERSION, worker: 'unknown' });
+    return NextResponse.json(
+      {
+        status: 'unknown',
+        version: VERSION,
+        worker: 'unknown',
+        heartbeatAgeSeconds: null,
+      },
+      { status: 503 },
+    );
   } finally {
     store?.close();
   }
