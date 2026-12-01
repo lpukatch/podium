@@ -32,11 +32,14 @@ function prepareRoute(lockState: LockState) {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.useRealTimers();
   vi.clearAllMocks();
 });
 
 describe('GET /api/health/worker', () => {
   it('reports an active worker and its heartbeat age', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(1_800_000_000_000);
     const store = prepareRoute({ owner: 'worker', heartbeat: Date.now() - 30_000 });
 
     const { GET } = await import('../app/api/health/worker/route');
@@ -101,6 +104,7 @@ describe('GET /api/health/worker', () => {
       version: VERSION,
       worker: 'unknown',
       heartbeatAgeSeconds: null,
+      detail: 'Error: database unavailable',
     });
     expect(Store).toHaveBeenCalledOnce();
   });
@@ -120,6 +124,7 @@ describe('GET /api/health/worker', () => {
       version: VERSION,
       worker: 'unknown',
       heartbeatAgeSeconds: null,
+      detail: 'Error: database locked',
     });
     expect(store.close).toHaveBeenCalledOnce();
   });
