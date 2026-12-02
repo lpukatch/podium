@@ -124,8 +124,10 @@ database is unavailable or locked.
 
 `GET /api/health/worker` reports the worker heartbeat age for operators. It
 reads SQLite, so do not use it for a probe. It requires the token when
-`PODIUM_AUTH_TOKEN` is set. `/api/metrics` also requires the token, so give
-Prometheus the token too. See [Metrics](#metrics) for a scrape job.
+`PODIUM_AUTH_TOKEN` is set. If Podium cannot read the data directory or
+database, it returns HTTP 503 with `worker: "unknown"` and a sanitized
+`detail` field with the failure reason. `/api/metrics` also requires the token,
+so give Prometheus that token. See [Metrics](#metrics) for a scrape job.
 
 **Behind a reverse proxy, say so.** Some proxies forward the browser's `Host`
 header and some replace it with the address they are proxying to — nginx's

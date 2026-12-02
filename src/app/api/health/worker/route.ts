@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { responseErrorText } from '@/lib/error-text';
 import { STALE_LOCK_MS, Store } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 
@@ -27,8 +28,17 @@ export function GET() {
             : 'stale',
       heartbeatAgeSeconds: heartbeatAge === null ? null : Math.round(heartbeatAge / 1000),
     });
-  } catch {
-    return NextResponse.json({ status: 'ok', version: VERSION, worker: 'unknown' });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        status: 'unknown',
+        version: VERSION,
+        worker: 'unknown',
+        heartbeatAgeSeconds: null,
+        detail: responseErrorText(error),
+      },
+      { status: 503 },
+    );
   } finally {
     store?.close();
   }
