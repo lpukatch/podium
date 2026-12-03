@@ -958,9 +958,10 @@ export const STALE_LOCK_MS = 120_000;
  * or two the worker needs to finish. Nothing in the app retries that, so it
  * surfaces as a 500 on a button press with no explanation.
  *
- * Five seconds is far longer than any write here takes (the longest is the
- * restore transaction, which is a few hundred rows) and far shorter than a
- * request timeout, so a genuine deadlock still fails rather than hanging.
+ * Five seconds covers ordinary writes, including a restore of a few hundred
+ * rows, and is shorter than a request timeout. Maintenance VACUUM is the
+ * exception: it holds the write lock for the entire rebuild. If it outlasts
+ * the timeout, a waiting web write can fail with SQLITE_BUSY and return a 500.
  */
 export const BUSY_TIMEOUT_MS = 5_000;
 
@@ -1817,11 +1818,18 @@ export class Store {
         // DELETE leaves pages on SQLite's freelist. Rebuild only when both the
         // absolute and relative waste are substantial; otherwise a routine
         // 15-minute pass could spend time vacuuming a healthy database.
-        this.db.exec('VACUUM');
+        // Keep the temporary copy on disk so a large rebuild does not exhaust
+        // the worker's memory.
+        this.db.pragma('temp_store = FILE');
+        try {
+          this.db.exec('VACUUM');
+        } finally {
+          this.db.pragma('temp_store = MEMORY');
+        }
       }
     } catch (error) {
       // Compaction is best-effort: a busy database must not interrupt a pass.
-      this.warn(`sqlite vacuum failed: ${errorText(error)}`);
+      this.warn(`sqlite compaction failed: ${errorText(error)}`);
     }
   }
 

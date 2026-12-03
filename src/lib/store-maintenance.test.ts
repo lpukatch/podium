@@ -142,9 +142,32 @@ describe('store maintenance cadence', () => {
 
       const freeAfter = db.pragma('freelist_count', { simple: true }) as number;
       expect(freeAfter).toBeLessThan(freeBefore);
+      expect(db.pragma('temp_store', { simple: true })).toBe(2); // MEMORY
     } finally {
       store.close();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { pageCount: 1_000, freePages: 255, belowThreshold: 'free page count' },
+    { pageCount: 2_000, freePages: 299, belowThreshold: 'free ratio' },
+  ])('skips compaction below the $belowThreshold threshold', ({ pageCount, freePages }) => {
+    const store = new Store(':memory:');
+    const db = (store as unknown as { db: Database.Database }).db;
+    const originalPragma = db.pragma.bind(db);
+    vi.spyOn(db, 'pragma').mockImplementation((statement, options) => {
+      if (statement === 'page_count') return pageCount;
+      if (statement === 'freelist_count') return freePages;
+      return originalPragma(statement, options);
+    });
+    const exec = vi.spyOn(db, 'exec');
+
+    try {
+      store.startRun('skip-compaction');
+      expect(exec).not.toHaveBeenCalledWith('VACUUM');
+    } finally {
+      store.close();
     }
   });
 
@@ -154,20 +177,28 @@ describe('store maintenance cadence', () => {
     const db = (store as unknown as { db: Database.Database }).db;
     const originalPragma = db.pragma.bind(db);
     const originalExec = db.exec.bind(db);
+    let vacuumTempStore: unknown;
     vi.spyOn(db, 'pragma').mockImplementation((statement, options) => {
       if (statement === 'page_count') return 2_000;
       if (statement === 'freelist_count') return 300;
       return originalPragma(statement, options);
     });
     vi.spyOn(db, 'exec').mockImplementation((statement) => {
-      if (statement === 'VACUUM') throw new Error('database busy');
+      if (statement === 'VACUUM') {
+        vacuumTempStore = db.pragma('temp_store', { simple: true });
+        throw new Error('database busy');
+      }
       return originalExec(statement);
     });
 
     try {
       expect(() => store.startRun('vacuum-busy')).not.toThrow();
       expect(store.recentRuns(10)).toHaveLength(1);
-      expect(warn).toHaveBeenCalledExactlyOnceWith('sqlite vacuum failed: Error: database busy');
+      expect(vacuumTempStore).toBe(1); // FILE
+      expect(db.pragma('temp_store', { simple: true })).toBe(2); // MEMORY
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'sqlite compaction failed: Error: database busy',
+      );
     } finally {
       store.close();
     }
@@ -183,6 +214,11 @@ describe('store maintenance cadence', () => {
       pragma: 'wal_checkpoint(PASSIVE)',
       busyRow: true,
       warning: 'sqlite wal_checkpoint incomplete: reader or writer still busy (3 of 12 WAL frames)',
+    },
+    {
+      pragma: 'page_count',
+      busyRow: false,
+      warning: 'sqlite compaction failed: Error: database busy',
     },
   ] as const)(
     'reports a $pragma maintenance issue without interrupting the run',
