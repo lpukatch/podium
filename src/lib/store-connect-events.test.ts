@@ -136,6 +136,31 @@ describe('the connect event queue', () => {
     expect(store.connectActivity().summary.lastSyncSuccessAt).not.toBeNull();
   });
 
+  it('resets only the sync error count and counts subsequent failures', () => {
+    const target = {
+      wanted: true,
+      podiumUrl: 'http://podium:3456',
+      dispatcharrUrl: 'http://dispatcharr:9191',
+    };
+    store.recordConnectEvents([row()]);
+    store.recordConnectRejection('stream_switch', 401, 'Missing or wrong Connect token');
+    store.recordConnectSync(target, null);
+    store.recordConnectSync(target, 'Subscription check failed');
+    const before = store.connectActivity();
+
+    store.resetConnectSyncErrors();
+    expect(store.connectActivity()).toEqual({
+      ...before,
+      summary: { ...before.summary, syncErrors: 0 },
+    });
+
+    store.recordConnectSync(target, 'Subscription check still failing');
+    expect(store.connectActivity().summary).toMatchObject({
+      syncErrors: 1,
+      syncError: 'Subscription check still failing',
+    });
+  });
+
   it('upgrades an existing queue without pretending old events were tracked', () => {
     const dir = mkdtempSync(join(tmpdir(), 'podium-connect-upgrade-'));
     try {

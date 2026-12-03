@@ -470,6 +470,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       })
       .filter((entry): entry is RankEntry => entry !== null);
     const ranked = rank(entries, strategy, audioOnly);
+    const blocked = runConsensus || config.PODIUM_AUTO_ASSIGN ? store.assignBlocks(id) : undefined;
 
     let consensusReport: ConsensusReport | undefined;
     const outlierSet = new Set<number>();
@@ -478,6 +479,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
 
     if (runConsensus) {
       const topCandidates = ranked
+        .filter((sId) => !blocked?.has(sId) || current.includes(sId))
         .map((sId) => {
           const res = results.get(sId);
           const job = jobMeta.get(sId);
@@ -569,12 +571,11 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     const removeUnmatched = config.PODIUM_REMOVE_UNMATCHED && unprobedIds.length === 0;
     let assign: AssignOptions | undefined;
     if (config.PODIUM_AUTO_ASSIGN) {
-      const blocked = store.assignBlocks(id);
       assign = {
         eligible: new Set(
           entries
             .filter((entry) => isUsable(entry.result, strategy.weights, audioOnly))
-            .filter((entry) => !blocked.has(entry.streamId))
+            .filter((entry) => !blocked?.has(entry.streamId))
             .map((entry) => entry.streamId),
         ),
         max: config.PODIUM_AUTO_ASSIGN_MAX,
