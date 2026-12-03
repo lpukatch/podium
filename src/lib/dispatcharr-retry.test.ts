@@ -61,4 +61,22 @@ describe('Dispatcharr transient GET retries', () => {
     await expect(client().providers()).rejects.toThrow('aborted');
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it('reports its own timeout separately from cancellation', async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(
+      (_url: string, { signal }: { signal: AbortSignal }) =>
+        new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () =>
+            reject(new DOMException('body aborted', 'AbortError')),
+          );
+        }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const client = new DispatcharrClient('http://dispatcharr', { apiKey: 'test' }, 100);
+    const result = expect(client.providers()).rejects.toMatchObject({ name: 'TimeoutError' });
+    await vi.advanceTimersByTimeAsync(100);
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
 });

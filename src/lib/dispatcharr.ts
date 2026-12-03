@@ -711,7 +711,10 @@ export class DispatcharrClient {
         password: this.auth.password,
       });
       if (!resp.ok) {
-        throw new DispatcharrError(`login failed: ${resp.status} ${await resp.text()}`);
+        throw new DispatcharrError(
+          `login failed: ${resp.status} ${await resp.text()}`,
+          resp.status,
+        );
       }
       const body = (await resp.json()) as { access?: string; refresh?: string };
       if (!body.access) throw new DispatcharrError('login response had no access token');
@@ -751,7 +754,10 @@ export class DispatcharrClient {
 
   private async raw(method: string, path: string, body?: unknown): Promise<Response> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timer = setTimeout(
+      () => controller.abort(new DOMException('Dispatcharr request timed out', 'TimeoutError')),
+      this.timeoutMs,
+    );
     try {
       const response = await fetch(`${this.base}${path}`, {
         method,
@@ -770,6 +776,10 @@ export class DispatcharrClient {
         path === '/proxy/stats/' ||
         path.startsWith('/proxy/ts/status');
       return await boundedResponse(response, bulk ? BULK_RESPONSE_BYTES : CONTROL_RESPONSE_BYTES);
+    } catch (error) {
+      // A body read can report a generic abort instead of the deadline's reason.
+      controller.signal.throwIfAborted();
+      throw error;
     } finally {
       clearTimeout(timer);
     }
@@ -993,6 +1003,7 @@ export class DispatcharrClient {
           0,
           200,
         )}`,
+        resp.status,
       );
     }
     return this.mapChannel((await resp.json()) as ChannelRow);

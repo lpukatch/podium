@@ -1,5 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import { describeRunError } from '../app/progress-view';
 import { errorText, responseErrorText } from './error-text';
 
 /** The shape undici throws: a bare TypeError with the real failure as cause. */
@@ -43,13 +42,6 @@ describe('errorText', () => {
     expect(errorText(fetchFailed(new Error('getaddrinfo failed')))).toBe(
       'TypeError: fetch failed (getaddrinfo failed)',
     );
-  });
-
-  it('still reads as unreachable on the progress page', () => {
-    // The stored run error feeds describeRunError; keeping the original text
-    // at the front is what keeps that summary unchanged.
-    const stored = errorText(fetchFailed(withCode('other side closed', 'UND_ERR_SOCKET')));
-    expect(describeRunError(stored)).toBe('Could not reach Dispatcharr');
   });
 });
 

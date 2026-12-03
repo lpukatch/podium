@@ -38,6 +38,11 @@ import { dirname } from 'path';
 import type { ConnectEventName } from './connect-events';
 import type { ConnectActivity, ConnectDelivery, ConnectSummary } from './connect-status';
 import { errorText } from './error-text';
+import {
+  type PassFailureReason,
+  type PassReliability,
+  passFailureReason,
+} from './pass-reliability';
 import type { ProbeResult, SoakResult } from './probe';
 import type { Leg, StabilityRecord } from './stability';
 import { pickBestVariant, type VariantVerdict, verdictStatus } from './variants';
@@ -136,9 +141,11 @@ CREATE TABLE IF NOT EXISTS runs (
     backlog          INTEGER NOT NULL DEFAULT 0,
     next_due_at      INTEGER,
     oldest_probed_at INTEGER,
-    error            TEXT
+    error            TEXT,
+    failure_reason   TEXT
 );
 CREATE INDEX IF NOT EXISTS runs_started_at ON runs (started_at DESC);
+CREATE INDEX IF NOT EXISTS runs_finished_at ON runs (finished_at) WHERE finished_at IS NOT NULL;
 
 -- Single-row live progress. The worker and the UI are separate processes
 -- sharing this database, so progress goes through SQLite (WAL) rather than
@@ -1032,6 +1039,7 @@ export interface RunRow {
   next_due_at?: number | null;
   oldest_probed_at?: number | null;
   error: string | null;
+  failure_reason: PassFailureReason | null;
 }
 
 export type RunOutcome = 'running' | 'completed' | 'failed' | 'interrupted';
@@ -1104,6 +1112,7 @@ export interface RunUpdate {
   nextDueAt?: number | null;
   oldestProbedAt?: number | null;
   error?: string;
+  failureReason?: PassFailureReason;
 }
 
 /**
@@ -1496,6 +1505,7 @@ export class Store {
       this.db.exec(SCHEMA);
       for (const [table, col] of [
         ['runs', 'outcome TEXT'],
+        ['runs', 'failure_reason TEXT'],
         ['runs', 'unchanged INTEGER NOT NULL DEFAULT 0'],
         ['runs', 'deferred INTEGER NOT NULL DEFAULT 0'],
         ['runs', 'backlog INTEGER NOT NULL DEFAULT 0'],
@@ -2089,6 +2099,7 @@ export class Store {
       ['nextDueAt', 'next_due_at'],
       ['oldestProbedAt', 'oldest_probed_at'],
       ['error', 'error'],
+      ['failureReason', 'failure_reason'],
     ];
     const entries = columnMap
       .filter(([key]) => fields[key] !== undefined)
@@ -2112,7 +2123,8 @@ export class Store {
       const n = fields[key];
       if (typeof n === 'number' && n !== 0) delta[key] = n;
     }
-    if (fields.error) delta.failed = 1;
+    const failed = Boolean(fields.error) || fields.failureReason !== undefined;
+    if (failed) delta.failed = 1;
     this.db.transaction(() => {
       const result = this.db
         .prepare(
@@ -2121,7 +2133,7 @@ export class Store {
         )
         .run(
           Date.now(),
-          fields.error ? 'failed' : 'completed',
+          failed ? 'failed' : 'completed',
           ...entries.map(([, value]) => value as string | number),
           runId,
         );
@@ -2143,7 +2155,10 @@ export class Store {
 
         const lateEntries = entries.filter(
           ([col, value]) =>
-            col !== 'error' && value !== null && (row[col] === null || row[col] === 0),
+            col !== 'error' &&
+            col !== 'failure_reason' &&
+            value !== null &&
+            (row[col] === null || row[col] === 0),
         );
         if (lateEntries.length === 0) return;
 
@@ -3062,6 +3077,54 @@ export class Store {
       failed: row.failed ?? 0,
       interrupted: row.interrupted ?? 0,
     };
+  }
+
+  /** Recent reliability by finish time. Interrupted rows have no known end time. */
+  passReliability(now = Date.now()): PassReliability[] {
+    const rows = this.sql(
+      `WITH windows(days) AS (VALUES (1), (7))
+       SELECT days, COALESCE(outcome, CASE WHEN error IS NULL THEN 'completed' ELSE 'failed' END)
+                      AS result,
+              failure_reason AS reason, COUNT(*) AS count, MAX(finished_at) AS lastAt
+         FROM windows
+         JOIN runs ON finished_at BETWEEN :now - days * 86400000 AND :now
+        WHERE outcome IS NULL OR outcome IN ('completed', 'failed')
+        GROUP BY days, result, reason`,
+    ).all({ now }) as Array<{
+      days: 1 | 7;
+      result: 'completed' | 'failed';
+      reason: string | null;
+      count: number;
+      lastAt: number;
+    }>;
+
+    return ([1, 7] as const).map((days) => {
+      const reasons: PassReliability['reasons'] = {};
+      let completed = 0;
+      let failed = 0;
+      let lastFailureAt: number | null = null;
+      for (const row of rows) {
+        if (row.days !== days) continue;
+        if (row.result === 'completed') {
+          completed += row.count;
+          continue;
+        }
+        const reason = passFailureReason(row.reason);
+        reasons[reason] = (reasons[reason] ?? 0) + row.count;
+        if (reason === 'cancelled') continue;
+        completed += row.count;
+        failed += row.count;
+        lastFailureAt = Math.max(lastFailureAt ?? row.lastAt, row.lastAt);
+      }
+      return {
+        days,
+        completed,
+        failed,
+        failureRate: completed > 0 ? failed / completed : null,
+        lastFailureAt,
+        reasons,
+      };
+    });
   }
 
   /**
