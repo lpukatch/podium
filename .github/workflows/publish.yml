@@ -214,7 +214,7 @@ jobs:
       - name: Promote scanned image
         env:
           # renovate: datasource=docker depName=regclient/regctl
-          REGCTL_VERSION: "v0.11.7"
+          REGCTL_VERSION: "v0.12.0"
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

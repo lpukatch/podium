@@ -229,7 +229,7 @@ jobs:
       - name: Promote scanned image
         env:
           # renovate: datasource=docker depName=regclient/regctl
-          REGCTL_VERSION: "v0.11.7"
+          REGCTL_VERSION: "v0.12.0"
           REGISTRY: ${{ vars.REGISTRY }}
           IMAGE_NAME: ${{ vars.IMAGE_NAME }}
           REGISTRY_USERNAME: ${{ vars.REGISTRY_USERNAME }}
