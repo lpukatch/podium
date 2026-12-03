@@ -94,6 +94,7 @@ export function reconcileSoaks(
 }
 
 interface CheckResult {
+  channelId: number;
   channelName: string;
   probed: number;
   dead: number;
@@ -281,9 +282,11 @@ export function CheckPanel({
   onSoakChannel?: () => void;
   soakNote?: string | null;
 }) {
-  const [result, setResult] = useState<CheckResult | null>(null);
+  const [lastResult, setResult] = useState<CheckResult | null>(null);
+  const result = lastResult?.channelId === channelId ? lastResult : null;
   const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [blocking, setBlocking] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
   // Dropping unclaimed streams is destructive, so it is opt-in per apply.
@@ -369,6 +372,39 @@ export function CheckPanel({
       setError(String(e));
     } finally {
       setApplying(false);
+    }
+  };
+
+  const blockOutlier = async (streamId: number, name: string) => {
+    if (!result) return;
+    if (
+      !window.confirm(
+        `Block ${name} from automatic assignment to ${result.channelName}? If it is on the channel, this also removes it.`,
+      )
+    ) {
+      return;
+    }
+    setBlocking(streamId);
+    setError('');
+    setNote('');
+    try {
+      const resp = await fetch(`/api/unassign/${channelId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ streamId, blockIfAbsent: true }),
+      });
+      const body = await resp.json();
+      if (!resp.ok || body.error) throw new Error(body.error ?? `HTTP ${resp.status}`);
+      // The old proposal may still include the blocked feed.
+      setResult(null);
+      if (shownChannel.current === channelId) {
+        setNote(`${name} is blocked from automatic assignment. Check again for an updated order.`);
+        onApplied();
+      }
+    } catch (e) {
+      if (shownChannel.current === channelId) setError(String(e));
+    } finally {
+      setBlocking(null);
     }
   };
 
@@ -512,7 +548,7 @@ export function CheckPanel({
           <button
             type="button"
             className={`${btn} w-full`}
-            disabled={busy}
+            disabled={busy || applying || blocking !== null}
             onClick={() => void check()}
           >
             {busy ? 'Checking…' : 'Check this channel'}
@@ -520,7 +556,7 @@ export function CheckPanel({
           <div>
             <p className="text-sm text-[var(--color-muted)]">
               Checks this channel's streams immediately and shows the order they imply, next to the
-              order Dispatcharr has now. Nothing is written until you apply.
+              order Dispatcharr has now. Checking does not change the lineup.
             </p>
             <label className="mt-2 flex items-center gap-2 text-xs text-[var(--color-muted)] cursor-pointer">
               <input
@@ -631,7 +667,7 @@ export function CheckPanel({
               <button
                 type="button"
                 className={`${btn} text-xs py-1 px-2`}
-                disabled={busy}
+                disabled={busy || applying || blocking !== null}
                 onClick={() => void check(true)}
               >
                 Check anyway (override policy)
@@ -670,6 +706,16 @@ export function CheckPanel({
                   <li key={o.streamId}>
                     <span className="font-mono">{o.name || `Stream #${o.streamId}`}</span>:
                     similarity score {o.similarityToCluster.toFixed(2)} vs consensus ({o.reason})
+                    <button
+                      type="button"
+                      className="ml-2 rounded border border-[var(--color-line)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-50"
+                      disabled={applying || blocking !== null}
+                      onClick={() =>
+                        void blockOutlier(o.streamId, o.name || `Stream #${o.streamId}`)
+                      }
+                    >
+                      {blocking === o.streamId ? 'Blocking…' : 'Block from auto-assign'}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -897,7 +943,7 @@ export function CheckPanel({
               <button
                 type="button"
                 className={`${btn} border-[var(--color-warn)]`}
-                disabled={applying}
+                disabled={applying || blocking !== null}
                 onClick={() => void apply()}
               >
                 {applying ? 'Applying…' : dropPending ? 'Apply and remove' : 'Apply this order'}

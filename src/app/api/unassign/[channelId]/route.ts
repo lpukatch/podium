@@ -21,6 +21,8 @@ export const dynamic = 'force-dynamic';
  * Group policy is not consulted. It decides when podium may reorder a channel
  * on its own; this is somebody pointing at one stream and saying "not this
  * one", which is the same authority that sets the policy in the first place.
+ * The consensus panel sets blockIfAbsent so the same instruction can cover
+ * a candidate that has not been assigned yet.
  */
 export async function POST(request: Request, context: { params: Promise<{ channelId: string }> }) {
   const { channelId } = await context.params;
@@ -31,7 +33,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
 
   let store: Store | null = null;
   try {
-    const parsed = await readJson<{ streamId?: number }>(request);
+    const parsed = await readJson<{ streamId?: number; blockIfAbsent?: boolean }>(request);
     if (!parsed.ok) {
       return NextResponse.json({ error: parsed.message }, { status: parsed.status });
     }
@@ -67,6 +69,10 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // caller wanted it off the channel and it is off the channel, so this is a
     // success with nothing to write.
     if (order.length === previous.length) {
+      if (body.blockIfAbsent === true) {
+        store = new Store(config.dbPath);
+        store.blockAssignment(id, streamId);
+      }
       noteStreamOrder(id, previous, config.cataloguePath);
       return NextResponse.json({ status: 'unchanged', channelId: id, streamId, order: previous });
     }

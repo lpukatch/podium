@@ -3825,6 +3825,10 @@ export class Store {
     );
   }
 
+  resetConnectSyncErrors(): void {
+    this.sql('UPDATE connect_activity SET sync_errors = 0 WHERE id = 1').run();
+  }
+
   connectActivity(): ConnectActivity {
     const summary = this.sql(`SELECT tracking_since AS trackingSince, accepted, rejected,
       last_received_at AS lastReceivedAt, last_rejected_at AS lastRejectedAt,
