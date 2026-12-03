@@ -997,6 +997,9 @@ export const PROBE_HISTORY_MS = 30 * 86_400_000;
  */
 export const PROBE_HISTORY_PER_STREAM = 100;
 
+const SQLITE_VACUUM_MIN_FREE_PAGES = 256;
+const SQLITE_VACUUM_MIN_FREE_RATIO = 0.15;
+
 export const IDLE_PROGRESS: Progress = {
   runId: null,
   phase: 'idle',
@@ -1779,7 +1782,7 @@ export class Store {
     this.db.close();
   }
 
-  /** Refresh planner stats and checkpoint WAL without making maintenance fragile. */
+  /** Refresh planner stats, checkpoint WAL, and compact significant free space. */
   private maintainDatabase(): void {
     try {
       this.db.pragma('optimize');
@@ -1802,6 +1805,23 @@ export class Store {
     } catch (error) {
       // A later pass can retry if SQLite reports an actual error.
       this.warn(`sqlite wal_checkpoint failed: ${errorText(error)}`);
+    }
+    try {
+      const pageCount = this.db.pragma('page_count', { simple: true }) as number;
+      const freePages = this.db.pragma('freelist_count', { simple: true }) as number;
+      if (
+        freePages >= SQLITE_VACUUM_MIN_FREE_PAGES &&
+        pageCount > 0 &&
+        freePages / pageCount >= SQLITE_VACUUM_MIN_FREE_RATIO
+      ) {
+        // DELETE leaves pages on SQLite's freelist. Rebuild only when both the
+        // absolute and relative waste are substantial; otherwise a routine
+        // 15-minute pass could spend time vacuuming a healthy database.
+        this.db.exec('VACUUM');
+      }
+    } catch (error) {
+      // Compaction is best-effort: a busy database must not interrupt a pass.
+      this.warn(`sqlite vacuum failed: ${errorText(error)}`);
     }
   }
 
