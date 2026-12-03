@@ -140,6 +140,7 @@ export async function GET(request: Request) {
         measureOnly: resolved.measureOnly,
         minResolution: resolved.minResolution ?? null,
         maxResolution: resolved.maxResolution ?? null,
+        preferredAudioLanguage: resolved.preferredAudioLanguage ?? null,
         groupFilter: resolved.groupFilter ?? {},
         channels: channels.length,
         ruled,

@@ -18,8 +18,11 @@ const LABELS = {
 export function ConnectActivityPanel() {
   const [data, setData] = useState<ConnectStatusResponse | null>(null);
   const [error, setError] = useState('');
+  const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState('');
 
   useEffect(() => {
+    if (resetting) return;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout>;
     const controller = new AbortController();
@@ -50,7 +53,20 @@ export function ConnectActivityPanel() {
       controller.abort();
       clearTimeout(timer);
     };
-  }, []);
+  }, [resetting]);
+
+  const resetSyncErrors = async () => {
+    setResetting(true);
+    setResetError('');
+    try {
+      const response = await fetch('/api/connect/status', { method: 'DELETE' });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    } catch {
+      setResetError('Cannot reset the subscription sync error count.');
+    } finally {
+      setResetting(false);
+    }
+  };
 
   return (
     <section
@@ -111,6 +127,19 @@ export function ConnectActivityPanel() {
               </div>
             ))}
           </dl>
+          <button
+            type="button"
+            className="mt-3 rounded-lg border border-[var(--color-line)] px-3 py-1 text-sm hover:border-[var(--color-accent)] disabled:opacity-50"
+            disabled={resetting || data.summary.syncErrors === 0}
+            onClick={() => void resetSyncErrors()}
+          >
+            {resetting ? 'Resetting…' : 'Reset sync error count'}
+          </button>
+          {resetError && (
+            <p role="alert" className="mt-2 text-sm text-[var(--color-bad)]">
+              {resetError}
+            </p>
+          )}
           {data.summary.syncError && (
             <p className="mt-3 text-sm text-[var(--color-bad)]">
               Last sync error ({timestamp(data.summary.lastSyncAt)}): {data.summary.syncError}
@@ -123,8 +152,10 @@ export function ConnectActivityPanel() {
             </p>
           )}
           <p className="mt-4 text-xs text-[var(--color-muted)]">
-            Totals since {timestamp(data.summary.trackingSince)}. Requests blocked before reaching
-            the receiver are not counted. Earlier deliveries cannot be reconstructed.
+            Delivery and receiver totals since {timestamp(data.summary.trackingSince)}. Requests
+            blocked before reaching the receiver are not counted. Earlier deliveries cannot be
+            reconstructed. Resetting the sync error count keeps the latest error and delivery
+            history.
           </p>
           <details className="mt-4" open>
             <summary className="cursor-pointer text-sm font-medium">Recent deliveries</summary>

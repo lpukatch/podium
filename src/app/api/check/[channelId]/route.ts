@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { audioLanguageEvidence } from '@/lib/audio-language';
 import { requireCredentials } from '@/lib/config';
 import { type ConsensusReport, checkStreamConsensus, describeConsensus } from '@/lib/consensus';
 import { DispatcharrClient } from '@/lib/dispatcharr';
@@ -12,7 +13,7 @@ import {
 import { errorText, responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { Mutex } from '@/lib/mutex';
-import { resolveOrdering, withResolutionCeiling, withResolutionFloor } from '@/lib/ordering';
+import { resolveOrdering, withChannelRanking } from '@/lib/ordering';
 import { isInterlaced, type ProbeResult, probe } from '@/lib/probe';
 import { activityOptions, probeProxyBase, probeUserAgent } from '@/lib/probe-routing';
 import { channelResolutionCeiling, channelResolutionFloor } from '@/lib/resolution';
@@ -221,6 +222,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
           channelResolutionFloor(channelFloors(), id, groupPolicy.minResolution) ?? null,
         maxResolution:
           channelResolutionCeiling(channelCeilings(), id, groupPolicy.maxResolution) ?? null,
+        preferredAudioLanguage: groupPolicy.preferredAudioLanguage ?? null,
         rows: [],
         unclaimed: [],
         unprobed: [],
@@ -237,12 +239,13 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     const providerNames = new Map(snap.providers.map((p) => [p.id, p.name]));
     // Same strategy the worker resolves, so the preview matches what it writes --
     // down to this channel's own resolution floor and ceiling.
-    const strategy = withResolutionCeiling(
-      withResolutionFloor(
-        resolveOrdering(ordering(), providerNames, config.PODIUM_MIN_BITRATE_KBPS),
-        channelResolutionFloor(channelFloors(), id, groupPolicy.minResolution),
-      ),
-      channelResolutionCeiling(channelCeilings(), id, groupPolicy.maxResolution),
+    const strategy = withChannelRanking(
+      resolveOrdering(ordering(), providerNames, config.PODIUM_MIN_BITRATE_KBPS),
+      {
+        minResolution: channelResolutionFloor(channelFloors(), id, groupPolicy.minResolution),
+        maxResolution: channelResolutionCeiling(channelCeilings(), id, groupPolicy.maxResolution),
+        preferredAudioLanguage: groupPolicy.preferredAudioLanguage,
+      },
     );
 
     // The courtesy reserve, on the same rule the worker uses (Pacer.laneLimits):
@@ -470,6 +473,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       })
       .filter((entry): entry is RankEntry => entry !== null);
     const ranked = rank(entries, strategy, audioOnly);
+    const blocked = runConsensus || config.PODIUM_AUTO_ASSIGN ? store.assignBlocks(id) : undefined;
 
     let consensusReport: ConsensusReport | undefined;
     const outlierSet = new Set<number>();
@@ -478,6 +482,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
 
     if (runConsensus) {
       const topCandidates = ranked
+        .filter((sId) => !blocked?.has(sId) || current.includes(sId))
         .map((sId) => {
           const res = results.get(sId);
           const job = jobMeta.get(sId);
@@ -569,12 +574,11 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     const removeUnmatched = config.PODIUM_REMOVE_UNMATCHED && unprobedIds.length === 0;
     let assign: AssignOptions | undefined;
     if (config.PODIUM_AUTO_ASSIGN) {
-      const blocked = store.assignBlocks(id);
       assign = {
         eligible: new Set(
           entries
             .filter((entry) => isUsable(entry.result, strategy.weights, audioOnly))
-            .filter((entry) => !blocked.has(entry.streamId))
+            .filter((entry) => !blocked?.has(entry.streamId))
             .map((entry) => entry.streamId),
         ),
         max: config.PODIUM_AUTO_ASSIGN_MAX,
@@ -586,6 +590,13 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         assign.providerOf = new Map(entries.map((entry) => [entry.streamId, entry.providerId]));
         assign.maxPerProvider = config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER;
         assign.prunePerProvider = config.PODIUM_AUTO_ASSIGN_PRUNE_PER_PROVIDER;
+        if (assign.prunePerProvider && strategy.preferredAudioLanguage) {
+          assign.pruneOrder = rank(
+            entries,
+            { ...strategy, preferredAudioLanguage: undefined },
+            audioOnly,
+          );
+        }
       }
     }
     // Read, never advanced: previewing a channel must not start anybody's
@@ -674,6 +685,9 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         interlaced: result ? isInterlaced(result) : false,
         bitrateKbps: result?.bitrateKbps ?? 0,
         videoCodec: result?.videoCodec ?? '',
+        audioLanguageEvidence: strategy.preferredAudioLanguage
+          ? audioLanguageEvidence(result, strategy.preferredAudioLanguage)
+          : undefined,
         error: result?.error ?? '',
         elapsedMs: result?.elapsedMs ?? 0,
         score: result ? score(result, strategy.weights, audioOnly, stability.get(streamId)) : 0,
@@ -757,6 +771,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       minBitrateKbps: strategy.weights.minBitrateKbps,
       minResolution: strategy.weights.minResolution ?? null,
       maxResolution: strategy.weights.maxResolution ?? null,
+      preferredAudioLanguage: strategy.preferredAudioLanguage ?? null,
       channelStability: channelVerdict,
       consensus: consensusReport,
       rows,

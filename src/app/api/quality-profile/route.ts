@@ -89,13 +89,19 @@ export function GET(request: Request) {
     if (fitCache?.key !== cacheKey) {
       const samples = store.qualitySamples();
       const profile = buildProfile(samples, { minSamples, scope });
-      // Pass A's findings are reported; only Pass B's are exported.
       const miner = mineNames(filterInScope(samples, scope), profile.groups, {
         minCarrierSamples: minSamples,
       });
       fitCache = { key: cacheKey, profile, miner };
     }
     const { profile, miner } = fitCache;
+    const body = teamarrRules(profile, {
+      minSamples,
+      pointsPerMbps,
+      minBitrateKbps: config.PODIUM_MIN_BITRATE_KBPS,
+      consolidated: miner.passB.consolidated,
+      discriminating: miner.passA.rules,
+    });
 
     if (url.searchParams.get('format') !== 'teamarr') {
       // `fit` travels with the profile so the Quality tab can dim buckets
@@ -105,16 +111,11 @@ export function GET(request: Request) {
       return NextResponse.json({
         ...profile,
         miner,
+        discriminatingRegex: body.podium.discriminatingRegex,
         fit: { minSamples, pointsPerMbps },
       });
     }
 
-    const body = teamarrRules(profile, {
-      minSamples,
-      pointsPerMbps,
-      minBitrateKbps: config.PODIUM_MIN_BITRATE_KBPS,
-      consolidated: miner.passB.consolidated,
-    });
     return new NextResponse(JSON.stringify(body, null, 2), {
       status: 200,
       headers: {
@@ -186,6 +187,7 @@ export async function POST(request: Request) {
       pointsPerMbps,
       minBitrateKbps: config.PODIUM_MIN_BITRATE_KBPS,
       consolidated: miner.passB.consolidated,
+      discriminating: miner.passA.rules,
     });
     const merged = mergeTeamarrRules(rules, generated.rules);
 

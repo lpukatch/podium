@@ -545,6 +545,22 @@ resolution** on a group, the second menu on a name rule's row, **Maximum
 resolution** in the channel editor — and **Check now** says `(over the 1080p
 cap)` when a stream sank because of it.
 
+#### Preferred audio language
+
+Open a channel group and enter a code such as `es`, `spa`, or `en-GB` in
+**Preferred audio language**. Select **Save language**. To use the usual order
+again, clear the field and save. In `rules.json`, set `preferred_audio_language`
+in the group's entry.
+
+Podium uses the base language, so `en-GB` and `eng` both match English.
+A match on any measured audio track can make up less than 0.05 on the 0–1
+quality scale. Health checks and explicit provider or alias priorities still
+take precedence. The preference does not remove any existing feed.
+
+**Check now** shows the matching track, if any. It also distinguishes an
+untagged or unmeasured track from a feed with tags in other languages.
+Your playback client still chooses which track to play.
+
 ## Re-checking on demand
 
 The freshness target is a floor, not a schedule. "Nothing older than 24 hours"
@@ -1728,9 +1744,9 @@ where nobody labels honestly it fits to nothing. [The name miner](miner.md)
 replaces it with whatever the names actually say. Tokens carried by whole groups
 become one regex that **replaces** those groups' rules — the groups are
 re-emitted at their residual, so nothing is scored twice. Tokens that vary
-*within* a group are reported on the quality screen but not yet exported: telling
-a durable one from this week's fixture takes seven days of samples, and the
-guards, the numbers, and what is still missing are all on that page.
+*within* a group can add or subtract points without replacing group rules. They
+need at least seven days of evidence and must pass the miner's checks. The
+Quality screen shows which tokens passed and how many points the export assigns.
 
 > [!IMPORTANT]
 > Teamarr's import **replaces** its entire rule set rather than merging, so

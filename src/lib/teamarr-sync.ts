@@ -404,6 +404,7 @@ export async function syncToTeamarr(
     ...fit,
     minBitrateKbps: config.PODIUM_MIN_BITRATE_KBPS,
     consolidated: miner.passB.consolidated,
+    discriminating: miner.passA.rules,
   });
   if (generated.rules.length === 0) {
     return fail('the profile produced no rules worth pushing');

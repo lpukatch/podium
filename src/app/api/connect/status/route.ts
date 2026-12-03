@@ -26,3 +26,16 @@ export function GET() {
     store?.close();
   }
 }
+
+export function DELETE() {
+  let store: Store | null = null;
+  try {
+    store = new Store(loadConfig().dbPath);
+    store.resetConnectSyncErrors();
+    return new NextResponse(null, { status: 204 });
+  } catch {
+    return NextResponse.json({ error: 'Cannot reset Connect sync error count' }, { status: 500 });
+  } finally {
+    store?.close();
+  }
+}

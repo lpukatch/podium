@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
+import { normalizeAudioLanguage } from '@/lib/audio-language';
 import {
   ALWAYS,
   compileGlob,
+  DEFAULT_POLICY,
   MAX_GRACE_MINUTES,
   parseGroupPatterns,
   VALID_MODES,
@@ -61,6 +63,7 @@ async function putGroupRule(
     minResolution?: string | null;
     /** The ceiling twin of `minResolution`, same readings. */
     maxResolution?: string | null;
+    preferredAudioLanguage?: string | null;
   }>(request);
   if (!parsed.ok) {
     return NextResponse.json({ error: parsed.message }, { status: parsed.status });
@@ -90,6 +93,16 @@ async function putGroupRule(
   if (body.maxResolution !== undefined && !clearedCap && requestedCeiling === undefined) {
     return NextResponse.json(
       { error: `unknown resolution ${body.maxResolution}` },
+      { status: 400 },
+    );
+  }
+  const requestedLanguage = normalizeAudioLanguage(body.preferredAudioLanguage);
+  const clearedLanguage =
+    body.preferredAudioLanguage === null ||
+    (typeof body.preferredAudioLanguage === 'string' && !body.preferredAudioLanguage.trim());
+  if (body.preferredAudioLanguage !== undefined && !clearedLanguage && !requestedLanguage) {
+    return NextResponse.json(
+      { error: 'Enter a language code such as en, spa or pt-BR, or leave it blank.' },
       { status: 400 },
     );
   }
@@ -128,11 +141,25 @@ async function putGroupRule(
   // Carried over like the flags above: every chip on the group posts only the
   // one thing it changes, and changing the mode must not quietly drop a floor.
   const storedFloor = parseMinResolution(baseline?.min_resolution ?? baseline?.minResolution);
-  const minResolution =
-    body.minResolution !== undefined ? requestedFloor : (storedFloor ?? undefined);
+  const minResolution = body.minResolution !== undefined ? requestedFloor : storedFloor;
   const storedCeiling = parseMaxResolution(baseline?.max_resolution ?? baseline?.maxResolution);
-  const maxResolution =
-    body.maxResolution !== undefined ? requestedCeiling : (storedCeiling ?? undefined);
+  const maxResolution = body.maxResolution !== undefined ? requestedCeiling : storedCeiling;
+  const preferredAudioLanguage =
+    body.preferredAudioLanguage !== undefined
+      ? requestedLanguage
+      : normalizeAudioLanguage(
+          baseline?.preferred_audio_language ?? baseline?.preferredAudioLanguage,
+        );
+  const graceMinutes =
+    body.graceMinutes ??
+    baseline?.grace_minutes ??
+    baseline?.graceMinutes ??
+    DEFAULT_POLICY.graceMinutes;
+  const windowMinutes =
+    body.windowMinutes ??
+    baseline?.window_minutes ??
+    baseline?.windowMinutes ??
+    DEFAULT_POLICY.windowMinutes;
 
   // A floor above a ceiling leaves nothing usable on any channel that inherits
   // both from this group; checked here rather than left to render as an empty
@@ -175,6 +202,9 @@ async function putGroupRule(
     !measureOnly &&
     !minResolution &&
     !maxResolution &&
+    !preferredAudioLanguage &&
+    Number(graceMinutes) === DEFAULT_POLICY.graceMinutes &&
+    Number(windowMinutes) === DEFAULT_POLICY.windowMinutes &&
     keptLive === undefined &&
     !filter?.includeGroups &&
     !filter?.excludeGroups;
@@ -188,13 +218,13 @@ async function putGroupRule(
       // Read back before defaulted: these have no control in this UI, so a
       // value in the file was put there by hand, and a chip that changes the
       // floor must not reset the window an operator tuned.
-      grace_minutes: body.graceMinutes ?? baseline?.grace_minutes ?? baseline?.graceMinutes ?? 5,
-      window_minutes:
-        body.windowMinutes ?? baseline?.window_minutes ?? baseline?.windowMinutes ?? 180,
+      grace_minutes: graceMinutes,
+      window_minutes: windowMinutes,
       ...(audioOnly ? { audio_only: true } : {}),
       ...(measureOnly ? { measure_only: true } : {}),
       ...(storedValue ? { min_resolution: storedValue } : {}),
       ...(storedCapValue ? { max_resolution: storedCapValue } : {}),
+      ...(preferredAudioLanguage ? { preferred_audio_language: preferredAudioLanguage } : {}),
       ...(keptLive === undefined ? {} : { require_live: keptLive }),
       ...(filter?.includeGroups !== undefined ? { include_groups: filter.includeGroups } : {}),
       ...(filter?.excludeGroups !== undefined ? { exclude_groups: filter.excludeGroups } : {}),
@@ -210,5 +240,6 @@ async function putGroupRule(
     measureOnly,
     minResolution: minResolution ?? null,
     maxResolution: maxResolution ?? null,
+    preferredAudioLanguage: preferredAudioLanguage ?? null,
   });
 }

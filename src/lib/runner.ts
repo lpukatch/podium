@@ -34,7 +34,7 @@ import { EpgCache } from './epg-cache';
 import { errorText } from './error-text';
 import type { Matcher, StreamIndex } from './matcher';
 import type { StreamRef, WebhookEvent } from './notify';
-import { resolveOrdering, withResolutionCeiling, withResolutionFloor } from './ordering';
+import { resolveOrdering, withChannelRanking } from './ordering';
 import { Pacer, type PacerConfig, viewersByProvider } from './pacer';
 import { PASS_FAILURE_LABELS, type PassFailureReason } from './pass-reliability';
 import {
@@ -164,6 +164,8 @@ export interface AssignOptions {
    * ceiling, rather than only stemming new additions from it.
    */
   prunePerProvider?: boolean;
+  /** Optional order before preferences that must not affect pruning. */
+  pruneOrder?: number[];
 }
 
 /**
@@ -272,7 +274,7 @@ export function composeOrder(
       // never taken -- their removal is the dead/unmatched settings' job, not
       // this one's, and they never counted toward the ceiling either.
       if (assign.prunePerProvider) {
-        for (const id of [...ranked].reverse()) {
+        for (const id of [...(assign.pruneOrder ?? ranked)].reverse()) {
           if (!onChannel.has(id) || !assign.eligible.has(id)) continue;
           const provider = providerOf.get(id);
           if (provider === undefined) continue;
@@ -841,6 +843,7 @@ export interface PlannedChannel {
   minResolution?: MinResolution;
   /** The ceiling this channel ranks under, resolved alongside the floor. */
   maxResolution?: MaxResolution;
+  preferredAudioLanguage?: string;
 }
 
 /**
@@ -2503,10 +2506,7 @@ export class Runner {
               probedVariants.set(job.streamId, variants);
             }
 
-            const channelStrategy = withResolutionCeiling(
-              withResolutionFloor(strategy, entry.minResolution),
-              entry.maxResolution,
-            );
+            const channelStrategy = withChannelRanking(strategy, entry);
             const entries: RankEntry[] = [];
             let complete = true;
             for (const [streamId, stepOrder] of entry.hits) {
@@ -2646,6 +2646,8 @@ export class Runner {
                 channelId,
                 eligibility.policyFor(groupId, groupName).maxResolution,
               ),
+            preferredAudioLanguage: (groupId, groupName) =>
+              eligibility.policyFor(groupId, groupName).preferredAudioLanguage,
             // Teamarr orders the channels it creates, which are the ones an
             // operator has marked measure-only or ranked off their own
             // assignment. Its rules are never evaluated anywhere else, so a
@@ -3225,6 +3227,7 @@ export class Runner {
             channel.id,
             policy.maxResolution,
           ),
+          preferredAudioLanguage: policy.preferredAudioLanguage,
         });
       }
     }
@@ -3335,6 +3338,7 @@ export class Runner {
         groupId: number | null,
         groupName?: string,
       ) => MaxResolution | undefined;
+      preferredAudioLanguage: (groupId: number | null, groupName?: string) => string | undefined;
     },
   ): void {
     const { store } = this.deps;
@@ -3377,6 +3381,7 @@ export class Runner {
         managed: policy.managed(channel.groupId, groupName),
         minResolution: policy.minResolution(channel.id, channel.groupId, groupName),
         maxResolution: policy.maxResolution(channel.id, channel.groupId, groupName),
+        preferredAudioLanguage: policy.preferredAudioLanguage(channel.groupId, groupName),
         streams,
       });
     }
@@ -4009,10 +4014,7 @@ export class Runner {
         counters.measured += 1;
         continue;
       }
-      const channelStrategy = withResolutionCeiling(
-        withResolutionFloor(strategy, entry.minResolution),
-        entry.maxResolution,
-      );
+      const channelStrategy = withChannelRanking(strategy, entry);
       const entries: RankEntry[] = [];
       for (const [streamId, stepOrder] of hits) {
         const verdicts = fresh.get(streamId);
@@ -4099,6 +4101,13 @@ export class Runner {
         assign.providerOf = new Map(entries.map((entry) => [entry.streamId, entry.providerId]));
         assign.maxPerProvider = config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER;
         assign.prunePerProvider = config.PODIUM_AUTO_ASSIGN_PRUNE_PER_PROVIDER;
+        if (assign.prunePerProvider && strategy.preferredAudioLanguage) {
+          assign.pruneOrder = rank(
+            entries,
+            { ...strategy, preferredAudioLanguage: undefined },
+            snapshot.audioOnly,
+          );
+        }
       }
     }
     // What removal is not allowed to take. Computed per candidate order,

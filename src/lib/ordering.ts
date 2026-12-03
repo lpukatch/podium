@@ -93,3 +93,21 @@ export function withResolutionCeiling(
   if (strategy.weights.maxResolution === ceiling) return strategy;
   return { ...strategy, weights: { ...strategy.weights, maxResolution: ceiling } };
 }
+
+/** Apply the policy resolved for an individual channel. */
+export function withChannelRanking(
+  strategy: RankStrategy,
+  policy: {
+    minResolution?: MinResolution;
+    maxResolution?: MaxResolution;
+    preferredAudioLanguage?: string;
+  },
+): RankStrategy {
+  const bounded = withResolutionCeiling(
+    withResolutionFloor(strategy, policy.minResolution),
+    policy.maxResolution,
+  );
+  return bounded.preferredAudioLanguage === policy.preferredAudioLanguage
+    ? bounded
+    : { ...bounded, preferredAudioLanguage: policy.preferredAudioLanguage };
+}

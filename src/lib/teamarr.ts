@@ -20,7 +20,7 @@
  * scored as though those rules were absent.
  */
 
-import { withResolutionCeiling, withResolutionFloor } from './ordering';
+import { withChannelRanking } from './ordering';
 import type { ProbeResult } from './probe';
 import type { MaxResolution, MinResolution } from './resolution';
 import { type RankEntry, type RankStrategy, rank } from './scoring';
@@ -377,6 +377,7 @@ export interface ChannelInput {
   minResolution?: MinResolution;
   /** The channel's resolution ceiling, resolved the same way. */
   maxResolution?: MaxResolution;
+  preferredAudioLanguage?: string;
   streams: Array<{ facts: StreamFacts; stepOrder: number }>;
 }
 
@@ -428,14 +429,7 @@ export function checkRules(
       providerId: 0,
       result: facts.result,
     }));
-    const measured = rank(
-      entries,
-      withResolutionCeiling(
-        withResolutionFloor(strategy, channel.minResolution),
-        channel.maxResolution,
-      ),
-      channel.audioOnly,
-    );
+    const measured = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
 
     const factsById = new Map(channel.streams.map(({ facts }) => [facts.streamId, facts]));
     const view = (streamId: number): PickView => {
