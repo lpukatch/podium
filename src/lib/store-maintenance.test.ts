@@ -1,4 +1,7 @@
 import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProbeResult } from './probe';
 import { Store } from './store';
@@ -94,9 +97,11 @@ describe('store maintenance cadence', () => {
     const pragma = vi.spyOn(Database.prototype, 'pragma');
     try {
       store.startRun('first');
-      expect(pragma.mock.calls.slice(-2).map(([statement]) => statement)).toEqual([
+      expect(pragma.mock.calls.slice(-4).map(([statement]) => statement)).toEqual([
         'optimize',
         'wal_checkpoint(PASSIVE)',
+        'page_count',
+        'freelist_count',
       ]);
 
       const firstMaintenanceCalls = pragma.mock.calls.length;
@@ -106,10 +111,94 @@ describe('store maintenance cadence', () => {
 
       vi.advanceTimersByTime(14 * 60_000);
       store.startRun('third');
-      expect(pragma.mock.calls.slice(-2).map(([statement]) => statement)).toEqual([
+      expect(pragma.mock.calls.slice(-4).map(([statement]) => statement)).toEqual([
         'optimize',
         'wal_checkpoint(PASSIVE)',
+        'page_count',
+        'freelist_count',
       ]);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('reclaims a large SQLite freelist during periodic maintenance', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'podium-store-maintenance-'));
+    const path = join(dir, 'podium.db');
+    const store = new Store(path);
+    const db = (store as unknown as { db: Database.Database }).db;
+    try {
+      db.exec('CREATE TABLE vacuum_fixture (payload TEXT NOT NULL)');
+      const insert = db.prepare('INSERT INTO vacuum_fixture (payload) VALUES (?)');
+      db.transaction(() => {
+        for (let index = 0; index < 300; index += 1) insert.run('x'.repeat(8192));
+      })();
+      db.exec('DELETE FROM vacuum_fixture');
+
+      const freeBefore = db.pragma('freelist_count', { simple: true }) as number;
+      expect(freeBefore).toBeGreaterThanOrEqual(256);
+
+      store.startRun('compact-freelist');
+
+      const freeAfter = db.pragma('freelist_count', { simple: true }) as number;
+      expect(freeAfter).toBeLessThan(freeBefore);
+      expect(db.pragma('temp_store', { simple: true })).toBe(2); // MEMORY
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    { pageCount: 1_000, freePages: 255, belowThreshold: 'free page count' },
+    { pageCount: 2_000, freePages: 299, belowThreshold: 'free ratio' },
+  ])('skips compaction below the $belowThreshold threshold', ({ pageCount, freePages }) => {
+    const store = new Store(':memory:');
+    const db = (store as unknown as { db: Database.Database }).db;
+    const originalPragma = db.pragma.bind(db);
+    vi.spyOn(db, 'pragma').mockImplementation((statement, options) => {
+      if (statement === 'page_count') return pageCount;
+      if (statement === 'freelist_count') return freePages;
+      return originalPragma(statement, options);
+    });
+    const exec = vi.spyOn(db, 'exec');
+
+    try {
+      store.startRun('skip-compaction');
+      expect(exec).not.toHaveBeenCalledWith('VACUUM');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('continues a run when SQLite cannot compact its freelist', () => {
+    const warn = vi.fn();
+    const store = new Store(':memory:', warn);
+    const db = (store as unknown as { db: Database.Database }).db;
+    const originalPragma = db.pragma.bind(db);
+    const originalExec = db.exec.bind(db);
+    let vacuumTempStore: unknown;
+    vi.spyOn(db, 'pragma').mockImplementation((statement, options) => {
+      if (statement === 'page_count') return 2_000;
+      if (statement === 'freelist_count') return 300;
+      return originalPragma(statement, options);
+    });
+    vi.spyOn(db, 'exec').mockImplementation((statement) => {
+      if (statement === 'VACUUM') {
+        vacuumTempStore = db.pragma('temp_store', { simple: true });
+        throw new Error('database busy');
+      }
+      return originalExec(statement);
+    });
+
+    try {
+      expect(() => store.startRun('vacuum-busy')).not.toThrow();
+      expect(store.recentRuns(10)).toHaveLength(1);
+      expect(vacuumTempStore).toBe(1); // FILE
+      expect(db.pragma('temp_store', { simple: true })).toBe(2); // MEMORY
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        'sqlite compaction failed: Error: database busy',
+      );
     } finally {
       store.close();
     }
@@ -125,6 +214,11 @@ describe('store maintenance cadence', () => {
       pragma: 'wal_checkpoint(PASSIVE)',
       busyRow: true,
       warning: 'sqlite wal_checkpoint incomplete: reader or writer still busy (3 of 12 WAL frames)',
+    },
+    {
+      pragma: 'page_count',
+      busyRow: false,
+      warning: 'sqlite compaction failed: Error: database busy',
     },
   ] as const)(
     'reports a $pragma maintenance issue without interrupting the run',
