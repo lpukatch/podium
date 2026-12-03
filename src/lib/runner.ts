@@ -12,7 +12,13 @@
 import { publishCatalogueSnapshot } from './catalogue-snapshot';
 import type { Config } from './config';
 import { DeferralLog } from './deferral-log';
-import { type ActiveSession, type Channel, DispatcharrClient, type Stream } from './dispatcharr';
+import {
+  type ActiveSession,
+  type Channel,
+  DispatcharrClient,
+  DispatcharrError,
+  type Stream,
+} from './dispatcharr';
 import {
   AFTER_EPG_START,
   assignmentIsRule,
@@ -30,6 +36,7 @@ import type { Matcher, StreamIndex } from './matcher';
 import type { StreamRef, WebhookEvent } from './notify';
 import { resolveOrdering, withResolutionCeiling, withResolutionFloor } from './ordering';
 import { Pacer, type PacerConfig, viewersByProvider } from './pacer';
+import { PASS_FAILURE_LABELS, type PassFailureReason } from './pass-reliability';
 import {
   deadDetail,
   deadReason,
@@ -105,6 +112,31 @@ import {
   type VariantVerdict,
   verdictStatus,
 } from './variants';
+
+function classifyPassFailure(error: unknown): PassFailureReason {
+  if (error instanceof DispatcharrError && error.status !== undefined) {
+    if (error.status >= 500 && error.status < 600) return 'upstream-server';
+    if (error.status === 401 || error.status === 403) return 'upstream-auth';
+    if (error.status >= 400 && error.status < 500) return 'upstream-request';
+  }
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return 'cancelled';
+    if (error.name === 'TimeoutError') return 'timeout';
+  }
+  const failure = error as { code?: unknown; cause?: { code?: unknown } } | null | undefined;
+  const code = failure?.cause?.code ?? failure?.code;
+  if (typeof code === 'string') {
+    if (/^(ETIMEDOUT|UND_ERR_(CONNECT|HEADERS|BODY)_TIMEOUT)$/.test(code)) return 'timeout';
+    if (
+      /^(ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|EPIPE|UND_ERR_SOCKET)$/.test(
+        code,
+      )
+    ) {
+      return 'network';
+    }
+  }
+  return 'unknown';
+}
 
 /** Whether a computed ordering is the one Dispatcharr already holds. */
 export function sameOrder(a: number[], b: number[]): boolean {
@@ -2659,8 +2691,9 @@ export class Runner {
     } catch (error) {
       this.catalogueContext = null;
       if (!runRecorded) store.startRun(runId);
-      store.finishRun(runId, { ...counters, error: errorText(error).slice(0, 500) });
-      this.emit({ phase: 'failed', message: errorText(error).slice(0, 200) });
+      const failureReason = classifyPassFailure(error);
+      store.finishRun(runId, { ...counters, error: errorText(error).slice(0, 500), failureReason });
+      this.emit({ phase: 'failed', message: PASS_FAILURE_LABELS[failureReason] });
       throw error;
     } finally {
       this.flushCatalogueOrders(config.cataloguePath);

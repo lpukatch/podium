@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextWait } from '../worker/loop';
 import { loadConfig, requireCredentials } from './config';
 import {
@@ -583,6 +583,12 @@ describe('store', () => {
       expect(migrated.interruptUnfinishedRuns()).toBe(1);
       expect(migrated.runStats(0)).toMatchObject({ passes: 3, failed: 1, interrupted: 1 });
       expect(migrated.runTotals()).toMatchObject({ runs: 3, failed: 1, interrupted: 1 });
+      expect(migrated.passReliability()[0]).toMatchObject({
+        completed: 2,
+        failed: 1,
+        failureRate: 0.5,
+        reasons: { unknown: 1 },
+      });
     } finally {
       migrated.close();
     }
@@ -703,6 +709,64 @@ describe('store', () => {
     // present-but-zero rather than missing.
     expect(series[5]?.probed).toBe(9);
     expect(series.slice(0, 5).every((b) => b.probed === 0)).toBe(true);
+  });
+
+  it('summarizes recent passes by end time, even after a successful pass', () => {
+    const day = 86_400_000;
+    const now = NOW.getTime();
+    const empty = { completed: 0, failed: 0, failureRate: null, lastFailureAt: null, reasons: {} };
+    expect(store.passReliability(now)).toEqual([
+      { days: 1, ...empty },
+      { days: 7, ...empty },
+    ]);
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(now - 8 * day);
+      for (const id of ['expired', 'week', 'day']) store.startRun(id);
+      vi.setSystemTime(now - 7 * day - 1);
+      store.finishRun('expired', { failureReason: 'upstream-auth' });
+      vi.setSystemTime(now - 7 * day);
+      store.finishRun('week', { failureReason: 'network' });
+      vi.setSystemTime(now - day);
+      store.finishRun('day', { failureReason: 'upstream-server' });
+      vi.setSystemTime(now - 3);
+      store.startRun('uncategorized');
+      store.finishRun('uncategorized', { error: 'text is not a category: 503' });
+      store.startRun('interrupted');
+      store.interruptUnfinishedRuns();
+      vi.setSystemTime(now - 2);
+      store.startRun('cancelled');
+      store.finishRun('cancelled', { failureReason: 'cancelled' });
+      vi.setSystemTime(now);
+      store.startRun('success');
+      store.finishRun('success');
+      store.startRun('running');
+      vi.setSystemTime(now + 1);
+      store.startRun('future');
+      store.finishRun('future', { failureReason: 'timeout' });
+
+      expect(store.passReliability(now)).toEqual([
+        {
+          days: 1,
+          completed: 3,
+          failed: 2,
+          failureRate: 2 / 3,
+          lastFailureAt: now - 3,
+          reasons: { 'upstream-server': 1, unknown: 1, cancelled: 1 },
+        },
+        {
+          days: 7,
+          completed: 4,
+          failed: 3,
+          failureRate: 3 / 4,
+          lastFailureAt: now - 3,
+          reasons: { 'upstream-server': 1, network: 1, unknown: 1, cancelled: 1 },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

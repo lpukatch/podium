@@ -1,6 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import {
+  PASS_FAILURE_LABELS,
+  type PassFailureReason,
+  type PassReliability,
+} from '@/lib/pass-reliability';
 
 interface Lane {
   id: number;
@@ -93,6 +98,7 @@ interface RunRow {
   reordered: number;
   skipped: number;
   error: string | null;
+  failure_reason?: PassFailureReason | null;
 }
 
 interface Stats {
@@ -116,6 +122,7 @@ interface Stats {
     interrupted: number;
   };
   activity: Array<{ from: number; probed: number; dead: number }>;
+  reliability?: PassReliability[];
   liveTtlMs: number;
   deadTtlMs: number;
   /** Absent on a response from a worker older than the dead-verdict backoff. */
@@ -224,24 +231,6 @@ export function collapseRuns(runs: RunRow[]): Entry[] {
     }
   }
   return out;
-}
-
-/**
- * A failed pass, in words, for the one line the Recent passes row has room for.
- *
- * The raw error is what the worker caught, and for the commonest failure -- the
- * Dispatcharr fetch -- that is undici's "TypeError: fetch failed", which says
- * nothing about what failed. A pass only talks to Dispatcharr, so a network
- * error is that. Anything unrecognised is passed through rather than guessed.
- */
-export function describeRunError(error: string): string {
-  if (/fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|UND_ERR/i.test(error)) {
-    return 'Could not reach Dispatcharr';
-  }
-  if (/\b(401|403)\b|unauthori[sz]ed|forbidden/i.test(error)) {
-    return 'Dispatcharr refused the credentials';
-  }
-  return error.slice(0, 60);
 }
 
 export function ProgressView() {
@@ -391,7 +380,12 @@ export function ProgressView() {
   }
 
   const p = progress;
-  const phase = PHASES[p?.phase ?? 'idle'];
+  const cancelled =
+    p?.phase === 'failed' &&
+    runs.find((run) => run.run_id === p.runId)?.failure_reason === 'cancelled';
+  const phase = cancelled
+    ? { ...PHASES.paused, label: PASS_FAILURE_LABELS.cancelled }
+    : PHASES[p?.phase ?? 'idle'];
   const pct = p && p.total > 0 ? Math.min(Math.round((p.probed / p.total) * 100), 100) : 0;
   // Its own bar rather than sharing the probe one: a pass probes hundreds of
   // streams at seconds each and soaks tens of them at minutes each, so one bar
@@ -823,7 +817,7 @@ export function ProgressView() {
             />
           </div>
           <Activity buckets={stats.activity} />
-          {stats.day.failed > 0 && (
+          {!stats.reliability && stats.day.failed > 0 && (
             <p className="mt-2 text-sm text-[var(--color-bad)]">
               {n(stats.day.failed)} {stats.day.failed === 1 ? 'pass' : 'passes'} failed.
             </p>
@@ -834,6 +828,21 @@ export function ProgressView() {
               interrupted; end time unknown.
             </p>
           )}
+        </div>
+      )}
+
+      {stats?.reliability && (
+        <div className={`${card} mt-4 p-5`}>
+          <h3 className={heading}>Pass reliability</h3>
+          <p className="mt-1.5 text-sm text-[var(--color-muted)]">
+            Counts passes by when they ended. Cancellations and interruptions with no known end time
+            do not count toward the failure rate.
+          </p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {stats.reliability.map((window) => (
+              <ReliabilityWindow key={window.days} summary={window} />
+            ))}
+          </div>
         </div>
       )}
 
@@ -935,8 +944,14 @@ export function ProgressView() {
                         Interrupted
                       </span>
                     ) : entry.run.error ? (
-                      <span className="text-[var(--color-bad)]" title={entry.run.error}>
-                        {describeRunError(entry.run.error)}
+                      <span
+                        className={
+                          entry.run.failure_reason === 'cancelled'
+                            ? 'text-[var(--color-warn)]'
+                            : 'text-[var(--color-bad)]'
+                        }
+                      >
+                        {entry.run.error}
                       </span>
                     ) : (
                       <>
@@ -951,6 +966,43 @@ export function ProgressView() {
           )}
         </ul>
       </div>
+    </div>
+  );
+}
+
+function ReliabilityWindow({ summary }: { summary: PassReliability }) {
+  const { days, completed, failed, failureRate, lastFailureAt, reasons } = summary;
+  return (
+    <div className="rounded-lg border border-[var(--color-line)] p-3">
+      <h4 className="text-sm font-semibold">{days === 1 ? 'Last 24 hours' : 'Last 7 days'}</h4>
+      <p className="mt-1 text-sm tabular-nums">
+        {n(completed)} completed · {n(failed)} failed
+        {failureRate === null
+          ? ' · No failure rate yet'
+          : ` (${failureRate.toLocaleString(undefined, { style: 'percent', maximumFractionDigits: 2 })})`}
+      </p>
+      <p className="mt-1 text-sm text-[var(--color-muted)]">
+        {lastFailureAt === null ? (
+          'No failures recorded'
+        ) : (
+          <>
+            Last failure:{' '}
+            <time dateTime={new Date(lastFailureAt).toISOString()}>
+              {new Date(lastFailureAt).toLocaleString()}
+            </time>
+          </>
+        )}
+      </p>
+      <ul className="mt-1 text-sm text-[var(--color-muted)]">
+        {Object.entries(PASS_FAILURE_LABELS).map(([reason, label]) => {
+          const count = reasons[reason as PassFailureReason] ?? 0;
+          return count > 0 ? (
+            <li key={reason}>
+              {label}: {n(count)}
+            </li>
+          ) : null;
+        })}
+      </ul>
     </div>
   );
 }

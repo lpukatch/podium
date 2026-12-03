@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
+import { PASS_FAILURE_LABELS, passFailureReason } from '@/lib/pass-reliability';
 import { resolveEnv } from '@/lib/settings';
 import { IDLE_PROGRESS, STALE_LOCK_MS, Store } from '@/lib/store';
 
@@ -32,7 +33,19 @@ export function GET() {
     const config = loadConfig(resolveEnv(process.env, store.settings()));
 
     const progress = store.getProgress();
-    const runs = store.recentRuns(30);
+    const runs = store.recentRuns(30).map((run) => {
+      const reason =
+        run.outcome === 'failed' || run.error ? passFailureReason(run.failure_reason) : null;
+      return {
+        ...run,
+        failure_reason: reason,
+        error: reason === null ? null : PASS_FAILURE_LABELS[reason],
+      };
+    });
+    if (progress.phase === 'failed') {
+      progress.message =
+        runs.find((run) => run.run_id === progress.runId)?.error ?? PASS_FAILURE_LABELS.unknown;
+    }
     const marks = store.refreshMarks();
 
     // Whether a worker is running is the lock heartbeat's question, not
@@ -49,7 +62,8 @@ export function GET() {
     // The heartbeat is the honest signal: `startWorker` refreshes it every 30s
     // whatever a pass is or is not doing.
     const lock = store.lockState();
-    const heartbeatAge = lock ? Date.now() - lock.heartbeat : null;
+    const now = Date.now();
+    const heartbeatAge = lock ? now - lock.heartbeat : null;
     const workerEnabled = process.env.PODIUM_ENABLE_WORKER !== 'false';
     const running = heartbeatAge !== null && heartbeatAge < STALE_LOCK_MS;
     const worker = !workerEnabled
@@ -76,7 +90,7 @@ export function GET() {
         cache: store.cacheHealth(
           config.PODIUM_LIVE_TTL_MS,
           config.PODIUM_DEAD_TTL_MS,
-          Date.now(),
+          now,
           config.PODIUM_DEAD_TTL_MAX_MS,
           config.PODIUM_UNKNOWN_BITRATE_TTL_MS,
           // Without this the tiles would report a caught-up library for the
@@ -84,8 +98,9 @@ export function GET() {
           // the first pass publishing a backlog that says otherwise.
           marks.all ?? 0,
         ),
-        day: store.runStats(Date.now() - DAY_MS),
-        activity: store.activity(24),
+        day: store.runStats(now - DAY_MS),
+        activity: store.activity(24, now),
+        reliability: store.passReliability(now),
         liveTtlMs: config.PODIUM_LIVE_TTL_MS,
         deadTtlMs: config.PODIUM_DEAD_TTL_MS,
         deadTtlMaxMs: config.PODIUM_DEAD_TTL_MAX_MS,
