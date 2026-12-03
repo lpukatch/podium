@@ -2098,6 +2098,7 @@ describe('reorder live re-fetch', () => {
     rankEntries: RankEntry[] = entries,
     runnerOverride: Runner = runner,
     sink?: (m: string) => void,
+    strategy = DEFAULT_STRATEGY,
   ): Promise<{
     written: number[][];
     counters: { reordered: number; unchanged: number; assigned: number; removed: number };
@@ -2141,7 +2142,7 @@ describe('reorder live re-fetch', () => {
           sink?.(m);
         },
         assigned,
-        DEFAULT_STRATEGY,
+        strategy,
         snapshot,
       )
       .then(() => ({ written, counters, failures }));
@@ -2281,6 +2282,31 @@ describe('reorder live re-fetch', () => {
         expect(lines.join('\n')).toContain(
           'removing 1 stream(s) over the per-provider cap of 2 1[Provider A]',
         );
+      });
+
+      it('does not use the language preference to decide which existing feed to prune', async () => {
+        const feeds = [
+          { ...entries[0]!, result: result({ audioLanguage: 'eng' }) },
+          { ...entries[1]!, result: result({ audioLanguage: 'spa' }) },
+        ];
+        const preference = { ...DEFAULT_STRATEGY, preferredAudioLanguage: 'es' };
+        const promoted = await reorder([1, 2], [1, 2], feeds, runner, undefined, preference);
+        expect(promoted.failures).toEqual([]);
+        expect(promoted.written).toEqual([[2, 1]]);
+
+        const pruned = await reorder(
+          [1, 2],
+          [1, 2],
+          feeds,
+          assigning({
+            PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER: '1',
+            PODIUM_AUTO_ASSIGN_PRUNE_PER_PROVIDER: 'true',
+          }),
+          undefined,
+          preference,
+        );
+        expect(pruned.failures).toEqual([]);
+        expect(pruned.written).toEqual([[1]]);
       });
 
       it('says what the prune would remove under dry run, and writes nothing', async () => {

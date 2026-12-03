@@ -86,6 +86,7 @@ interface GroupRow {
   minResolution?: string | null;
   /** The ceiling, resolved the same way. */
   maxResolution?: string | null;
+  preferredAudioLanguage?: string | null;
   groupFilter?: ProviderGroupFilter;
   channels: number;
   ruled: number;
@@ -1016,6 +1017,18 @@ export default function Page() {
     await load();
   };
 
+  const setGroupAudioLanguage = async (id: number, preferredAudioLanguage: string) => {
+    if (
+      !(await mutatePolicy(`/api/groups/${id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ preferredAudioLanguage }),
+      }))
+    )
+      return;
+    await load();
+  };
+
   const setGroupGrace = async (id: number, mode: Mode, minutes: number) => {
     if (
       !(await mutatePolicy(`/api/groups/${id}`, {
@@ -1865,6 +1878,31 @@ export default function Page() {
                     ))}
                   </select>
                 </label>
+                <form
+                  className="flex flex-wrap items-center gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const language = new FormData(event.currentTarget).get(
+                      'preferredAudioLanguage',
+                    );
+                    if (typeof language === 'string')
+                      void setGroupAudioLanguage(group.id, language);
+                  }}
+                >
+                  <label className="flex items-center gap-2 text-sm text-[var(--color-muted)]">
+                    Preferred audio language
+                    <input
+                      key={group.preferredAudioLanguage ?? ''}
+                      name="preferredAudioLanguage"
+                      defaultValue={group.preferredAudioLanguage ?? ''}
+                      placeholder="Any (e.g. en, spa)"
+                      className="w-36 rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
+                    />
+                  </label>
+                  <button type="submit" className={chip(false)}>
+                    Save language
+                  </button>
+                </form>
                 {group.mode === 'after_epg_start' && (
                   <label
                     className="flex items-center gap-2 text-sm text-[var(--color-muted)]"

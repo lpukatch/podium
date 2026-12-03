@@ -103,6 +103,7 @@ export function checkInputs(snap: Snapshot, store: Store): CheckInputs {
       managed: Boolean(policy.measureOnly) || assignmentIsRule(policy.mode),
       minResolution: channelResolutionFloor(floors, channel.id, policy.minResolution),
       maxResolution: channelResolutionCeiling(ceilings, channel.id, policy.maxResolution),
+      preferredAudioLanguage: policy.preferredAudioLanguage,
       streams,
     });
   }
