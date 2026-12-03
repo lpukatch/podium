@@ -2,12 +2,10 @@
 
 The design, the thresholds, and the evidence behind both.
 
-**Status.** Pass B (consolidation) ships and exports. Pass A (discrimination)
-runs, reports, and exports nothing — its durability guard cannot be trusted
-until an install has actually held seven days of samples, which no install had
-until `SAMPLES_PER_BUCKET` was raised from 400 to 4000 in the same release. What
-each pass found, and which guard stopped it, is on the quality screen under
-**Mining the names**.
+Both passes can export Teamarr rules. Pass A compares streams within a group and
+requires at least seven days of evidence for a token. Pass B combines group
+rules. See **Mining the names** on the Quality screen for the findings and the
+points that Pass A exports.
 
 ## What it is for
 
@@ -191,8 +189,9 @@ export — Python `re`, inline flags, verified against `search`/`match`/
 generated rule, so the strongest inference stays below the first rung of the
 measured `quality_score` ladder.
 
-**Cap.** 10 mined regex rules total, across both passes. Different fixtures
-want different rules and the set has to stay legible.
+**Cap.** 10 mined regex rules total, across both passes. Pass B takes precedence
+so its regexes and residual group rules stay together. Pass A adds points without
+changing group rules, and only one pass can export a given token.
 
 **Export.** Automatic above the delta threshold, with the matching stream names
 shown on the quality screen so a rule can be read back to the streams that
@@ -201,11 +200,11 @@ earned it.
 **Slot tokens do not ship.** Positional markers (`EPL01`, `EPL05`) identify a
 schedule slot rather than a stream's quality, and Teamarr rewrites them.
 
-## Why Pass A does not export yet
+## Why a new install may export no Pass A rules
 
-Not a sample count — a candidate count. Pass A's export turns on when candidates
-clear **20 per side, across ≥2 cells, over ≥7 days**, and on the install this was
-developed against nothing does yet:
+Pass A needs **20 samples per side, across ≥2 cells, over ≥7 days**, plus a
+consistent effect. On the original development install no candidate cleared the
+guards:
 
 ```
 1639 in-scope samples · 1304 distinct names · 160 cells · 18 with ≥20

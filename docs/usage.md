@@ -1728,9 +1728,9 @@ where nobody labels honestly it fits to nothing. [The name miner](miner.md)
 replaces it with whatever the names actually say. Tokens carried by whole groups
 become one regex that **replaces** those groups' rules — the groups are
 re-emitted at their residual, so nothing is scored twice. Tokens that vary
-*within* a group are reported on the quality screen but not yet exported: telling
-a durable one from this week's fixture takes seven days of samples, and the
-guards, the numbers, and what is still missing are all on that page.
+*within* a group can add or subtract points without replacing group rules. They
+need at least seven days of evidence and must pass the miner's checks. The
+Quality screen shows which tokens passed and how many points the export assigns.
 
 > [!IMPORTANT]
 > Teamarr's import **replaces** its entire rule set rather than merging, so
