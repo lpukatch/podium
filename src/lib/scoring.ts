@@ -6,6 +6,7 @@
  * break ties.
  */
 
+import { audioLanguageEvidence } from './audio-language';
 import { isInterlaced, type ProbeResult } from './probe';
 import {
   MAX_RESOLUTIONS,
@@ -709,7 +710,12 @@ export interface RankStrategy {
    * the map sort last, at `MAX_SAFE_INTEGER`. Only consulted in `provider` mode.
    */
   providerRank: Map<number, number>;
+  /** Canonical base language from the channel group's policy. */
+  preferredAudioLanguage?: string;
 }
+
+/** A match can make up at most 0.05 on the 0–1 quality scale. */
+const AUDIO_LANGUAGE_BONUS = 500; // Score units of 0.0001.
 
 /** Quality-first, default weights, no provider preference. */
 export const DEFAULT_STRATEGY: RankStrategy = {
@@ -727,9 +733,10 @@ export const DEFAULT_STRATEGY: RankStrategy = {
  * play at all. The mode then picks the primary key, streams whose bitrate was
  * never measured sink within it, and so -- once the stability weight is on --
  * do streams the ledger has never seen play. Quality score breaks ties after
- * that, and a stable stream-id sort is the last resort:
+ * that, with a small bonus for the preferred language on a usable, stable
+ * feed. A stable stream-id sort is the last resort:
  *
- * - `quality` (default): score, then streamId. The best source wins outright.
+ * - `quality` (default): score, then streamId.
  * - `provider`: preferred providers first (by `providerRank`), then score
  *   within each tier.
  * - `alias`: the regex/alias step order leads -- for an operator who curated it
@@ -740,12 +747,18 @@ export function rank(
   strategy: RankStrategy = DEFAULT_STRATEGY,
   audioOnly = false,
 ): number[] {
-  const { weights, mode, providerRank } = strategy;
+  const { weights, mode, providerRank, preferredAudioLanguage } = strategy;
+  const matches = preferredAudioLanguage
+    ? new Set(
+        entries.filter(
+          (entry) => audioLanguageEvidence(entry.result, preferredAudioLanguage).status === 'match',
+        ),
+      )
+    : undefined;
   return [...entries]
     .sort((a, b) => {
-      const usable =
-        (isUsable(a.result, weights, audioOnly) ? 0 : 1) -
-        (isUsable(b.result, weights, audioOnly) ? 0 : 1);
+      const aUsable = isUsable(a.result, weights, audioOnly);
+      const usable = Number(isUsable(b.result, weights, audioOnly)) - Number(aUsable);
       if (usable !== 0) return usable;
       // Without a resolution floor the two tests agree, so this never decides
       // anything and an install that has not set one ranks exactly as before.
@@ -762,9 +775,8 @@ export function rank(
       // because a bitrate is missing.
       //
       // Inert unless `maxDropsPerHour` is set, which it is not by default.
-      const stable =
-        (tooUnstable(a.stability, weights.maxDropsPerHour) ? 1 : 0) -
-        (tooUnstable(b.stability, weights.maxDropsPerHour) ? 1 : 0);
+      const aUnstable = tooUnstable(a.stability, weights.maxDropsPerHour);
+      const stable = Number(aUnstable) - Number(tooUnstable(b.stability, weights.maxDropsPerHour));
       if (stable !== 0) return stable;
 
       if (mode === 'alias' && a.stepOrder !== b.stepOrder) return a.stepOrder - b.stepOrder;
@@ -803,9 +815,17 @@ export function rank(
           : 0;
       if (seen !== 0) return seen;
 
-      const scoreDelta =
-        score(b.result, weights, audioOnly, b.stability) -
-        score(a.result, weights, audioOnly, a.stability);
+      const aScore = score(a.result, weights, audioOnly, a.stability);
+      const bScore = score(b.result, weights, audioOnly, b.stability);
+      if (matches?.size && aUsable && !aUnstable) {
+        const languageDelta = Number(matches.has(b)) - Number(matches.has(a));
+        const adjustedDelta =
+          Math.round(bScore * 10_000) -
+          Math.round(aScore * 10_000) +
+          languageDelta * AUDIO_LANGUAGE_BONUS;
+        if (adjustedDelta !== 0) return adjustedDelta;
+      }
+      const scoreDelta = bScore - aScore;
       if (scoreDelta !== 0) return scoreDelta;
       return a.streamId - b.streamId;
     })

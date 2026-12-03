@@ -20,6 +20,7 @@
  * organises by.
  */
 
+import { normalizeAudioLanguage } from './audio-language';
 import { groupFilter, type ProviderGroupFilter } from './provider-groups';
 import {
   type MaxResolution,
@@ -145,6 +146,7 @@ export interface GroupPolicy {
   minResolution?: MinResolution;
   /** The largest picture they may carry -- see `Weights.maxResolution`. */
   maxResolution?: MaxResolution;
+  preferredAudioLanguage?: string;
   groupFilter?: ProviderGroupFilter;
 }
 
@@ -453,6 +455,9 @@ export function parsePolicies(
       // to keep the entry alive, and read back as the absence of a floor.
       minResolution: parseMinResolution(extra.min_resolution ?? extra.minResolution) ?? undefined,
       maxResolution: parseMaxResolution(extra.max_resolution ?? extra.maxResolution) ?? undefined,
+      preferredAudioLanguage: normalizeAudioLanguage(
+        extra.preferred_audio_language ?? extra.preferredAudioLanguage,
+      ),
       groupFilter: groupFilter(extra),
     });
   }

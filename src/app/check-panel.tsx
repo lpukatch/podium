@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AudioLanguageEvidence } from '@/lib/audio-language';
 import type { ConsensusReport } from '@/lib/consensus';
 
 interface Row {
@@ -24,6 +25,7 @@ interface Row {
   interlaced: boolean;
   bitrateKbps: number;
   videoCodec: string;
+  audioLanguageEvidence?: AudioLanguageEvidence;
   error: string;
   score: number;
   currentRank: number | null;
@@ -115,6 +117,7 @@ interface CheckResult {
   minResolution?: string | null;
   /** The channel's resolution ceiling, resolved the same way. */
   maxResolution?: string | null;
+  preferredAudioLanguage?: string | null;
   /** The channel taken as a whole -- see `channelStability`. */
   channelStability?: {
     total: number;
@@ -129,6 +132,23 @@ interface CheckResult {
 }
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
+
+function describeAudioLanguage(evidence: AudioLanguageEvidence, preferred: string): string {
+  switch (evidence.status) {
+    case 'match':
+      return evidence.trackNumber === null
+        ? `Preferred audio: ${evidence.tag} (summary track)`
+        : `Preferred audio: ${evidence.tag} (audio track ${evidence.trackNumber})`;
+    case 'non-match':
+      return `No audio track tagged ${preferred}`;
+    case 'untagged':
+      return 'Audio language unknown (untagged track)';
+    case 'unmeasured':
+      return 'Audio languages not measured';
+    case 'no-audio':
+      return 'No audio tracks detected';
+  }
+}
 const btn =
   'rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 text-[15px] hover:border-[var(--color-accent)] disabled:opacity-50';
 const pill = 'inline-block rounded-full px-2 py-0.5 text-xs whitespace-nowrap';
@@ -808,6 +828,14 @@ export function CheckPanel({
                           <span className="ml-1 rounded bg-[var(--color-accent-soft)] px-1.5 py-0.5 text-xs text-[var(--color-accent)] font-medium">
                             consensus match
                           </span>
+                        )}
+                        {row.audioLanguageEvidence && result.preferredAudioLanguage && (
+                          <div className="mt-1 text-xs text-[var(--color-muted)]">
+                            {describeAudioLanguage(
+                              row.audioLanguageEvidence,
+                              result.preferredAudioLanguage,
+                            )}
+                          </div>
                         )}
                         <StabilityCell
                           row={row}

@@ -545,6 +545,22 @@ resolution** on a group, the second menu on a name rule's row, **Maximum
 resolution** in the channel editor — and **Check now** says `(over the 1080p
 cap)` when a stream sank because of it.
 
+#### Preferred audio language
+
+Open a channel group and enter a code such as `es`, `spa`, or `en-GB` in
+**Preferred audio language**. Select **Save language**. To use the usual order
+again, clear the field and save. In `rules.json`, set `preferred_audio_language`
+in the group's entry.
+
+Podium uses the base language, so `en-GB` and `eng` both match English.
+A match on any measured audio track can make up less than 0.05 on the 0–1
+quality scale. Health checks and explicit provider or alias priorities still
+take precedence. The preference does not remove any existing feed.
+
+**Check now** shows the matching track, if any. It also distinguishes an
+untagged or unmeasured track from a feed with tags in other languages.
+Your playback client still chooses which track to play.
+
 ## Re-checking on demand
 
 The freshness target is a floor, not a schedule. "Nothing older than 24 hours"

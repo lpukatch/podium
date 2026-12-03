@@ -65,7 +65,7 @@ export interface ProbeResult {
   audioCodec: string;
   /** All audio tracks in source order. Absent on verdicts cached before multi-track support. */
   audioTracks?: AudioTrack[];
-  /** Language of the track selected for the summary and ranking. */
+  /** Language of the track selected for the summary. */
   audioLanguage?: string;
   /** Pixel format from ffprobe, e.g. "yuv420p". Published for Dispatcharr's UI. */
   pixelFormat: string;

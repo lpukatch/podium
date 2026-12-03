@@ -109,3 +109,28 @@ describe('PUT /api/groups/[groupId] inherits the baseline mode', () => {
     expect(parsePolicies(doc().groups).get(42)?.mode).toBe('after_epg_start');
   });
 });
+
+describe('PUT /api/groups/[groupId] preferred audio language', () => {
+  it('saves a canonical code, keeps it during partial edits, and clears it on request', async () => {
+    expect((await put({ preferredAudioLanguage: 'FRE' })).status).toBe(200);
+    expect(doc().groups['42']).toMatchObject({ mode: NEVER, preferred_audio_language: 'fr' });
+    await put({ audioOnly: true, maxResolution: 'none' });
+    expect(parsePolicies(doc().groups).get(42)?.preferredAudioLanguage).toBe('fr');
+
+    const cleared = await put({ preferredAudioLanguage: '' });
+    expect(await cleared.json()).toMatchObject({ preferredAudioLanguage: null });
+    expect(doc().groups['42']).toMatchObject({
+      mode: NEVER,
+      audio_only: true,
+      max_resolution: 'none',
+    });
+    expect(doc().groups['42']).not.toHaveProperty('preferred_audio_language');
+  });
+
+  it('rejects invalid settings without overwriting the stored language', async () => {
+    await put({ preferredAudioLanguage: 'pt-BR' });
+    expect((await put({ preferredAudioLanguage: 'und' })).status).toBe(400);
+    expect((await put({ preferredAudioLanguage: 123 })).status).toBe(400);
+    expect(doc().groups['42']?.preferred_audio_language).toBe('pt');
+  });
+});
