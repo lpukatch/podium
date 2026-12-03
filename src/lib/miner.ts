@@ -29,13 +29,6 @@
  *
  * A token is a candidate for one or the other, never both -- whichever it has
  * more support for. See `docs/miner.md` for the thresholds and the evidence.
- *
- * Pass A's *export* is deliberately not here yet. Its analysis runs, its guards
- * run, and the readiness panel reports what it found; nothing it produces is
- * written as a rule. The durability guard is the only thing separating `SKY`
- * from `CHC`, and it cannot be trusted until an install has actually held seven
- * days of samples -- which, until `SAMPLES_PER_BUCKET` was raised, no install
- * ever had.
  */
 
 import { bounded, type Effect, effectiveKbpsOf, teamarrPattern } from './quality';
@@ -454,16 +447,16 @@ export function minePassA(
         continue;
       }
 
-      const before = (rows: StoredQualitySample[]) =>
-        rows.filter((sample) => sample.sampledAt < midpoint);
-      const after = (rows: StoredQualitySample[]) =>
-        rows.filter((sample) => sample.sampledAt >= midpoint);
+      const withFirst = withList.filter((sample) => sample.sampledAt < midpoint);
+      const withoutFirst = withoutList.filter((sample) => sample.sampledAt < midpoint);
+      const withSecond = withList.filter((sample) => sample.sampledAt >= midpoint);
+      const withoutSecond = withoutList.filter((sample) => sample.sampledAt >= midpoint);
 
       const contrast: CellContrast = {
         effectKbps: effectiveKbpsOf(withList) - effectiveKbpsOf(withoutList),
         weight: Math.min(withList.length, withoutList.length),
-        firstHalfKbps: effectiveKbpsOf(before(withList)) - effectiveKbpsOf(before(withoutList)),
-        secondHalfKbps: effectiveKbpsOf(after(withList)) - effectiveKbpsOf(after(withoutList)),
+        firstHalfKbps: pairedEffect(withFirst, withoutFirst),
+        secondHalfKbps: pairedEffect(withSecond, withoutSecond),
       };
 
       const seen = contrasts.get(token);
@@ -542,6 +535,14 @@ export function minePassA(
   );
 }
 
+function pairedEffect(
+  withToken: StoredQualitySample[],
+  withoutToken: StoredQualitySample[],
+): number {
+  if (withToken.length === 0 || withoutToken.length === 0) return 0;
+  return effectiveKbpsOf(withToken) - effectiveKbpsOf(withoutToken);
+}
+
 /**
  * Drop candidates whose evidence is mostly somebody else's evidence.
  *
@@ -581,12 +582,14 @@ export interface Carrier {
   residualKbps: number;
 }
 
-export interface ConsolidatedToken {
+export interface MinedNameRule {
   token: string;
   /** The regex as Teamarr's importer is handed it. */
   pattern: string;
-  /** Sample-weighted mean of the carriers' fitted effects. */
   deltaKbps: number;
+}
+
+export interface ConsolidatedToken extends MinedNameRule {
   samples: number;
   carriers: Carrier[];
 }
@@ -796,8 +799,10 @@ export interface MinerReport {
   cellsWithBothSides: number;
   passA: {
     candidates: NameCandidate[];
-    /** Candidates clearing every guard. Reported, not yet exported. */
+    /** Candidates clearing the statistical guards, before export limits. */
     clearing: number;
+    /** Candidates selected for export, before conversion to points. */
+    rules: MinedNameRule[];
     /** How many died on each guard, most common first. */
     blockedBy: Array<{ guard: MinerGuard; count: number }>;
   };
@@ -840,6 +845,19 @@ export function mineNames(
     return found;
   };
   const candidates = minePassA(scoped, options, tokensOf);
+  const passB = minePassB(scoped, groups, options, tokensOf);
+  const consolidatedTokens = new Set(passB.consolidated.map(({ token }) => token));
+  const clearing = candidates.filter((candidate) => candidate.blockedBy.length === 0);
+  // Consolidations take precedence: their scores already account for the
+  // residual group rules, and a token must not score once from each pass.
+  const rules = clearing
+    .filter(({ token }) => !namesCodec(token) && !consolidatedTokens.has(token))
+    .slice(0, Math.max(0, settings.maxRules - passB.consolidated.length))
+    .map(({ token, effectKbps }) => ({
+      token,
+      pattern: teamarrPattern(tokenPattern(token)),
+      deltaKbps: effectKbps,
+    }));
 
   let windowStart = Number.POSITIVE_INFINITY;
   let windowEnd = Number.NEGATIVE_INFINITY;
@@ -871,11 +889,12 @@ export function mineNames(
       .length,
     passA: {
       candidates,
-      clearing: candidates.filter((candidate) => candidate.blockedBy.length === 0).length,
+      clearing: clearing.length,
+      rules,
       blockedBy: [...guardCounts.entries()]
         .map(([guard, count]) => ({ guard, count }))
         .sort((a, b) => b.count - a.count),
     },
-    passB: minePassB(scoped, groups, options, tokensOf),
+    passB,
   };
 }

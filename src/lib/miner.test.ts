@@ -193,6 +193,15 @@ describe('pass A -- discrimination', () => {
     const found = minePassA(samples).find((c) => c.token === 'BACKUP');
     expect(found?.effectKbps).toBeLessThanOrEqual(-6000);
   });
+
+  it('does not count an unpaired half of the sample window as stable', () => {
+    const samples = [
+      ...run(30, { streamName: 'Alpha BACKUP', bitrateKbps: 6000 }),
+      ...run(30, { streamName: 'Alpha', bitrateKbps: 2000 }, 1),
+    ];
+    const found = minePassA(samples).find(({ token }) => token === 'BACKUP');
+    expect(found?.blockedBy).toContain('stability');
+  });
 });
 
 describe('pass B -- consolidation', () => {
@@ -268,6 +277,47 @@ describe('pass B -- consolidation', () => {
 });
 
 describe('export', () => {
+  it('adds durable within-group scores without replacing group rules', () => {
+    const samples = [1, 2].flatMap((groupId) => {
+      const group = { groupId, groupName: `Group ${groupId}` };
+      return [
+        ...run(30, { ...group, streamName: 'Feed BACKUP', bitrateKbps: 1000 }),
+        ...run(30, { ...group, streamName: 'Feed', bitrateKbps: 5000 }),
+        ...run(30, { ...group, streamName: 'Feed 5.1', bitrateKbps: 8000 }),
+        ...run(30, { ...group, streamName: 'Feed HEVC', bitrateKbps: 2000 }),
+      ];
+    });
+    const profile = buildProfile(samples, {
+      scope: { eventOnly: false, include: [], exclude: [] },
+    });
+    const { passA } = mineNames(samples, profile.groups);
+    expect(passA.candidates.find(({ token }) => token === 'HEVC')?.blockedBy).toEqual([]);
+    expect(passA.rules.map(({ token }) => token)).toEqual(['5.1', 'BACKUP']);
+    const exported = teamarrRules(profile, { discriminating: passA.rules, pointsPerMbps: 5 });
+    expect(exported.podium.discriminatingRegex).toMatchObject([
+      { token: '5.1', points: 8 },
+      { token: 'BACKUP', points: -8 },
+    ]);
+    const addedRules = exported.podium.discriminatingRegex.map(({ pattern, points }) => ({
+      type: 'regex',
+      value: pattern,
+      mode: 'score',
+      priority: 99,
+      points,
+    }));
+    expect(exported.rules).toEqual(expect.arrayContaining(addedRules));
+    const plain = teamarrRules(profile, { pointsPerMbps: 5 });
+    expect(exported.rules.filter(({ type }) => type !== 'regex')).toEqual(
+      plain.rules.filter(({ type }) => type !== 'regex'),
+    );
+    const short = samples.filter(({ sampledAt }) => sampledAt < START + 7 * DAY);
+    expect(mineNames(short, profile.groups).passA.rules).toEqual([]);
+    expect(
+      teamarrRules(profile, { discriminating: passA.rules, pointsPerMbps: 0 }).podium
+        .discriminatingRegex,
+    ).toEqual([]);
+  });
+
   it('a regex plus its residuals scores exactly what the group rules scored', () => {
     // The double-counting guard. Without residual re-emission a carrier's
     // stream would score its group rule and the regex on top.

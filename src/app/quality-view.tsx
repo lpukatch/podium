@@ -14,7 +14,13 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
  * import, and `quality.ts` pulls in nothing but pure functions.
  */
 import type { MinerGuard, MinerReport } from '@/lib/miner';
-import type { Effect, LabelAccuracy, QualityProfile, ScopeSummary } from '@/lib/quality';
+import type {
+  Effect,
+  LabelAccuracy,
+  QualityProfile,
+  RulesExport,
+  ScopeSummary,
+} from '@/lib/quality';
 import { MAX_TIER_ACCOUNT_SHARE } from '@/lib/quality';
 import { QUALITY_FIT_DEFAULTS } from '@/lib/quality-fit-defaults';
 import type { StoredRuleCheckRow, StoredRuleMiss } from '@/lib/store';
@@ -24,6 +30,7 @@ import type { MatchCoverage } from '@/lib/teamarr-match';
 /** What `/api/quality-profile` returns: the profile, with the miner's findings. */
 type Profile = QualityProfile & {
   miner?: MinerReport;
+  discriminatingRegex?: RulesExport['podium']['discriminatingRegex'];
   /** The fit the server actually applied, from the settings. */
   fit?: { minSamples: number; pointsPerMbps: number };
 };
@@ -618,7 +625,7 @@ export function QualityView() {
           group&apos;s rule; tokens that vary within a group are listed here and need about a week
           of samples first.
         </p>
-        <MinerPanel report={profile?.miner} />
+        <MinerPanel report={profile?.miner} nameRules={profile?.discriminatingRegex} />
       </section>
 
       <section className={`${card} p-5`}>
@@ -1260,13 +1267,22 @@ const GUARD_LABEL: Record<MinerGuard, string> = {
  *
  * The panel exists because the miner is silent by design: on a fresh install it
  * finds nothing for at least a week, and "nothing" is indistinguishable from
- * "broken" unless something says which guard the candidates are dying on. Pass
- * A's findings are reported here and deliberately not exported yet.
+ * "broken" unless something says which guard the candidates are dying on.
  */
-function MinerPanel({ report }: { report: MinerReport | undefined }) {
+function MinerPanel({
+  report,
+  nameRules = [],
+}: {
+  report: MinerReport | undefined;
+  nameRules?: RulesExport['podium']['discriminatingRegex'];
+}) {
   if (!report) return <p className={`mt-3 text-sm ${muted}`}>No samples yet.</p>;
 
   const short = report.durationShortfallDays > 0;
+  const namePoints = new Map(nameRules.map(({ token, points }) => [token, points]));
+  const candidates = [...report.passA.candidates]
+    .sort((a, b) => Number(namePoints.has(b.token)) - Number(namePoints.has(a.token)))
+    .slice(0, 12);
   return (
     <div className="mt-4 space-y-5">
       {/* Plain names, with the precise meaning on hover. A "cell" is a
@@ -1290,21 +1306,25 @@ function MinerPanel({ report }: { report: MinerReport | undefined }) {
           {report.passA.candidates.length}
         </span>
         <span title="Words that passed every check below">
-          <span className={muted}>Ready </span>
+          <span className={muted}>Passed checks </span>
           {report.passA.clearing}
+        </span>
+        <span>
+          <span className={muted}>Included in export </span>
+          {nameRules.length}
         </span>
       </div>
 
       {short && (
         <p className="text-sm">
           Needs <strong>{report.durationShortfallDays} more days</strong> of samples before any name
-          rule can be exported.
+          rule based on within-group comparisons can be exported.
         </p>
       )}
 
       {report.passB.consolidated.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium">Exported as regex rules</h4>
+          <h4 className="text-sm font-medium">Group rules combined into regex rules</h4>
           <table className="mt-2 w-full text-sm tabular-nums">
             <thead className={`text-left ${muted}`}>
               <tr>
@@ -1354,7 +1374,7 @@ function MinerPanel({ report }: { report: MinerReport | undefined }) {
 
       {report.passA.candidates.length > 0 && (
         <div>
-          <h4 className="text-sm font-medium">Name candidates, not yet exported</h4>
+          <h4 className="text-sm font-medium">Name rules from within-group comparisons</h4>
           <table className="mt-2 w-full text-sm tabular-nums">
             <thead className={`text-left ${muted}`}>
               <tr>
@@ -1362,27 +1382,29 @@ function MinerPanel({ report }: { report: MinerReport | undefined }) {
                 <th className="py-1 text-right font-normal">Effect</th>
                 <th className="py-1 text-right font-normal">Groups</th>
                 <th className="py-1 text-right font-normal">Span</th>
-                <th className="py-1 font-normal"> Blocked by</th>
+                <th className="py-1 font-normal">Export</th>
               </tr>
             </thead>
             <tbody>
-              {report.passA.candidates.slice(0, 12).map((candidate) => (
-                <tr key={candidate.token} className="border-[var(--color-line)] border-t">
-                  <td className="py-1">
-                    <code>{candidate.token}</code>
-                  </td>
-                  <td className={`py-1 text-right ${tone(candidate.effectKbps)}`}>
-                    {signed(candidate.effectKbps)}
-                  </td>
-                  <td className="py-1 text-right">{candidate.cells}</td>
-                  <td className="py-1 text-right">{candidate.spanDays} d</td>
-                  <td className={`py-1 pl-3 ${muted}`}>
-                    {candidate.blockedBy.length === 0
-                      ? 'clears every guard'
-                      : GUARD_LABEL[candidate.blockedBy[0] as MinerGuard]}
-                  </td>
-                </tr>
-              ))}
+              {candidates.map((candidate) => {
+                const guard = candidate.blockedBy[0];
+                const points = namePoints.get(candidate.token);
+                return (
+                  <tr key={candidate.token} className="border-[var(--color-line)] border-t">
+                    <td className="py-1">
+                      <code>{candidate.token}</code>
+                    </td>
+                    <td className={`py-1 text-right ${tone(candidate.effectKbps)}`}>
+                      {signed(candidate.effectKbps)}
+                    </td>
+                    <td className="py-1 text-right">{candidate.cells}</td>
+                    <td className="py-1 text-right">{candidate.spanDays} d</td>
+                    <td className={`py-1 pl-3 ${muted}`}>
+                      {guard ? GUARD_LABEL[guard] : points ? `${points} points` : 'not exported'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
