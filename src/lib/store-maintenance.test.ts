@@ -122,6 +122,39 @@ describe('store maintenance cadence', () => {
     }
   });
 
+  it('warns when a WAL reader keeps a passive checkpoint from finishing', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'podium-store-maintenance-'));
+    const path = join(dir, 'podium.db');
+    const warn = vi.fn();
+    const store = new Store(path, warn);
+    const reader = new Database(path, { readonly: true });
+    try {
+      vi.useFakeTimers();
+      vi.setSystemTime(1_700_000_000_000);
+      store.startRun('initial');
+      reader.exec('BEGIN');
+      reader.prepare('SELECT count(*) FROM sqlite_schema').get();
+      store.startRun('write-after-reader');
+      vi.advanceTimersByTime(15 * 60_000);
+
+      store.startRun('checkpoint-with-reader');
+
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/^sqlite wal_checkpoint incomplete: .* \(\d+ of \d+ WAL frames\)$/),
+      );
+
+      reader.exec('COMMIT');
+      warn.mockClear();
+      vi.advanceTimersByTime(15 * 60_000);
+      store.startRun('checkpoint-after-reader');
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      reader.close();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reclaims a large SQLite freelist during periodic maintenance', () => {
     const dir = mkdtempSync(join(tmpdir(), 'podium-store-maintenance-'));
     const path = join(dir, 'podium.db');
