@@ -3657,26 +3657,12 @@ export class Store {
    * percentile, an alive rate, a points value -- depends on how the export is
    * being scaled, and re-deriving it from samples that were never averaged
    * away means changing the scale does not mean waiting a month for new data.
-   * Bounded by `trimQuality`, so "every sample" is thousands, not millions.
+   * The cap is per bucket, so a large install can still have tens of thousands
+   * of rows. Iterate while converting them to avoid holding a second full-sized
+   * array of SQLite rows alongside the samples.
    */
   qualitySamples(sinceMs?: number): StoredQualitySample[] {
-    const rows = (
-      sinceMs === undefined
-        ? this.sql(
-            `SELECT provider_id, provider_name, tier, group_id, group_name,
-                    channel_group_id, channel_group_name, policy_mode, stream_name,
-                    audio_only, sampled_at, alive, black, bitrate_kbps, measured, height, fps,
-                    video_codec
-               FROM quality_samples ORDER BY sampled_at DESC`,
-          ).all()
-        : this.sql(
-            `SELECT provider_id, provider_name, tier, group_id, group_name,
-                    channel_group_id, channel_group_name, policy_mode, stream_name,
-                    audio_only, sampled_at, alive, black, bitrate_kbps, measured, height, fps,
-                    video_codec
-               FROM quality_samples WHERE sampled_at >= ? ORDER BY sampled_at DESC`,
-          ).all(Date.now() - sinceMs)
-    ) as Array<{
+    type QualitySampleRow = {
       provider_id: number;
       provider_name: string;
       tier: string;
@@ -3695,27 +3681,47 @@ export class Store {
       height: number;
       fps: number;
       video_codec: string | null;
-    }>;
-    return rows.map((row) => ({
-      providerId: row.provider_id,
-      providerName: row.provider_name,
-      tier: row.tier,
-      groupId: row.group_id,
-      groupName: row.group_name,
-      channelGroupId: row.channel_group_id,
-      channelGroupName: row.channel_group_name ?? '',
-      policyMode: row.policy_mode ?? '',
-      streamName: row.stream_name ?? '',
-      audioOnly: Boolean(row.audio_only),
-      sampledAt: row.sampled_at,
-      alive: Boolean(row.alive),
-      black: Boolean(row.black),
-      bitrateKbps: row.bitrate_kbps,
-      measured: Boolean(row.measured),
-      height: row.height,
-      fps: row.fps,
-      videoCodec: row.video_codec ?? '',
-    }));
+    };
+    const rows =
+      sinceMs === undefined
+        ? this.sql(
+            `SELECT provider_id, provider_name, tier, group_id, group_name,
+                    channel_group_id, channel_group_name, policy_mode, stream_name,
+                    audio_only, sampled_at, alive, black, bitrate_kbps, measured, height, fps,
+                    video_codec
+               FROM quality_samples ORDER BY sampled_at DESC`,
+          ).iterate()
+        : this.sql(
+            `SELECT provider_id, provider_name, tier, group_id, group_name,
+                    channel_group_id, channel_group_name, policy_mode, stream_name,
+                    audio_only, sampled_at, alive, black, bitrate_kbps, measured, height, fps,
+                    video_codec
+               FROM quality_samples WHERE sampled_at >= ? ORDER BY sampled_at DESC`,
+          ).iterate(Date.now() - sinceMs);
+    const samples: StoredQualitySample[] = [];
+    for (const row of rows as IterableIterator<QualitySampleRow>) {
+      samples.push({
+        providerId: row.provider_id,
+        providerName: row.provider_name,
+        tier: row.tier,
+        groupId: row.group_id,
+        groupName: row.group_name,
+        channelGroupId: row.channel_group_id,
+        channelGroupName: row.channel_group_name ?? '',
+        policyMode: row.policy_mode ?? '',
+        streamName: row.stream_name ?? '',
+        audioOnly: Boolean(row.audio_only),
+        sampledAt: row.sampled_at,
+        alive: Boolean(row.alive),
+        black: Boolean(row.black),
+        bitrateKbps: row.bitrate_kbps,
+        measured: Boolean(row.measured),
+        height: row.height,
+        fps: row.fps,
+        videoCodec: row.video_codec ?? '',
+      });
+    }
+    return samples;
   }
 
   /** Cheap change token for memoized quality fits. */
