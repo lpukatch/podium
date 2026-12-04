@@ -1797,8 +1797,8 @@ export class Store {
         log: number;
         checkpointed: number;
       }[];
-      // Passive checkpoints report contention in their result instead of throwing.
-      if (row?.busy === 1) {
+      // PASSIVE can return busy=0 while a reader still pins uncheckpointed frames.
+      if (row && (row.busy === 1 || row.checkpointed < row.log)) {
         this.warn(
           `sqlite wal_checkpoint incomplete: reader or writer still busy (${row.checkpointed} of ${row.log} WAL frames)`,
         );
