@@ -79,26 +79,27 @@ export async function POST(request: Request, context: { params: Promise<{ channe
 
     await client.setStreamOrder(id, order);
     noteStreamOrder(id, order, config.cataloguePath);
-    // Same reasoning as the apply route: the persisted catalogue must show the
-    // order that was just written, not the one the next full pass would fetch.
-    // Opened per request rather than held for the process, matching how every
-    // other Store consumer in the web process behaves.
     store = new Store(config.dbPath);
     // Taking a stream off a channel is an instruction, not a ranking outcome:
     // record it so a later pass with PODIUM_AUTO_ASSIGN on does not assign the
     // very stream that was just removed. Written before the catalogue patch so
     // a crash in between leaves the block, not the resurrection.
     store.blockAssignment(id, streamId);
-    const snap = await snapshot();
-    store.updateChannelOrder(
-      id,
-      catalogueRows(
-        { id, name: channel.name },
-        order,
-        new Map(snap.streams.map((s) => [s.id, s])),
-        new Map(snap.providers.map((p) => [p.id, p.name])),
-      ),
-    );
+    // A cold snapshot may require a Dispatcharr crawl. If that fails, the
+    // next full pass can refresh the metrics catalogue; the removal and its
+    // assignment block have already succeeded.
+    const snap = await snapshot().catch(() => null);
+    if (snap) {
+      store.updateChannelOrder(
+        id,
+        catalogueRows(
+          { id, name: channel.name },
+          order,
+          new Map(snap.streams.map((s) => [s.id, s])),
+          new Map(snap.providers.map((p) => [p.id, p.name])),
+        ),
+      );
+    }
 
     return NextResponse.json({ status: 'removed', channelId: id, streamId, previous, order });
   } catch (error) {

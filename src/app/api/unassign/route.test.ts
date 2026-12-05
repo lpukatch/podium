@@ -3,13 +3,14 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DispatcharrClient } from '@/lib/dispatcharr';
+import { noteStreamOrder, snapshot } from '@/lib/server/state';
 import { Store } from '@/lib/store';
 import { POST } from './[channelId]/route';
 
 vi.mock('@/lib/server/state', async () => ({
   config: (await import('@/lib/config')).loadConfig,
   noteStreamOrder: vi.fn(),
-  snapshot: async () => ({ streams: [], providers: [] }),
+  snapshot: vi.fn(async () => ({ streams: [], providers: [] })),
 }));
 
 describe('unassigning an audio outlier', () => {
@@ -25,6 +26,7 @@ describe('unassigning an audio outlier', () => {
   };
 
   beforeEach(() => {
+    vi.clearAllMocks();
     dir = mkdtempSync(join(tmpdir(), 'podium-unassign-'));
     vi.stubEnv('PODIUM_DATA_DIR', dir);
     vi.stubEnv('DISPATCHARR_API_KEY', 'test');
@@ -74,5 +76,22 @@ describe('unassigning an audio outlier', () => {
     expect(response.status).toBe(200);
     expect(write).toHaveBeenLastCalledWith(1, [3]);
     expect(store.assignBlocks(1)).toEqual(new Set([2]));
+  });
+
+  it('reports a successful removal when the catalogue crawl fails after the write', async () => {
+    const write = vi.spyOn(DispatcharrClient.prototype, 'setStreamOrder').mockResolvedValue();
+    vi.mocked(snapshot).mockRejectedValueOnce(new Error('catalogue unavailable'));
+
+    const response = await unassign({ streamId: 2 });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      status: 'removed',
+      previous: [2, 3],
+      order: [3],
+    });
+    expect(write).toHaveBeenCalledExactlyOnceWith(1, [3]);
+    expect(store.assignBlocks(1)).toEqual(new Set([2]));
+    expect(noteStreamOrder).toHaveBeenCalledExactlyOnceWith(1, [3], join(dir, 'catalogue.json'));
   });
 });
