@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DispatcharrClient } from '@/lib/dispatcharr';
+import { DispatcharrClient, DispatcharrError } from '@/lib/dispatcharr';
 import { noteStreamOrder, snapshot } from '@/lib/server/state';
 import { Store } from '@/lib/store';
 import { POST } from './[channelId]/route';
@@ -80,7 +80,12 @@ describe('unassigning an audio outlier', () => {
 
   it('reports a successful removal when the catalogue crawl fails after the write', async () => {
     const write = vi.spyOn(DispatcharrClient.prototype, 'setStreamOrder').mockResolvedValue();
-    vi.mocked(snapshot).mockRejectedValueOnce(new Error('catalogue unavailable'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(snapshot).mockRejectedValueOnce(new DispatcharrError('upstream response body', 503));
+    const rows = [
+      { channelId: 1, channelName: 'ESPN', slot: 0, streamId: 2, providerId: 0, providerName: '0' },
+    ];
+    store.replaceCatalogue(rows, 'run-1');
 
     const response = await unassign({ streamId: 2 });
 
@@ -93,5 +98,9 @@ describe('unassigning an audio outlier', () => {
     expect(write).toHaveBeenCalledExactlyOnceWith(1, [3]);
     expect(store.assignBlocks(1)).toEqual(new Set([2]));
     expect(noteStreamOrder).toHaveBeenCalledExactlyOnceWith(1, [3], join(dir, 'catalogue.json'));
+    expect(store.catalogue().rows).toEqual(rows);
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/ unassign channel 1: catalogue refresh failed \(HTTP 503\)$/),
+    );
   });
 });

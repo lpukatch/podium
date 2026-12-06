@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireCredentials } from '@/lib/config';
-import { DispatcharrClient } from '@/lib/dispatcharr';
+import { DispatcharrClient, DispatcharrError } from '@/lib/dispatcharr';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { catalogueRows, withoutStream } from '@/lib/runner';
@@ -88,7 +88,14 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // A cold snapshot may require a Dispatcharr crawl. If that fails, the
     // next full pass can refresh the metrics catalogue; the removal and its
     // assignment block have already succeeded.
-    const snap = await snapshot().catch(() => null);
+    const snap = await snapshot().catch((error: unknown) => {
+      // Dispatcharr errors can include upstream response bodies. Log only the status.
+      const status = error instanceof DispatcharrError ? error.status : undefined;
+      console.warn(
+        `${new Date().toISOString()} unassign channel ${id}: catalogue refresh failed${status === undefined ? '' : ` (HTTP ${status})`}`,
+      );
+      return null;
+    });
     if (snap) {
       store.updateChannelOrder(
         id,
