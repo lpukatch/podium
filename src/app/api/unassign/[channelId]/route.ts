@@ -1,13 +1,41 @@
 import { NextResponse } from 'next/server';
 import { requireCredentials } from '@/lib/config';
-import { DispatcharrClient } from '@/lib/dispatcharr';
+import { DispatcharrClient, DispatcharrError } from '@/lib/dispatcharr';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { catalogueRows, withoutStream } from '@/lib/runner';
 import { noteStreamOrder, config as serverConfig, snapshot } from '@/lib/server/state';
 import { Store } from '@/lib/store';
+import { ResponseTooLargeError } from '@/lib/upstream-body';
 
 export const dynamic = 'force-dynamic';
+
+function catalogueRefreshFailureReason(error: unknown): string {
+  // Even a JSON parser error can quote the response. Log only the HTTP status
+  // or a fixed label, never the raw error message or cause.
+  if (error instanceof DispatcharrError) {
+    return error.status === undefined ? 'Dispatcharr error' : `HTTP ${error.status}`;
+  }
+  if (error instanceof DOMException && error.name === 'TimeoutError') return 'timeout';
+  if (error instanceof ResponseTooLargeError) return 'response too large';
+  if (error instanceof SyntaxError) return 'invalid JSON';
+  if (error instanceof TypeError) {
+    const cause = error.cause;
+    if (typeof cause === 'object' && cause !== null && 'code' in cause) {
+      switch (cause.code) {
+        case 'ECONNREFUSED':
+        case 'ECONNRESET':
+        case 'ENOTFOUND':
+        case 'EAI_AGAIN':
+        case 'ETIMEDOUT':
+        case 'UND_ERR_CONNECT_TIMEOUT':
+          return cause.code;
+      }
+    }
+    return 'network error';
+  }
+  return 'unexpected error';
+}
 
 /**
  * Drop one stream from a channel, leaving the order of the rest alone.
@@ -88,7 +116,12 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // A cold snapshot may require a Dispatcharr crawl. If that fails, the
     // next full pass can refresh the metrics catalogue; the removal and its
     // assignment block have already succeeded.
-    const snap = await snapshot().catch(() => null);
+    const snap = await snapshot().catch((error: unknown) => {
+      console.warn(
+        `${new Date().toISOString()} unassign channel ${id}: catalogue refresh failed (${catalogueRefreshFailureReason(error)})`,
+      );
+      return null;
+    });
     if (snap) {
       store.updateChannelOrder(
         id,
