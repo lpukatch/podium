@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DispatcharrClient, DispatcharrError } from '@/lib/dispatcharr';
 import { noteStreamOrder, snapshot } from '@/lib/server/state';
 import { Store } from '@/lib/store';
+import { ResponseTooLargeError } from '@/lib/upstream-body';
 import { POST } from './[channelId]/route';
 
 vi.mock('@/lib/server/state', async () => ({
@@ -102,5 +103,30 @@ describe('unassigning an audio outlier', () => {
     expect(warn).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/ unassign channel 1: catalogue refresh failed \(HTTP 503\)$/),
     );
+    expect(warn.mock.calls[0]?.[0]).not.toContain('upstream response body');
+  });
+
+  it.each([
+    ['ECONNREFUSED', new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } })],
+    ['network error', new TypeError('fetch failed', { cause: { code: 'untrusted error text' } })],
+    ['timeout', new DOMException('deadline exceeded', 'TimeoutError')],
+    ['response too large', new ResponseTooLargeError(1024)],
+    ['invalid JSON', new SyntaxError('untrusted error text')],
+    ['Dispatcharr error', new DispatcharrError('untrusted error text')],
+  ])('reports %s without failing the removal or logging upstream text', async (reason, error) => {
+    vi.spyOn(DispatcharrClient.prototype, 'setStreamOrder').mockResolvedValue();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.mocked(snapshot).mockRejectedValueOnce(error);
+
+    const response = await unassign({ streamId: 2 });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ status: 'removed', order: [3] });
+    expect(warn).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(
+        new RegExp(` unassign channel 1: catalogue refresh failed \\(${reason}\\)$`),
+      ),
+    );
+    expect(warn.mock.calls[0]?.[0]).not.toContain('untrusted error text');
   });
 });
