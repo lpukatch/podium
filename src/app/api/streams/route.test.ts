@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { matchKey } from '@/lib/normalize';
 
 const state = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -59,7 +60,7 @@ describe('stream search', () => {
     state.matcher.mockReturnValue({
       rules: new Map(rules),
       match: (rule: { streams: number[] }) => new Map(rule.streams.map((id) => [id, true])),
-      key: (name: string) => name.toLowerCase(),
+      key: matchKey,
     });
     const response = await GET(
       new Request(`http://localhost/api/streams?q=${encodeURIComponent(query)}`),
@@ -75,9 +76,36 @@ describe('stream search', () => {
     expect(body.groups).toMatchObject([{ normalized: 'Sports Network' }]);
   });
 
-  it('returns no groups when a query with an empty folded key has no literal match', async () => {
-    const body = await search([], '新闻');
+  it.each(['新闻', '##'])('returns no groups when %s has no literal match', async (query) => {
+    const body = await search([], query);
     expect(body).toMatchObject({ total: 0, groups: [], truncated: false });
+  });
+
+  it('groups matching streams with empty folded keys by their normalized names', async () => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [
+        { id: 1, providerId: 1, name: '新闻频道' },
+        { id: 2, providerId: 2, name: '新闻频道 HD' },
+        { id: 3, providerId: 1, name: '新闻直播' },
+        { id: 4, providerId: 1, name: '新闻' },
+      ],
+    });
+    state.index.mockResolvedValue({
+      normalized: new Map([
+        [1, { name: '新闻频道', prefixes: [] }],
+        [2, { name: '新闻频道', prefixes: [] }],
+        [3, { name: '新闻直播', prefixes: [] }],
+        [4, { name: '', prefixes: ['新闻'] }],
+      ]),
+    });
+
+    const body = await search([], '新闻');
+    expect(body.total).toBe(2);
+    expect(body.groups).toMatchObject([
+      { normalized: '新闻频道', count: 2, samples: ['新闻频道', '新闻频道 HD'] },
+      { normalized: '新闻直播', count: 1, samples: ['新闻直播'] },
+    ]);
   });
 
   it('returns a stable channel ID even when the rule has a display name', async () => {
