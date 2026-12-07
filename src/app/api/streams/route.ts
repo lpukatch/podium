@@ -36,7 +36,6 @@ export async function GET(request: Request) {
 
     interface Bucket {
       normalized: string;
-      key: string;
       providers: Set<string>;
       samples: string[];
       count: number;
@@ -59,16 +58,19 @@ export async function GET(request: Request) {
 
     for (const stream of snap.streams) {
       const norm = idx.normalized.get(stream.id) ?? m.normalize(stream.name);
-      const key = m.key(norm.name);
+      if (!norm.name) continue;
+      const foldedKey = m.key(norm.name);
       // Match on the folded key first (so "nbc4wrc" finds "NBC 4 WRC"), and
-      // fall back to a raw substring so a search including a prefix still works.
-      if (!key.includes(needle) && !stream.name.toLowerCase().includes(loose)) continue;
+      // fall back to a raw substring for prefixes or queries that fold to nothing.
+      const foldedMatch = needle.length > 0 && foldedKey.includes(needle);
+      if (!foldedMatch && !stream.name.toLowerCase().includes(loose)) continue;
 
+      // Keep distinct names separate even when folding removes every character.
+      const key = foldedKey || norm.name;
       let bucket = buckets.get(key);
       if (!bucket) {
         bucket = {
           normalized: norm.name,
-          key,
           providers: new Set(),
           samples: [],
           count: 0,
