@@ -48,10 +48,11 @@ WORKDIR /app
 # Upgrade inherited packages (e.g. zlib1g, krb5, libzstd1, OpenSSL) alongside runtime
 # dependencies: installing ffmpeg alone can leave already-satisfied,
 # vulnerable dependencies untouched. The minimum checks enforce the Debian 13
-# security fixes while still allowing newer revisions.
+# security fixes (including DSA-6684-1 for FFmpeg) while allowing newer revisions.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg tini zlib1g libzstd1 libssl3t64 openssl-provider-legacy \
     && apt-get upgrade -y --no-install-recommends \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' ffmpeg)" ge '7:7.1.6-0+deb13u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge '1:1.3.dfsg+really1.3.1-1+deb13u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libkrb5-3)" ge '1.21.3-5+deb13u2' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \

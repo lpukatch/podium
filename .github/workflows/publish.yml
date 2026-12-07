@@ -103,6 +103,8 @@ jobs:
           # export -- buildx sets push on an explicit image export rather than
           # adding a second registry one.
           outputs: type=image,oci-mediatypes=false
+          # Refresh Debian security packages even when the base image is unchanged.
+          no-cache-filters: runtime
           cache-from: type=gha,scope=${{ matrix.arch }}
           cache-to: type=gha,scope=${{ matrix.arch }},mode=max
 
