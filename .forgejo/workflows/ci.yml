@@ -101,6 +101,33 @@ jobs:
         with:
           driver-opts: network=host
 
+      # Check the same Debian packages that ship on ARM64 without emulating
+      # the Next.js build or pushing a PR image to the registry.
+      - name: Build ARM64 runtime packages
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: runtime-packages
+          platforms: linux/arm64
+          no-cache-filters: runtime-packages
+          provenance: false
+          outputs: type=docker,dest=${{ runner.temp }}/podium-arm64-runtime.tar
+
+      - name: Scan ARM64 runtime packages
+        env:
+          # renovate: datasource=docker depName=aquasec/trivy
+          TRIVY_VERSION: "0.77.0"
+        run: |
+          docker run --rm -i \
+            -e PODIUM_TRIVY_IGNORES="$(cat .trivyignore)" \
+            --entrypoint /bin/sh "aquasec/trivy:${TRIVY_VERSION}" -ec '
+              cat > /tmp/image.tar
+              printf "%s\n" "$PODIUM_TRIVY_IGNORES" > /tmp/.trivyignore
+              exec trivy image --input /tmp/image.tar --exit-code 1 \
+                --severity HIGH,CRITICAL --ignore-unfixed --scanners vuln \
+                --pkg-types os --ignorefile /tmp/.trivyignore --format table
+            ' < "$RUNNER_TEMP/podium-arm64-runtime.tar"
+
       - name: Login to Container Registry
         uses: docker/login-action@v4
         with:

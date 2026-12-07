@@ -151,7 +151,7 @@ jobs:
           # adding a second registry one.
           outputs: type=image,oci-mediatypes=false
           # Refresh Debian security packages even when the base image is unchanged.
-          no-cache-filters: runtime
+          no-cache-filters: runtime-packages
           # A build cache, not a release: every write replaces the tag and
           # orphans the previous blobs for the registry's GC to reap. PR builds
           # read this cache from ci.yml but never write it.

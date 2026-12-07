@@ -31,7 +31,7 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
 RUN npm run build
 
 
-FROM node:26-trixie-slim AS runtime
+FROM node:26-trixie-slim AS runtime-packages
 WORKDIR /app
 
 # ffmpeg is the one heavy dependency and is non-negotiable: ffprobe is the whole
@@ -60,6 +60,9 @@ RUN apt-get update \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' openssl-provider-legacy)" ge '3.5.10-1~deb13u1' \
     && rm -rf /var/lib/apt/lists/* \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
+
+
+FROM runtime-packages AS runtime
 
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
