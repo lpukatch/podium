@@ -12,7 +12,7 @@ vi.mock('@/lib/server/state', () => state);
 
 import { GET } from './route';
 
-describe('stream search ownership', () => {
+describe('stream search', () => {
   beforeEach(() => {
     state.snapshot.mockResolvedValue({
       providers: [
@@ -27,17 +27,22 @@ describe('stream search ownership', () => {
       streams: [
         { id: 1, providerId: 1, name: 'NBC HD' },
         { id: 2, providerId: 2, name: 'NBC SD' },
+        { id: 3, providerId: 1, name: '体育 || Sports Network' },
       ],
     });
     state.index.mockResolvedValue({
       normalized: new Map([
         [1, { name: 'NBC', prefixes: [] }],
         [2, { name: 'NBC', prefixes: [] }],
+        [3, { name: 'Sports Network', prefixes: ['体育'] }],
       ]),
     });
   });
 
-  async function search(rules: Array<[number, { name: string; streams: number[] }]>) {
+  async function search(
+    rules: Array<[number, { name: string; streams: number[] }]>,
+    query = 'NBC',
+  ) {
     const claimedByStream = new Map<number, Array<{ id: number; name: string }>>();
     for (const [id, rule] of rules) {
       for (const streamId of rule.streams) {
@@ -56,11 +61,24 @@ describe('stream search ownership', () => {
       match: (rule: { streams: number[] }) => new Map(rule.streams.map((id) => [id, true])),
       key: (name: string) => name.toLowerCase(),
     });
-    const response = await GET(new Request('http://localhost/api/streams?q=NBC'));
+    const response = await GET(
+      new Request(`http://localhost/api/streams?q=${encodeURIComponent(query)}`),
+    );
     const body = await response.json();
     expect(response.status, JSON.stringify(body)).toBe(200);
     return body;
   }
+
+  it.each(['体育', '||'])('finds only literal matches when searching for %s', async (query) => {
+    const body = await search([], query);
+    expect(body.total).toBe(1);
+    expect(body.groups).toMatchObject([{ normalized: 'Sports Network' }]);
+  });
+
+  it('returns no groups when a query with an empty folded key has no literal match', async () => {
+    const body = await search([], '新闻');
+    expect(body).toMatchObject({ total: 0, groups: [], truncated: false });
+  });
 
   it('returns a stable channel ID even when the rule has a display name', async () => {
     const body = await search([[71795, { name: 'NBC channel', streams: [1, 2] }]]);
@@ -92,6 +110,7 @@ describe('stream search ownership', () => {
       normalized: new Map([
         [1, { name: 'NBC', prefixes: ['Amazon US'], isFast: true }],
         [2, { name: 'NBC', prefixes: [] }],
+        [3, { name: 'Sports Network', prefixes: ['体育'] }],
       ]),
     });
     const body = await search([]);

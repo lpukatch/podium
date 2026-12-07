@@ -61,8 +61,9 @@ export async function GET(request: Request) {
       const norm = idx.normalized.get(stream.id) ?? m.normalize(stream.name);
       const key = m.key(norm.name);
       // Match on the folded key first (so "nbc4wrc" finds "NBC 4 WRC"), and
-      // fall back to a raw substring so a search including a prefix still works.
-      if (!key.includes(needle) && !stream.name.toLowerCase().includes(loose)) continue;
+      // fall back to a raw substring for prefixes or queries that fold to nothing.
+      const foldedMatch = needle.length > 0 && key.includes(needle);
+      if (!foldedMatch && !stream.name.toLowerCase().includes(loose)) continue;
 
       let bucket = buckets.get(key);
       if (!bucket) {
