@@ -585,7 +585,7 @@ export function matchKey(name: string): string {
     .replace(/[^a-z0-9+]+/g, '');
 }
 
-/** Catalogue substring search must not discard the non-Latin part of a query. */
+/** Search key that keeps remaining Unicode letters, numbers, marks, and `+` after folding. */
 export function streamSearchKey(name: string): string {
   return fold(name)
     .toLowerCase()
