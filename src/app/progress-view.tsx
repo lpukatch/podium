@@ -591,158 +591,167 @@ export function ProgressView() {
             Which is also why it asks first. On a large catalogue this is hours
             of probing, and on the day you would most want it -- a house full of
             people with the TV on -- it is hours that keep yielding to viewers. */}
-        <div className="mt-4 border-t border-[var(--color-line)] pt-4">
-          {refresh.all !== null ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm">
-                <b>Re-checking everything</b>{' '}
-                <span className="text-[var(--color-muted)]">
-                  — queued {ago(refresh.all)}. Every verdict older than that has been retired;{' '}
-                  {n(stillToGo)} {stillToGo === 1 ? 'stream is' : 'streams are'} still to go.
-                </span>
-              </span>
-              <span className="flex-1" />
-              <button type="button" onClick={() => void cancelAll()} className={btn}>
-                Cancel
-              </button>
-            </div>
-          ) : confirming ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm">
-                Re-check all {n(cache?.total ?? 0)} streams, however fresh they are?{' '}
-                <span className="text-[var(--color-muted)]">
-                  It runs at the provider limits and pauses whenever anyone is watching, so on a
-                  busy evening it can take a long time. Cancelling puts the current verdicts back in
-                  service — nothing is thrown away.
-                </span>
-              </span>
-              <span className="flex-1" />
-              <button type="button" onClick={() => setConfirming(false)} className={btn}>
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => void queueAll()}
-                className={`${btn} border-[var(--color-accent)] text-[var(--color-accent)]`}
-              >
-                Re-check everything
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm text-[var(--color-muted)]">
-                Re-check every stream now instead of waiting for the freshness target.
-                {refresh.groups + refresh.channels > 0 && (
-                  <> {queuedOnTheirOwn(refresh.groups, refresh.channels)}</>
-                )}
-              </span>
-              <span className="flex-1" />
-              <button type="button" onClick={() => setConfirming(true)} className={btn}>
-                Re-check everything
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Soaking is the other whole-catalogue job, and a much more expensive
-            one: a probe is seconds of a provider connection where a soak is
-            minutes of it. So this asks first like the one above, and what it
-            queues waits for the soak window rather than draining through the
-            afternoon -- which is the difference between a useful button and a
-            way to spend a week of connection time by accident. */}
-        <div className="mt-4 border-t border-[var(--color-line)] pt-4">
-          {soakQueue.total > 0 ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm">
-                <b>{n(soakQueue.total)} waiting to be soaked</b>{' '}
-                <span className="text-[var(--color-muted)]">
-                  {soakQueue.now > 0 ? (
-                    <>
-                      — {n(soakQueue.now)} of them are a baseline run and are going now, as fast as
-                      the provider limits allow. It still stops the moment anyone starts watching.
-                    </>
-                  ) : soakQueue.sweep > 0 ? (
-                    <>
-                      — {n(soakQueue.sweep)} of them run inside the soak window, so they wait for
-                      the hours you set in Settings.
-                      {soakQueue.manual > 0 && (
-                        <> The other {n(soakQueue.manual)} run as soon as there is capacity.</>
-                      )}
-                    </>
-                  ) : (
-                    <>— they run as soon as a pass has spare capacity and nobody is watching.</>
-                  )}
-                </span>
-              </span>
-              <span className="flex-1" />
-              <button type="button" onClick={() => void clearSoakQueue()} className={btn}>
-                Clear the queue
-              </button>
-            </div>
-          ) : confirmingSoak ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm">
-                Hold every stream on the channels Podium manages open in turn, to find out how long
-                each one really lasts?{' '}
-                <span className="text-[var(--color-muted)]">
-                  This is the slow check, and how long it takes is set by your narrowest provider
-                  rather than by the total: one connection and a few hundred streams is the same
-                  wall clock however idle the rest are. Queued runs use the soak length from
-                  Settings; <b>Start now</b> ignores both the window and that length, beginning on
-                  the next pass at the seconds chosen beside it — for a night you know the house is
-                  empty. It does not ignore anything else: it runs at the provider limits and still
-                  stops the moment anyone starts watching. Nothing is written to Dispatcharr, and
-                  the queue can be cleared at any time. Streams that were dead at their last check
-                  are left out.
-                </span>
-              </span>
-              <span className="flex-1" />
-              {/* Positioned with Start now, and labelled as its, because it is:
-                  the seconds travel only on the `now` request. A queue for the
-                  soak window is a request without a length -- the worker runs
-                  it at the soak length from Settings -- and while the select
-                  sat between the two buttons it read as applying to both, so
-                  operators queued 60-second runs and got the Settings length
-                  with no visible explanation. */}
-              <label className="text-sm text-[var(--color-muted)]">
-                Seconds each (Start now only){' '}
-                <select
-                  value={baselineSeconds}
-                  onChange={(e) => setBaselineSeconds(Number(e.target.value))}
-                  className="rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2 py-1 outline-none focus:border-[var(--color-accent)]"
+        <div className="mt-4 grid gap-3 border-t border-[var(--color-line)] pt-4 md:grid-cols-2">
+          <div
+            className={`flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3 ${confirming ? 'md:col-span-2' : ''}`}
+          >
+            {refresh.all !== null ? (
+              <>
+                <div>
+                  <p className="text-sm font-medium">Re-checking everything</p>
+                  <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                    Queued {ago(refresh.all)}. Every verdict older than that has been retired;{' '}
+                    {n(stillToGo)} {stillToGo === 1 ? 'stream is' : 'streams are'} still to go.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void cancelAll()}
+                  className={`${btn} w-full px-3 py-1.5 text-sm`}
                 >
-                  <option value={60}>60 — fastest</option>
-                  <option value={90}>90 — balanced</option>
-                  <option value={180}>180 — thorough</option>
-                </select>
-              </label>
-              <button type="button" onClick={() => setConfirmingSoak(false)} className={btn}>
-                Cancel
-              </button>
-              <button type="button" onClick={() => void queueSoakAll(false)} className={btn}>
-                Queue for the soak window
-              </button>
-              <button
-                type="button"
-                onClick={() => void queueSoakAll(true)}
-                className={`${btn} border-[var(--color-bad)] text-[var(--color-bad)]`}
-              >
-                Start now
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm text-[var(--color-muted)]">
-                Check how long every stream holds, not just how it looks in five seconds. Queue it
-                for the soak window, or start a baseline run straight away on a night nobody is
-                watching.
-              </span>
-              <span className="flex-1" />
-              <button type="button" onClick={() => setConfirmingSoak(true)} className={btn}>
-                Soak everything
-              </button>
-            </div>
-          )}
+                  Cancel re-check
+                </button>
+              </>
+            ) : confirming ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm">
+                  Re-check all {n(cache?.total ?? 0)} streams, however fresh they are?{' '}
+                  <span className="text-[var(--color-muted)]">
+                    It runs at the provider limits and pauses whenever anyone is watching, so on a
+                    busy evening it can take a long time. Cancelling puts the current verdicts back
+                    in service — nothing is thrown away.
+                  </span>
+                </span>
+                <span className="flex-1" />
+                <button type="button" onClick={() => setConfirming(false)} className={btn}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void queueAll()}
+                  className={`${btn} border-[var(--color-accent)] text-[var(--color-accent)]`}
+                >
+                  Re-check everything
+                </button>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <p className="text-sm font-medium">Re-check everything</p>
+                  <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                    Re-check every stream now instead of waiting for the freshness target.
+                    {refresh.groups + refresh.channels > 0 && (
+                      <> {queuedOnTheirOwn(refresh.groups, refresh.channels)}</>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirming(true)}
+                  className={`${btn} w-full px-3 py-1.5 text-sm`}
+                >
+                  Re-check everything
+                </button>
+              </>
+            )}
+          </div>
+
+          <div
+            className={`flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3 ${confirmingSoak ? 'md:col-span-2' : ''}`}
+          >
+            {soakQueue.total > 0 ? (
+              <>
+                <div>
+                  <p className="text-sm font-medium">{n(soakQueue.total)} waiting to be soaked</p>
+                  <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                    {soakQueue.now > 0 ? (
+                      <>
+                        {n(soakQueue.now)} of them are a baseline run and are going now, as fast as
+                        the provider limits allow. Still pauses while anyone watches.
+                      </>
+                    ) : soakQueue.sweep > 0 ? (
+                      <>
+                        {n(soakQueue.sweep)} run inside the soak window set in Settings.
+                        {soakQueue.manual > 0 && (
+                          <> The other {n(soakQueue.manual)} run as soon as there is capacity.</>
+                        )}
+                      </>
+                    ) : (
+                      <>Runs as soon as a pass has spare capacity and nobody is watching.</>
+                    )}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void clearSoakQueue()}
+                  className={`${btn} w-full px-3 py-1.5 text-sm`}
+                >
+                  Clear the queue
+                </button>
+              </>
+            ) : confirmingSoak ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <span className="text-sm">
+                  Hold every stream on the channels Podium manages open in turn, to find out how
+                  long each one really lasts?{' '}
+                  <span className="text-[var(--color-muted)]">
+                    This is the slow check, and how long it takes is set by your narrowest provider
+                    rather than by the total: one connection and a few hundred streams is the same
+                    wall clock however idle the rest are. Queued runs use the soak length from
+                    Settings; <b>Start now</b> ignores both the window and that length, beginning on
+                    the next pass at the seconds chosen beside it — for a night you know the house
+                    is empty. It does not ignore anything else: it runs at the provider limits and
+                    still stops the moment anyone starts watching. Nothing is written to
+                    Dispatcharr, and the queue can be cleared at any time. Streams that were dead at
+                    their last check are left out.
+                  </span>
+                </span>
+                <span className="flex-1" />
+                <label className="text-sm text-[var(--color-muted)]">
+                  Seconds each (Start now only){' '}
+                  <select
+                    value={baselineSeconds}
+                    onChange={(e) => setBaselineSeconds(Number(e.target.value))}
+                    className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1 outline-none focus:border-[var(--color-accent)]"
+                  >
+                    <option value={60}>60 — fastest</option>
+                    <option value={90}>90 — balanced</option>
+                    <option value={180}>180 — thorough</option>
+                  </select>
+                </label>
+                <button type="button" onClick={() => setConfirmingSoak(false)} className={btn}>
+                  Cancel
+                </button>
+                <button type="button" onClick={() => void queueSoakAll(false)} className={btn}>
+                  Queue for the soak window
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void queueSoakAll(true)}
+                  className={`${btn} border-[var(--color-bad)] text-[var(--color-bad)]`}
+                >
+                  Start now
+                </button>
+              </div>
+            ) : (
+              <>
+                <div>
+                  <p className="text-sm font-medium">Soak everything</p>
+                  <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                    Holds every stream open to check stability. Queue for the soak window or start a
+                    baseline run when idle.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmingSoak(true)}
+                  className={`${btn} w-full px-3 py-1.5 text-sm`}
+                >
+                  Soak everything
+                </button>
+              </>
+            )}
+          </div>
         </div>
       </div>
 

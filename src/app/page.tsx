@@ -1,6 +1,6 @@
 'use client';
 
-import { LoaderCircle } from 'lucide-react';
+import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeadResponse } from '@/lib/dead';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
@@ -366,6 +366,7 @@ export default function Page() {
   const [deadSummary, setDeadSummary] = useState<DeadResponse | null>(null);
   const [patternText, setPatternText] = useState('');
   const [groupFilter, setGroupFilter] = useState('');
+  const [groupSettingsOpen, setGroupSettingsOpen] = useState(true);
 
   const [providersList, setProvidersList] = useState<Array<{ id: number; name: string }>>([]);
   const [providerGroups, setProviderGroups] = useState<Array<{ id: number; name: string }>>([]);
@@ -1574,127 +1575,162 @@ export default function Page() {
                     to groups Dispatcharr creates later, which a fixed list would miss. An explicit
                     per-group setting always wins.
                   </p>
-                  {patterns.map((p) => (
-                    <div key={p.pattern} className="mt-3 flex items-center gap-3">
-                      <code className="mono min-w-0 flex-1 truncate">{p.pattern}</code>
-                      <button
-                        type="button"
-                        className={chip(Boolean(p.audioOnly))}
-                        aria-pressed={Boolean(p.audioOnly)}
-                        onClick={() =>
-                          void togglePatternAudioOnly(
-                            p.pattern,
-                            p.mode as Mode,
-                            Boolean(p.audioOnly),
-                          )
-                        }
-                      >
-                        {p.audioOnly ? '✓ Audio only' : 'Audio only'}
-                      </button>
-                      <span className={`${pill} bg-[var(--color-line)] text-[var(--color-muted)]`}>
-                        {MODE_CHIP[p.mode]}
-                      </span>
-                      <button
-                        type="button"
-                        className={chip(Boolean(p.measureOnly))}
-                        onClick={() =>
-                          void togglePatternMeasureOnly(
-                            p.pattern,
-                            p.mode as Mode,
-                            Boolean(p.measureOnly),
-                          )
-                        }
-                        title="Check these groups and record what is learned, but never write an order or assign a stream. For groups another app owns and rewrites — a Teamarr fixture group — where a write from here is overwritten anyway."
-                      >
-                        {p.measureOnly ? '✓ Check only' : 'Check only'}
-                      </button>
-                      {p.mode === 'after_epg_start' && (
-                        <select
-                          aria-label={`Minutes after kickoff for ${p.pattern}`}
-                          title={GRACE_TITLE}
-                          value={p.graceMinutes ?? 5}
-                          onChange={(e) =>
-                            void setPatternGrace(p.pattern, p.mode as Mode, Number(e.target.value))
-                          }
-                          className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
+                  {patterns.length === 0 ? (
+                    <p className="mt-4 text-sm text-[var(--color-muted)]">
+                      No name rules yet. Add a pattern below to apply settings across matching
+                      groups.
+                    </p>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {patterns.map((p) => (
+                        <div
+                          key={p.pattern}
+                          className="rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3.5"
                         >
-                          {graceChoices(p.graceMinutes ?? 5).map((n) => (
-                            <option key={n} value={n}>
-                              {n === 0 ? 'At kickoff' : `${n} min after kickoff`}
-                            </option>
-                          ))}
-                        </select>
-                      )}
-                      <select
-                        aria-label={`Minimum resolution for ${p.pattern}`}
-                        value={p.minResolution ?? ''}
-                        onChange={(e) =>
-                          void setPatternFloor(p.pattern, p.mode as Mode, e.target.value)
-                        }
-                        className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
-                      >
-                        <option value="">Any resolution</option>
-                        {RESOLUTION_CHOICES.map((r) => (
-                          <option key={r} value={r}>
-                            {r} and up
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        aria-label={`Maximum resolution for ${p.pattern}`}
-                        value={p.maxResolution ?? ''}
-                        onChange={(e) =>
-                          void setPatternCap(p.pattern, p.mode as Mode, e.target.value)
-                        }
-                        className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
-                      >
-                        <option value="">No ceiling</option>
-                        {RESOLUTION_CHOICES.map((r) => (
-                          <option key={r} value={r}>
-                            {r} and under
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        type="button"
-                        className={`${btn} px-3 py-1.5 text-sm`}
-                        onClick={() => void dropPattern(p.pattern)}
-                      >
-                        Remove
-                      </button>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
+                              <code className="mono truncate text-[15px] font-medium">
+                                {p.pattern}
+                              </code>
+                              <span
+                                className={`${pill} ${
+                                  p.mode === 'never'
+                                    ? 'bg-[var(--color-line)] text-[var(--color-muted)]'
+                                    : 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'
+                                }`}
+                              >
+                                {MODE_CHIP[p.mode]}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              className={`${btn} px-3 py-1.5 text-sm`}
+                              onClick={() => void dropPattern(p.pattern)}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                          <div className="mt-3 flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              className={chip(Boolean(p.audioOnly))}
+                              aria-pressed={Boolean(p.audioOnly)}
+                              onClick={() =>
+                                void togglePatternAudioOnly(
+                                  p.pattern,
+                                  p.mode as Mode,
+                                  Boolean(p.audioOnly),
+                                )
+                              }
+                            >
+                              {p.audioOnly ? '✓ Audio only' : 'Audio only'}
+                            </button>
+                            <button
+                              type="button"
+                              className={chip(Boolean(p.measureOnly))}
+                              onClick={() =>
+                                void togglePatternMeasureOnly(
+                                  p.pattern,
+                                  p.mode as Mode,
+                                  Boolean(p.measureOnly),
+                                )
+                              }
+                              title="Check these groups and record what is learned, but never write an order or assign a stream. For groups another app owns and rewrites — a Teamarr fixture group — where a write from here is overwritten anyway."
+                            >
+                              {p.measureOnly ? '✓ Check only' : 'Check only'}
+                            </button>
+                            {p.mode === 'after_epg_start' && (
+                              <select
+                                aria-label={`Minutes after kickoff for ${p.pattern}`}
+                                title={GRACE_TITLE}
+                                value={p.graceMinutes ?? 5}
+                                onChange={(e) =>
+                                  void setPatternGrace(
+                                    p.pattern,
+                                    p.mode as Mode,
+                                    Number(e.target.value),
+                                  )
+                                }
+                                className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
+                              >
+                                {graceChoices(p.graceMinutes ?? 5).map((n) => (
+                                  <option key={n} value={n}>
+                                    {n === 0 ? 'At kickoff' : `${n} min after kickoff`}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                            <select
+                              aria-label={`Minimum resolution for ${p.pattern}`}
+                              value={p.minResolution ?? ''}
+                              onChange={(e) =>
+                                void setPatternFloor(p.pattern, p.mode as Mode, e.target.value)
+                              }
+                              className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
+                            >
+                              <option value="">Any min res</option>
+                              {RESOLUTION_CHOICES.map((r) => (
+                                <option key={r} value={r}>
+                                  {r} and up
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              aria-label={`Maximum resolution for ${p.pattern}`}
+                              value={p.maxResolution ?? ''}
+                              onChange={(e) =>
+                                void setPatternCap(p.pattern, p.mode as Mode, e.target.value)
+                              }
+                              className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
+                            >
+                              <option value="">No max res</option>
+                              {RESOLUTION_CHOICES.map((r) => (
+                                <option key={r} value={r}>
+                                  {r} and under
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                   {/* The mode buttons are the submit, so they say so. Bare
                       "Never" / "After kickoff" beside an input read as a
                       setting, and a click saved the rule without a word. */}
-                  <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
-                    <input
-                      value={patternText}
-                      onChange={(e) => setPatternText(e.target.value)}
-                      placeholder="Auto | *"
-                      aria-label="Group name pattern"
-                      className="mono min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-sm text-[var(--color-muted)]">Add as</span>
-                      {(
-                        [
-                          ['never', 'Never'],
-                          ['after_epg_start', 'After kickoff'],
-                          ['assigned', 'Assigned'],
-                        ] as const
-                      ).map(([mode, label]) => (
-                        <button
-                          type="button"
-                          key={mode}
-                          className={btn}
-                          disabled={!patternText.trim()}
-                          title={MODES.find((m) => m.value === mode)?.hint}
-                          onClick={() => void savePattern(mode)}
-                        >
-                          {label}
-                        </button>
-                      ))}
+                  <div className="mt-5 border-t border-[var(--color-line)] pt-4">
+                    <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                      Add a name rule
+                    </p>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <input
+                        value={patternText}
+                        onChange={(e) => setPatternText(e.target.value)}
+                        placeholder="Auto | *"
+                        aria-label="Group name pattern"
+                        className="mono min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
+                      />
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm text-[var(--color-muted)]">Add as</span>
+                        {(
+                          [
+                            ['never', 'Never'],
+                            ['after_epg_start', 'After kickoff'],
+                            ['assigned', 'Assigned'],
+                          ] as const
+                        ).map(([mode, label]) => (
+                          <button
+                            type="button"
+                            key={mode}
+                            className={btn}
+                            disabled={!patternText.trim()}
+                            title={MODES.find((m) => m.value === mode)?.hint}
+                            onClick={() => void savePattern(mode)}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1716,21 +1752,23 @@ export default function Page() {
                       </button>
                     ))}
                   </div>
-                  <label className="mt-3 flex cursor-pointer items-center gap-2 text-sm text-[var(--color-muted)]">
+                  <div className="mt-3 flex items-center gap-3">
                     <input
-                      type="checkbox"
-                      checked={showDisabled}
-                      onChange={(e) => setShowDisabled(e.target.checked)}
-                      className="contrast-checkbox h-4 w-4 shrink-0"
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      placeholder="Filter channels…"
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
                     />
-                    Show disabled
-                  </label>
-                  <input
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                    placeholder="Filter channels…"
-                    className="mt-3 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
-                  />
+                    <label className="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-[var(--color-muted)]">
+                      <input
+                        type="checkbox"
+                        checked={showDisabled}
+                        onChange={(e) => setShowDisabled(e.target.checked)}
+                        className="contrast-checkbox h-4 w-4 shrink-0"
+                      />
+                      Show disabled
+                    </label>
+                  </div>
                   <p className="mt-2 text-sm tabular-nums text-[var(--color-muted)]">
                     {allChannels.length} channels
                     {allChannels.length > 500 && (
@@ -1787,340 +1825,474 @@ export default function Page() {
           </>
         )}
 
-        {group && !channel && (
-          <>
-            <div className="border-b border-[var(--color-line)] bg-[var(--color-accent-soft)] px-5 py-4">
-              <button
-                type="button"
-                onClick={() => navigate({ group: null, channel: null })}
-                className="text-sm text-[var(--color-accent)]"
-              >
-                ‹ All groups
-              </button>
-              <h2 className="mt-1 text-xl font-semibold">{group.name}</h2>
-              <p className="text-sm tabular-nums text-[var(--color-muted)]">
-                {coverage(group)} · {group.links} streams
-                {group.ruled - group.matchedChannels > 0
-                  ? ` · ${group.ruled - group.matchedChannels} with no match`
-                  : ''}
-              </p>
-            </div>
-            <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)] p-4">
-              {/* Two rows on purpose: the mode is one choice, the flags and the
-                  floor are another. Sharing a wrapping row, they broke into
-                  four ragged lines on a phone with no telling which was which. */}
-              <div className="flex flex-wrap gap-2">
-                {MODES.map((m) => (
-                  <button
-                    type="button"
-                    key={m.value}
-                    onClick={() => void setMode(group.id, m.value)}
-                    className={chip(group.mode === m.value)}
-                  >
-                    {m.label}
-                  </button>
-                ))}
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() =>
-                    void toggleAudioOnly(group.id, group.mode, Boolean(group.audioOnly))
-                  }
-                  className={chip(Boolean(group.audioOnly))}
-                  title="Treat streams in this group as audio-only radio/music feeds (skips video black detection and video bitrate floor)"
-                >
-                  {group.audioOnly ? '✓ Audio only' : 'Audio only'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void toggleMeasureOnly(group.id, group.mode, Boolean(group.measureOnly))
-                  }
-                  className={chip(Boolean(group.measureOnly))}
-                  title="Check this group's channels and record what it learns, but never write an order or assign a stream. For channels another app owns and rewrites -- a Teamarr fixture group -- where a reorder from here would be overwritten anyway."
-                >
-                  {group.measureOnly ? '✓ Check only' : 'Check only'}
-                </button>
-                <label
-                  className="flex items-center gap-2 text-sm text-[var(--color-muted)]"
-                  title="Streams below this sink under every stream that meets it and are never auto-assigned, but keep their order among themselves. A channel's own setting wins over this."
-                >
-                  Min resolution
-                  <select
-                    value={group.minResolution ?? ''}
-                    onChange={(e) => void setGroupFloor(group.id, group.mode, e.target.value)}
-                    className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
-                  >
-                    <option value="">Any</option>
-                    {RESOLUTION_CHOICES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label
-                  className="flex items-center gap-2 text-sm text-[var(--color-muted)]"
-                  title="Streams over this sink under every stream under it and are never auto-assigned -- for a group whose provider also offers 4K. A channel's own setting wins over this."
-                >
-                  Max resolution
-                  <select
-                    value={group.maxResolution ?? ''}
-                    onChange={(e) => void setGroupCap(group.id, group.mode, e.target.value)}
-                    className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
-                  >
-                    <option value="">Any</option>
-                    {RESOLUTION_CHOICES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <form
-                  className="flex flex-wrap items-center gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const language = new FormData(event.currentTarget).get(
-                      'preferredAudioLanguage',
-                    );
-                    if (typeof language === 'string')
-                      void setGroupAudioLanguage(group.id, language);
-                  }}
-                >
-                  <label className="flex items-center gap-2 text-sm text-[var(--color-muted)]">
-                    Preferred audio language
-                    <input
-                      key={group.preferredAudioLanguage ?? ''}
-                      name="preferredAudioLanguage"
-                      defaultValue={group.preferredAudioLanguage ?? ''}
-                      placeholder="Any (e.g. en, spa)"
-                      className="w-36 rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
-                    />
-                  </label>
-                  <button type="submit" className={chip(false)}>
-                    Save language
-                  </button>
-                </form>
-                {group.mode === 'after_epg_start' && (
-                  <label
-                    className="flex items-center gap-2 text-sm text-[var(--color-muted)]"
-                    title={GRACE_TITLE}
-                  >
-                    Check from
-                    <select
-                      value={group.grace ?? 5}
-                      onChange={(e) =>
-                        void setGroupGrace(group.id, group.mode, Number(e.target.value))
-                      }
-                      className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2 py-1.5 text-sm"
-                    >
-                      {graceChoices(group.grace ?? 5).map((n) => (
-                        <option key={n} value={n}>
-                          {n === 0 ? 'kickoff' : `kickoff + ${n} min`}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                )}
-              </div>
-              <p className="mt-2 text-sm text-[var(--color-muted)]">
-                {MODES.find((m) => m.value === group.mode)?.hint}
-              </p>
-              <ProviderGroupFilterEditor
-                groups={providerGroups}
-                value={
-                  group.groupFilter &&
-                  (group.groupFilter.includeGroups !== undefined ||
-                    group.groupFilter.excludeGroups !== undefined)
-                    ? group.groupFilter
-                    : null
-                }
-                onChange={(value) => void setGroupStreamFilter(group.id, group.mode, value)}
-                inheritLabel="All groups (default)"
-              />
-
-              {group.mode === 'always' && group.ruled === 0 && group.channels > 0 && (
-                <p className="mt-2 text-sm text-[var(--color-warn)]">
-                  Nothing in this group has a rule, so nothing here is being checked. Add an alias
-                  to a channel, or set the group to <strong>Assigned</strong> to rank every channel
-                  off the streams Dispatcharr already has on it.
-                </p>
-              )}
-              {group.fromPattern && (
-                <p className="mt-2 text-sm text-[var(--color-muted)]">
-                  Currently set by a name rule. Choosing here pins this group explicitly.
-                </p>
-              )}
-              {/* On-demand checking for the group */}
-              {group.mode !== 'never' && (
-                <div className="mt-3 space-y-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    {probingGroup ? (
-                      <>
-                        <button
-                          type="button"
-                          onClick={cancelProbeAll}
-                          className={`${btn} border-[var(--color-bad)] text-[var(--color-bad)]`}
-                        >
-                          Cancel check
-                        </button>
-                        <span className="flex items-center gap-2 text-sm text-[var(--color-muted)]">
-                          <LoaderCircle
-                            className="h-4 w-4 animate-spin text-[var(--color-accent)]"
-                            aria-hidden="true"
-                          />
-                          {probeProgress
-                            ? `Checking channel ${probeProgress.current} of ${probeProgress.total}: ${probeProgress.channelName} (${probeProgress.probed} checked${probeProgress.dead > 0 ? `, ${probeProgress.dead} dead` : ''})…`
-                            : 'Preparing to check…'}
-                        </span>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => void startProbeAll(group)}
-                          disabled={probeableChannels.length === 0}
-                          className={btn}
-                          title={
-                            probeableChannels.length === 0
-                              ? 'No channels in this group have rules or assignments to check'
-                              : `Check all ${probeableChannels.length} channel(s) in this group now`
-                          }
-                        >
-                          Check all
-                        </button>
-                        <span className="text-sm text-[var(--color-muted)]">
-                          Checks every channel here now, from this page.
-                        </span>
-                      </>
-                    )}
-                  </div>
-                  {probeResultNote && (
-                    <p
-                      className={`text-sm ${
-                        probeResultNote.bad
-                          ? 'text-[var(--color-bad)]'
-                          : 'text-[var(--color-accent)]'
-                      }`}
-                    >
-                      {probeResultNote.text}
-                    </p>
-                  )}
-                  {refreshAllAt !== null ? (
-                    <p className="text-sm text-[var(--color-muted)]">
-                      Everything is queued for a re-check — this group included. Call it off on the
-                      Progress tab.
-                    </p>
-                  ) : group.refreshQueuedAt !== null ? (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <span className="text-sm text-[var(--color-muted)]">
-                        Queued for a re-check {since(group.refreshQueuedAt)}. The worker works
-                        through it at the provider limits, and pauses while anyone is watching.
-                      </span>
+        {group &&
+          !channel &&
+          (() => {
+            const filteredGroupRows = group.rows.filter(
+              (c) => !filter || c.name.toLowerCase().includes(filter.toLowerCase()),
+            );
+            const groupFilterActive = Boolean(
+              group.groupFilter &&
+                (group.groupFilter.includeGroups !== undefined ||
+                  (group.groupFilter.excludeGroups?.length ?? 0) > 0),
+            );
+            return (
+              <>
+                <div className="border-b border-[var(--color-line)] bg-[var(--color-accent-soft)] px-5 py-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
                       <button
                         type="button"
-                        onClick={() => void cancelRefresh(group.id)}
-                        className={btn}
+                        onClick={() => navigate({ group: null, channel: null })}
+                        className="text-sm text-[var(--color-accent)]"
                       >
-                        Cancel
+                        ‹ All groups
                       </button>
+                      <h2 className="mt-1 text-xl font-semibold">{group.name}</h2>
+                      <p className="text-sm tabular-nums text-[var(--color-muted)]">
+                        {coverage(group)} · {group.links} streams
+                        {group.ruled - group.matchedChannels > 0
+                          ? ` · ${group.ruled - group.matchedChannels} with no match`
+                          : ''}
+                      </p>
                     </div>
-                  ) : (
-                    <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        onClick={() => void queueRefresh(group.id)}
-                        className={btn}
-                        disabled={probingGroup}
-                      >
-                        Re-check this group
-                      </button>
-                      <span className="text-sm text-[var(--color-muted)]">
-                        Queues every stream here for the worker, however recently it was checked.
-                      </span>
-                    </div>
-                  )}
-                  <div className="mt-3 flex flex-wrap items-center gap-3">
                     <button
                       type="button"
-                      onClick={() => void queueSoak('group', group.id)}
-                      className={btn}
+                      onClick={() => setGroupSettingsOpen((open) => !open)}
+                      className={`${btn} flex items-center gap-1.5 px-3 py-1.5 text-sm`}
+                      aria-expanded={groupSettingsOpen}
                     >
-                      Soak every stream here
+                      {groupSettingsOpen ? (
+                        <>
+                          Hide settings <ChevronUp className="h-4 w-4" aria-hidden="true" />
+                        </>
+                      ) : (
+                        <>
+                          Group settings <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                        </>
+                      )}
                     </button>
-                    <span className="min-w-0 flex-1 basis-64 text-sm text-[var(--color-muted)]">
-                      Holds each stream open for a few minutes to find out how long it really lasts
-                      — the failure a check is too short to see. Runs at the provider limits and
-                      stops while anyone is watching, so a big group takes several nights.
-                    </span>
                   </div>
-                  {soakNote?.scope === 'group' && (
-                    <p className="mt-2 text-sm text-[var(--color-accent)]">{soakNote.text}</p>
-                  )}
-                </div>
-              )}
-              <input
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter channels…"
-                className="mt-3 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
-              />
-            </div>
-            <ul>
-              {group.rows
-                .filter((c) => !filter || c.name.toLowerCase().includes(filter.toLowerCase()))
-                .map((c) => (
-                  <li key={c.id}>
-                    <button type="button" className={rowCls} onClick={() => openChannel(c)}>
-                      <span className="min-w-0">
-                        <span className="block truncate text-[16px]">{c.name || '(unnamed)'}</span>
-                        <span className="text-sm tabular-nums text-[var(--color-muted)]">
-                          {c.assigned} assigned · {c.matched} matched
-                          {c.regexCount > 0 ? ` · ${c.regexCount} regex` : ''}
-                          {c.groupFilter &&
-                          (c.groupFilter.includeGroups !== undefined ||
-                            (c.groupFilter.excludeGroups?.length ?? 0) > 0)
-                            ? ' · provider groups filtered'
-                            : ''}
-                          {Object.values(c.aliasGroupFilters ?? {}).some(
-                            (f) => (f.excludeGroups?.length ?? 0) > 0,
-                          ) ||
-                          Object.values(c.containsGroupFilters ?? {}).some(
-                            (f) => (f.excludeGroups?.length ?? 0) > 0,
-                          )
-                            ? ' · alias group exclusions'
-                            : ''}
-                          {Object.keys(c.aliasProviders ?? {}).length > 0 ||
-                          Object.values(c.aliasProviderGroupFilters ?? {}).some((providers) =>
-                            Object.values(providers).some((scope) => scope.excludeGroups?.length),
-                          )
-                            ? ' · sources filtered'
-                            : ''}
-                          {c.assignmentOnly ? ' · assigned only' : !c.hasRule ? ' · no rule' : ''}
-                          {c.radio ? ' · radio' : ''}
-                        </span>
+                  <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                    <span
+                      className={`${pill} ${
+                        group.mode === 'never'
+                          ? 'bg-[var(--color-line)] text-[var(--color-muted)]'
+                          : 'bg-[var(--color-panel)] text-[var(--color-accent)]'
+                      }`}
+                    >
+                      {MODES.find((m) => m.value === group.mode)?.label}
+                      {group.mode === 'after_epg_start' ? ` (+${group.grace ?? 5}m)` : ''}
+                    </span>
+                    {group.fromPattern && (
+                      <span className={`${pill} bg-[var(--color-panel)] text-[var(--color-muted)]`}>
+                        from name rule
                       </span>
-                      <span className="flex flex-none items-center gap-2">
-                        {c.hasRule && c.matched === 0 && (
-                          <span
-                            className={`${pill} bg-[var(--color-bad)] text-[var(--color-on-bad)]`}
-                          >
-                            0
+                    )}
+                    {group.audioOnly && (
+                      <span
+                        className={`${pill} bg-[var(--color-panel)] text-[var(--color-accent)]`}
+                      >
+                        audio only
+                      </span>
+                    )}
+                    {group.measureOnly && (
+                      <span
+                        className={`${pill} bg-[var(--color-panel)] text-[var(--color-accent)]`}
+                      >
+                        check only
+                      </span>
+                    )}
+                    {group.minResolution && (
+                      <span className={`${pill} bg-[var(--color-panel)] text-[var(--color-muted)]`}>
+                        min {group.minResolution}
+                      </span>
+                    )}
+                    {group.maxResolution && (
+                      <span className={`${pill} bg-[var(--color-panel)] text-[var(--color-muted)]`}>
+                        max {group.maxResolution}
+                      </span>
+                    )}
+                    {group.preferredAudioLanguage && (
+                      <span className={`${pill} bg-[var(--color-panel)] text-[var(--color-muted)]`}>
+                        audio: {group.preferredAudioLanguage}
+                      </span>
+                    )}
+                    {groupFilterActive && (
+                      <span className={`${pill} bg-[var(--color-panel)] text-[var(--color-muted)]`}>
+                        provider groups filtered
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {groupSettingsOpen && (
+                  <div className="space-y-4 border-b border-[var(--color-line)] bg-[var(--color-canvas)] p-5">
+                    {/* Schedule */}
+                    <div className={`${card} p-4`}>
+                      <div className="flex flex-wrap items-baseline justify-between gap-2">
+                        <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                          Schedule
+                        </h3>
+                        {group.fromPattern && (
+                          <span className="text-xs text-[var(--color-muted)]">
+                            Inherited from a name rule — changing here pins this group.
                           </span>
                         )}
-                        {c.regexCount > 0 && (
-                          <span className={`${pill} text-[var(--color-warn)]`}>rx</span>
+                      </div>
+                      <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap gap-2">
+                          {MODES.map((m) => (
+                            <button
+                              type="button"
+                              key={m.value}
+                              onClick={() => void setMode(group.id, m.value)}
+                              className={chip(group.mode === m.value)}
+                            >
+                              {m.label}
+                            </button>
+                          ))}
+                        </div>
+                        {group.mode === 'after_epg_start' && (
+                          <label
+                            className="flex items-center gap-2 text-sm text-[var(--color-muted)]"
+                            title={GRACE_TITLE}
+                          >
+                            Check from
+                            <select
+                              value={group.grace ?? 5}
+                              onChange={(e) =>
+                                void setGroupGrace(group.id, group.mode, Number(e.target.value))
+                              }
+                              className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm text-[var(--color-ink)]"
+                            >
+                              {graceChoices(group.grace ?? 5).map((n) => (
+                                <option key={n} value={n}>
+                                  {n === 0 ? 'kickoff' : `kickoff + ${n} min`}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
                         )}
-                        <span className="text-[var(--color-muted)]">›</span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-            </ul>
-          </>
-        )}
+                      </div>
+                      <p className="mt-2.5 text-sm text-[var(--color-muted)]">
+                        {MODES.find((m) => m.value === group.mode)?.hint}
+                      </p>
+                      {group.mode === 'always' && group.ruled === 0 && group.channels > 0 && (
+                        <p className="mt-2.5 rounded-lg border border-[var(--color-warn)] px-3 py-2 text-sm text-[var(--color-warn)]">
+                          Nothing in this group has a rule, so nothing here is being checked. Add an
+                          alias to a channel, or set the group to <strong>Assigned</strong> to rank
+                          every channel off the streams Dispatcharr already has on it.
+                        </p>
+                      )}
+                    </div>
+
+                    {/* Stream rules */}
+                    <div className={`${card} p-4`}>
+                      <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                        Stream rules
+                      </h3>
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void toggleAudioOnly(group.id, group.mode, Boolean(group.audioOnly))
+                          }
+                          className={chip(Boolean(group.audioOnly))}
+                          title="Treat streams in this group as audio-only radio/music feeds (skips video black detection and video bitrate floor)"
+                        >
+                          {group.audioOnly ? '✓ Audio only' : 'Audio only'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void toggleMeasureOnly(group.id, group.mode, Boolean(group.measureOnly))
+                          }
+                          className={chip(Boolean(group.measureOnly))}
+                          title="Check this group's channels and record what it learns, but never write an order or assign a stream. For channels another app owns and rewrites -- a Teamarr fixture group -- where a reorder from here would be overwritten anyway."
+                        >
+                          {group.measureOnly ? '✓ Check only' : 'Check only'}
+                        </button>
+                      </div>
+                      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+                        <label
+                          className="block text-sm"
+                          title="Streams below this sink under every stream that meets it and are never auto-assigned, but keep their order among themselves. A channel's own setting wins over this."
+                        >
+                          <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+                            Min resolution
+                          </span>
+                          <select
+                            value={group.minResolution ?? ''}
+                            onChange={(e) =>
+                              void setGroupFloor(group.id, group.mode, e.target.value)
+                            }
+                            className="w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm"
+                          >
+                            <option value="">Any</option>
+                            {RESOLUTION_CHOICES.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label
+                          className="block text-sm"
+                          title="Streams over this sink under every stream under it and are never auto-assigned -- for a group whose provider also offers 4K. A channel's own setting wins over this."
+                        >
+                          <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
+                            Max resolution
+                          </span>
+                          <select
+                            value={group.maxResolution ?? ''}
+                            onChange={(e) => void setGroupCap(group.id, group.mode, e.target.value)}
+                            className="w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm"
+                          >
+                            <option value="">Any</option>
+                            {RESOLUTION_CHOICES.map((r) => (
+                              <option key={r} value={r}>
+                                {r}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <form
+                          className="text-sm"
+                          onSubmit={(event) => {
+                            event.preventDefault();
+                            const language = new FormData(event.currentTarget).get(
+                              'preferredAudioLanguage',
+                            );
+                            if (typeof language === 'string')
+                              void setGroupAudioLanguage(group.id, language);
+                          }}
+                        >
+                          <label
+                            htmlFor={`group-audio-lang-${group.id}`}
+                            className="mb-1 block text-xs font-medium text-[var(--color-muted)]"
+                          >
+                            Preferred audio language
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              id={`group-audio-lang-${group.id}`}
+                              key={group.preferredAudioLanguage ?? ''}
+                              name="preferredAudioLanguage"
+                              defaultValue={group.preferredAudioLanguage ?? ''}
+                              placeholder="Any (e.g. en, spa)"
+                              className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm outline-none focus:border-[var(--color-accent)]"
+                            />
+                            <button type="submit" className={`${chip(false)} shrink-0`}>
+                              Save
+                            </button>
+                          </div>
+                        </form>
+                      </div>
+                    </div>
+
+                    {/* Provider stream groups */}
+                    <div className={`${card} p-4`}>
+                      <ProviderGroupFilterEditor
+                        groups={providerGroups}
+                        value={
+                          group.groupFilter &&
+                          (group.groupFilter.includeGroups !== undefined ||
+                            group.groupFilter.excludeGroups !== undefined)
+                            ? group.groupFilter
+                            : null
+                        }
+                        onChange={(value) => void setGroupStreamFilter(group.id, group.mode, value)}
+                        inheritLabel="All groups (default)"
+                      />
+                    </div>
+
+                    {/* Actions */}
+                    {group.mode !== 'never' && (
+                      <div className={`${card} p-4`}>
+                        <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                          Actions
+                        </h3>
+                        <div className="mt-3 grid gap-3 md:grid-cols-3">
+                          <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+                            <div>
+                              <p className="text-sm font-medium">Check now</p>
+                              <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                                {probingGroup
+                                  ? probeProgress
+                                    ? `Channel ${probeProgress.current}/${probeProgress.total}: ${probeProgress.channelName} (${probeProgress.probed} checked${probeProgress.dead > 0 ? `, ${probeProgress.dead} dead` : ''})…`
+                                    : 'Preparing to check…'
+                                  : 'Checks every channel here now, from this page.'}
+                              </p>
+                            </div>
+                            {probingGroup ? (
+                              <button
+                                type="button"
+                                onClick={cancelProbeAll}
+                                className={`${btn} flex items-center justify-center gap-1.5 border-[var(--color-bad)] px-3 py-1.5 text-sm text-[var(--color-bad)]`}
+                              >
+                                <LoaderCircle
+                                  className="h-3.5 w-3.5 animate-spin"
+                                  aria-hidden="true"
+                                />
+                                Cancel check
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void startProbeAll(group)}
+                                disabled={probeableChannels.length === 0}
+                                className={`${btn} px-3 py-1.5 text-sm`}
+                                title={
+                                  probeableChannels.length === 0
+                                    ? 'No channels in this group have rules or assignments to check'
+                                    : `Check all ${probeableChannels.length} channel(s) in this group now`
+                                }
+                              >
+                                Check all
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+                            <div>
+                              <p className="text-sm font-medium">Worker re-check</p>
+                              <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                                {refreshAllAt !== null
+                                  ? 'Everything is queued for a re-check (manage on Progress).'
+                                  : group.refreshQueuedAt !== null
+                                    ? `Queued ${since(group.refreshQueuedAt)}. Runs at provider limits when idle.`
+                                    : 'Queues every stream here, ignoring freshness.'}
+                              </p>
+                            </div>
+                            {refreshAllAt !== null ? null : group.refreshQueuedAt !== null ? (
+                              <button
+                                type="button"
+                                onClick={() => void cancelRefresh(group.id)}
+                                className={`${btn} px-3 py-1.5 text-sm`}
+                              >
+                                Cancel re-check
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => void queueRefresh(group.id)}
+                                className={`${btn} px-3 py-1.5 text-sm`}
+                                disabled={probingGroup}
+                              >
+                                Re-check this group
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+                            <div>
+                              <p className="text-sm font-medium">Soak test</p>
+                              <p
+                                className="mt-0.5 text-xs text-[var(--color-muted)]"
+                                title="Holds each stream open for a few minutes to find out how long it really lasts — the failure a check is too short to see. Runs at the provider limits and stops while anyone is watching, so a big group takes several nights."
+                              >
+                                Holds streams open for minutes to catch drops. Runs overnight when
+                                idle.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void queueSoak('group', group.id)}
+                              className={`${btn} px-3 py-1.5 text-sm`}
+                            >
+                              Soak every stream here
+                            </button>
+                          </div>
+                        </div>
+                        {probeResultNote && (
+                          <p
+                            className={`mt-3 text-sm ${
+                              probeResultNote.bad
+                                ? 'text-[var(--color-bad)]'
+                                : 'text-[var(--color-accent)]'
+                            }`}
+                          >
+                            {probeResultNote.text}
+                          </p>
+                        )}
+                        {soakNote?.scope === 'group' && (
+                          <p className="mt-3 text-sm text-[var(--color-accent)]">{soakNote.text}</p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)] px-5 py-3">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input
+                      value={filter}
+                      onChange={(e) => setFilter(e.target.value)}
+                      placeholder="Filter channels…"
+                      className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
+                    />
+                    <span className="text-sm tabular-nums text-[var(--color-muted)]">
+                      {filter
+                        ? `${filteredGroupRows.length} of ${group.rows.length} channels`
+                        : `${group.rows.length} channels`}
+                    </span>
+                  </div>
+                </div>
+                <ul>
+                  {filteredGroupRows.map((c) => (
+                    <li key={c.id}>
+                      <button type="button" className={rowCls} onClick={() => openChannel(c)}>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[16px]">
+                            {c.name || '(unnamed)'}
+                          </span>
+                          <span className="text-sm tabular-nums text-[var(--color-muted)]">
+                            {c.assigned} assigned · {c.matched} matched
+                            {c.regexCount > 0 ? ` · ${c.regexCount} regex` : ''}
+                            {c.groupFilter &&
+                            (c.groupFilter.includeGroups !== undefined ||
+                              (c.groupFilter.excludeGroups?.length ?? 0) > 0)
+                              ? ' · provider groups filtered'
+                              : ''}
+                            {Object.values(c.aliasGroupFilters ?? {}).some(
+                              (f) => (f.excludeGroups?.length ?? 0) > 0,
+                            ) ||
+                            Object.values(c.containsGroupFilters ?? {}).some(
+                              (f) => (f.excludeGroups?.length ?? 0) > 0,
+                            )
+                              ? ' · alias group exclusions'
+                              : ''}
+                            {Object.keys(c.aliasProviders ?? {}).length > 0 ||
+                            Object.values(c.aliasProviderGroupFilters ?? {}).some((providers) =>
+                              Object.values(providers).some((scope) => scope.excludeGroups?.length),
+                            )
+                              ? ' · sources filtered'
+                              : ''}
+                            {c.assignmentOnly ? ' · assigned only' : !c.hasRule ? ' · no rule' : ''}
+                            {c.radio ? ' · radio' : ''}
+                          </span>
+                        </span>
+                        <span className="flex flex-none items-center gap-2">
+                          {c.hasRule && c.matched === 0 && (
+                            <span
+                              className={`${pill} bg-[var(--color-bad)] text-[var(--color-on-bad)]`}
+                            >
+                              0
+                            </span>
+                          )}
+                          {c.regexCount > 0 && (
+                            <span className={`${pill} text-[var(--color-warn)]`}>rx</span>
+                          )}
+                          <span className="text-[var(--color-muted)]">›</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            );
+          })()}
 
         {channel && (
           <div className="p-5">
@@ -2555,12 +2727,6 @@ export default function Page() {
                   <dd>both ends combine</dd>
                 </dl>
               </details>
-              <ProviderGroupFilterEditor
-                groups={providerGroups}
-                value={channelGroupFilter}
-                onChange={setChannelGroupFilter}
-                counts={preview?.groupCounts}
-              />
               {lines(contains).map((line) => (
                 <details key={`contains-${line}`} className="mt-2 text-sm">
                   <summary className="cursor-pointer mono" title={line}>
@@ -2754,104 +2920,108 @@ export default function Page() {
               })()}
 
             <div className={`${card} mt-4 p-5`}>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                  Minimum resolution
-                </h3>
-                <span className="text-sm text-[var(--color-muted)]">
-                  {(() => {
-                    const effective =
-                      minResolution === 'inherit'
-                        ? (group?.minResolution ?? null)
-                        : minResolution === 'none'
-                          ? null
-                          : minResolution;
-                    return effective ? `Leads with ${effective} or better` : 'No floor';
-                  })()}
-                </span>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMinResolution('inherit')}
-                  className={chip(minResolution === 'inherit')}
-                >
-                  Group default ({group?.minResolution ?? 'any'})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMinResolution('none')}
-                  className={chip(minResolution === 'none')}
-                >
-                  Any
-                </button>
-                {RESOLUTION_CHOICES.map((r) => (
-                  <button
-                    type="button"
-                    key={r}
-                    onClick={() => setMinResolution(r)}
-                    className={chip(minResolution === r)}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-2 text-sm text-[var(--color-muted)]">
-                Streams below it sink under every stream that meets it and are never auto-assigned,
-                but keep their order among themselves and ahead of anything dead. Saved with the
-                rule.
-              </p>
+              <ProviderGroupFilterEditor
+                groups={providerGroups}
+                value={channelGroupFilter}
+                onChange={setChannelGroupFilter}
+                counts={preview?.groupCounts}
+              />
             </div>
 
             <div className={`${card} mt-4 p-5`}>
-              <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                  Maximum resolution
-                </h3>
-                <span className="text-sm text-[var(--color-muted)]">
-                  {(() => {
-                    const effective =
-                      maxResolution === 'inherit'
-                        ? (group?.maxResolution ?? null)
-                        : maxResolution === 'none'
-                          ? null
-                          : maxResolution;
-                    return effective ? `Capped at ${effective}` : 'No ceiling';
-                  })()}
-                </span>
-              </div>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMaxResolution('inherit')}
-                  className={chip(maxResolution === 'inherit')}
-                >
-                  Group default ({group?.maxResolution ?? 'any'})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMaxResolution('none')}
-                  className={chip(maxResolution === 'none')}
-                >
-                  Any
-                </button>
-                {RESOLUTION_CHOICES.map((r) => (
-                  <button
-                    type="button"
-                    key={r}
-                    onClick={() => setMaxResolution(r)}
-                    className={chip(maxResolution === r)}
-                  >
-                    {r}
-                  </button>
-                ))}
-              </div>
-              <p className="mt-2 text-sm text-[var(--color-muted)]">
-                For a channel whose provider also offers it in 4K: capping it keeps the bigger feed
-                out without maintaining an alias purely to exclude it. Streams over the cap sink
-                under every stream under it and are never auto-assigned, but keep their order among
-                themselves and ahead of anything dead. Saved with the rule.
+              <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                Resolution limits
+              </h3>
+              <p className="mt-1.5 text-sm text-[var(--color-muted)]">
+                Streams outside these bounds sink under matching streams and are never
+                auto-assigned, while keeping their order among themselves. Saved with the rule.
               </p>
+              <div className="mt-4 grid gap-6 sm:grid-cols-2">
+                <div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-sm font-medium">Minimum resolution</span>
+                    <span className="text-xs text-[var(--color-muted)]">
+                      {(() => {
+                        const effective =
+                          minResolution === 'inherit'
+                            ? (group?.minResolution ?? null)
+                            : minResolution === 'none'
+                              ? null
+                              : minResolution;
+                        return effective ? `Leads with ${effective}+` : 'No floor';
+                      })()}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMinResolution('inherit')}
+                      className={chip(minResolution === 'inherit')}
+                    >
+                      Group default ({group?.minResolution ?? 'any'})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMinResolution('none')}
+                      className={chip(minResolution === 'none')}
+                    >
+                      Any
+                    </button>
+                    {RESOLUTION_CHOICES.map((r) => (
+                      <button
+                        type="button"
+                        key={r}
+                        onClick={() => setMinResolution(r)}
+                        className={chip(minResolution === r)}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-2">
+                    <span className="text-sm font-medium">Maximum resolution</span>
+                    <span className="text-xs text-[var(--color-muted)]">
+                      {(() => {
+                        const effective =
+                          maxResolution === 'inherit'
+                            ? (group?.maxResolution ?? null)
+                            : maxResolution === 'none'
+                              ? null
+                              : maxResolution;
+                        return effective ? `Capped at ${effective}` : 'No ceiling';
+                      })()}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMaxResolution('inherit')}
+                      className={chip(maxResolution === 'inherit')}
+                    >
+                      Group default ({group?.maxResolution ?? 'any'})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMaxResolution('none')}
+                      className={chip(maxResolution === 'none')}
+                    >
+                      Any
+                    </button>
+                    {RESOLUTION_CHOICES.map((r) => (
+                      <button
+                        type="button"
+                        key={r}
+                        onClick={() => setMaxResolution(r)}
+                        className={chip(maxResolution === r)}
+                      >
+                        {r}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
             </div>
 
             <div className="mt-4 grid gap-4 sm:grid-cols-2">

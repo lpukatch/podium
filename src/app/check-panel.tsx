@@ -541,72 +541,80 @@ export function CheckPanel({
   return (
     <div className={`${card} mt-4 p-5`}>
       <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-        Check now
+        Actions
       </h3>
-      <div className="mt-2 divide-y divide-[var(--color-line)]">
-        <div className="grid gap-2 py-3 sm:grid-cols-[15rem_minmax(0,1fr)] sm:items-center sm:gap-4">
+      <div className={`mt-3 grid gap-3 ${onSoakChannel ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+        <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+          <div>
+            <p className="text-sm font-medium">Check now</p>
+            <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+              Checks streams immediately and previews the order without changing Dispatcharr.
+            </p>
+            <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-[var(--color-muted)]">
+              <input
+                type="checkbox"
+                checked={checkConsensus}
+                onChange={(e) => setCheckConsensus(e.target.checked)}
+                className="contrast-checkbox h-3.5 w-3.5 shrink-0"
+              />
+              <span>Compare audio across feeds</span>
+            </label>
+          </div>
           <button
             type="button"
-            className={`${btn} w-full`}
+            className={`${btn} w-full px-3 py-1.5 text-sm`}
             disabled={busy || applying || blocking !== null}
             onClick={() => void check()}
           >
             {busy ? 'Checking…' : 'Check this channel'}
           </button>
-          <div>
-            <p className="text-sm text-[var(--color-muted)]">
-              Checks this channel's streams immediately and shows the order they imply, next to the
-              order Dispatcharr has now. Checking does not change the lineup.
-            </p>
-            <label className="mt-2 flex items-center gap-2 text-xs text-[var(--color-muted)] cursor-pointer">
-              <input
-                type="checkbox"
-                checked={checkConsensus}
-                onChange={(e) => setCheckConsensus(e.target.checked)}
-              />
-              <span>Compare audio across feeds</span>
-            </label>
-          </div>
         </div>
-        {onSoakChannel && (
-          <div className="grid gap-2 py-3 sm:grid-cols-[15rem_minmax(0,1fr)] sm:items-center sm:gap-4">
-            <button type="button" className={`${btn} w-full`} onClick={onSoakChannel}>
-              Soak every stream
-            </button>
-            <div>
-              <p className="text-sm text-[var(--color-muted)]">
-                Checks how long each stream on this channel holds, rather than how it looks in five
-                seconds.
+
+        <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+          <div>
+            <p className="text-sm font-medium">Worker re-check</p>
+            <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+              {queuedAt !== null
+                ? `Queued ${ago(queuedAt)}. Runs at provider limits when idle.`
+                : 'Queues every stream here, ignoring freshness.'}
+            </p>
+            {allAt !== null && !recheckQueued && (
+              <p className="mt-1 text-xs text-[var(--color-accent)]">
+                Everything is queued for a re-check — this channel included.
               </p>
-              {soakNote && <p className="mt-1 text-sm text-[var(--color-accent)]">{soakNote}</p>}
-            </div>
+            )}
+            {recheckError?.channelId === channelId && (
+              <p className="mt-1 text-xs text-[var(--color-bad)]">{recheckError.text}</p>
+            )}
           </div>
-        )}
-        <div className="grid gap-2 py-3 sm:grid-cols-[15rem_minmax(0,1fr)] sm:items-center sm:gap-4">
           <button
             type="button"
-            className={`${btn} w-full`}
+            className={`${btn} w-full px-3 py-1.5 text-sm`}
             disabled={recheckBusy}
             onClick={() => void changeRecheck(!recheckQueued)}
           >
             {recheckQueued ? 'Cancel re-check' : 'Re-check this channel'}
           </button>
-          <div>
-            <p className="text-sm text-[var(--color-muted)]">
-              {queuedAt !== null
-                ? `Queued for a re-check ${ago(queuedAt)}. The worker works through it at the provider limits, and pauses while anyone is watching.`
-                : 'Queues every stream here for the worker, however recently it was checked. Cancelling puts the current verdicts back in service.'}
-            </p>
-            {allAt !== null && !recheckQueued && (
-              <p className="mt-1 text-sm text-[var(--color-accent)]">
-                Everything is queued for a re-check — this channel included.
-              </p>
-            )}
-            {recheckError?.channelId === channelId && (
-              <p className="mt-1 text-sm text-[var(--color-bad)]">{recheckError.text}</p>
-            )}
-          </div>
         </div>
+
+        {onSoakChannel && (
+          <div className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3">
+            <div>
+              <p className="text-sm font-medium">Soak test</p>
+              <p className="mt-0.5 text-xs text-[var(--color-muted)]">
+                Holds streams open for minutes to catch drops a short check misses.
+              </p>
+              {soakNote && <p className="mt-1 text-xs text-[var(--color-accent)]">{soakNote}</p>}
+            </div>
+            <button
+              type="button"
+              className={`${btn} w-full px-3 py-1.5 text-sm`}
+              onClick={onSoakChannel}
+            >
+              Soak every stream
+            </button>
+          </div>
+        )}
       </div>
 
       {error && <p className="mt-3 text-sm text-[var(--color-bad)]">{error}</p>}
