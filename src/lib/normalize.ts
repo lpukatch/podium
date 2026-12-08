@@ -585,6 +585,13 @@ export function matchKey(name: string): string {
     .replace(/[^a-z0-9+]+/g, '');
 }
 
+/** Catalogue substring search must not discard the non-Latin part of a query. */
+export function streamSearchKey(name: string): string {
+  return fold(name)
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\p{M}+]+/gu, '');
+}
+
 /**
  * The first word of a segment or name -- the section marker an `@` qualifier
  * is written against.

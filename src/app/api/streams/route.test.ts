@@ -81,6 +81,30 @@ describe('stream search', () => {
     expect(body).toMatchObject({ total: 0, groups: [], truncated: false });
   });
 
+  it.each(['NHK 東京', 'nhk東京'])('retains the non-Latin part of %s', async (query) => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [
+        { id: 1, providerId: 1, name: 'NHK 東京 HD' },
+        { id: 2, providerId: 2, name: 'NHK 大阪 HD' },
+        { id: 3, providerId: 1, name: 'NHK World' },
+      ],
+    });
+    state.index.mockResolvedValue({
+      normalized: new Map([
+        [1, { name: 'NHK 東京', prefixes: [] }],
+        [2, { name: 'NHK 大阪', prefixes: [] }],
+        [3, { name: 'NHK World', prefixes: [] }],
+      ]),
+    });
+
+    const body = await search([], query);
+    expect(body.total).toBe(1);
+    expect(body.groups).toMatchObject([
+      { normalized: 'NHK 東京', count: 1, samples: ['NHK 東京 HD'] },
+    ]);
+  });
+
   it('groups matching streams with empty folded keys by their normalized names', async () => {
     state.snapshot.mockResolvedValue({
       providers: [],
