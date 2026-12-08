@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { responseErrorText } from '@/lib/error-text';
-import { leadingWord, matchKey } from '@/lib/normalize';
+import { leadingWord, streamSearchKey } from '@/lib/normalize';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
 
 export const dynamic = 'force-dynamic';
@@ -31,7 +31,8 @@ export async function GET(request: Request) {
     const providerNames = new Map(snap.providers.map((p) => [p.id, p.name]));
     const claimedByStream = (await claims(snap)).claimedByStream;
 
-    const needle = matchKey(query);
+    const needle = streamSearchKey(query);
+    const needsUnicodeKey = /[^a-z0-9+]/.test(needle);
     const loose = query.toLowerCase();
 
     interface Bucket {
@@ -60,9 +61,12 @@ export async function GET(request: Request) {
       const norm = idx.normalized.get(stream.id) ?? m.normalize(stream.name);
       if (!norm.name) continue;
       const foldedKey = m.key(norm.name);
-      // Match on the folded key first (so "nbc4wrc" finds "NBC 4 WRC"), and
-      // fall back to a raw substring for prefixes or queries that fold to nothing.
-      const foldedMatch = needle.length > 0 && foldedKey.includes(needle);
+      // Keep the alias key for grouping and ASCII searches. For mixed-script
+      // queries, matching on the alias key would silently drop part of the query.
+      const foldedMatch =
+        needle.length > 0 &&
+        (needsUnicodeKey ? streamSearchKey(norm.name) : foldedKey).includes(needle);
+      // Raw substrings still find prefixes and punctuation-only queries.
       if (!foldedMatch && !stream.name.toLowerCase().includes(loose)) continue;
 
       // Keep distinct names separate even when folding removes every character.
