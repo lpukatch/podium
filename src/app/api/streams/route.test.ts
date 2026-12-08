@@ -105,6 +105,24 @@ describe('stream search', () => {
     ]);
   });
 
+  it.each([
+    ['ıstanbul', 'ISTANBUL'],
+    ['łódź', 'LODZ'],
+    ['sportsnetwork', 'Sports 新闻 Network'],
+  ])('matches %s against %s via the alias key', async (query, name) => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [{ id: 1, providerId: 1, name: `${name} HD` }],
+    });
+    state.index.mockResolvedValue({
+      normalized: new Map([[1, { name, prefixes: [] }]]),
+    });
+
+    const body = await search([], query);
+    expect(body.total).toBe(1);
+    expect(body.groups).toMatchObject([{ normalized: name }]);
+  });
+
   it('groups matching streams with empty folded keys by their normalized names', async () => {
     state.snapshot.mockResolvedValue({
       providers: [],

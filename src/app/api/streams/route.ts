@@ -31,8 +31,11 @@ export async function GET(request: Request) {
     const providerNames = new Map(snap.providers.map((p) => [p.id, p.name]));
     const claimedByStream = (await claims(snap)).claimedByStream;
 
-    const needle = streamSearchKey(query);
-    const needsUnicodeKey = /[^a-z0-9+]/.test(needle);
+    const unicodeNeedle = streamSearchKey(query);
+    // Latin letters that survive folding (like ı and ł) still use the alias
+    // key so searches can find names spelled with ASCII letters.
+    const needsUnicodeKey = /(?!\p{Script=Latin})[^a-z0-9+]/u.test(unicodeNeedle);
+    const needle = needsUnicodeKey ? unicodeNeedle : m.key(query);
     const loose = query.toLowerCase();
 
     interface Bucket {
@@ -61,8 +64,8 @@ export async function GET(request: Request) {
       const norm = idx.normalized.get(stream.id) ?? m.normalize(stream.name);
       if (!norm.name) continue;
       const foldedKey = m.key(norm.name);
-      // Keep the alias key for grouping and ASCII searches. For mixed-script
-      // queries, matching on the alias key would silently drop part of the query.
+      // Keep the alias key for grouping. When the query needs the Unicode key,
+      // matching on the alias key would silently drop part of the query.
       const foldedMatch =
         needle.length > 0 &&
         (needsUnicodeKey ? streamSearchKey(norm.name) : foldedKey).includes(needle);
