@@ -30,9 +30,11 @@ export function ProviderGroupFilterEditor({
     .filter((g) => g.name.toLowerCase().includes(query.trim().toLowerCase()))
     .sort((a, b) => (counts?.[b.name] ?? 0) - (counts?.[a.name] ?? 0));
   return (
-    <div className="mt-3 text-sm">
-      <p className="font-medium">Provider stream groups</p>
-      <p className="mt-1 text-[var(--color-muted)]">
+    <div className="text-sm">
+      <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+        Provider stream groups
+      </h3>
+      <p className="mt-1.5 text-[var(--color-muted)]">
         Choose which imported groups can supply streams. Global exclusions always win.
       </p>
       <div className="mt-2 flex flex-wrap gap-1.5">
