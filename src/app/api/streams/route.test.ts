@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { matchKey } from '@/lib/normalize';
+import { Matcher } from '@/lib/matcher';
 
 const state = vi.hoisted(() => ({
   snapshot: vi.fn(),
@@ -43,6 +43,7 @@ describe('stream search', () => {
   async function search(
     rules: Array<[number, { name: string; streams: number[] }]>,
     query = 'NBC',
+    caseSensitive = false,
   ) {
     const claimedByStream = new Map<number, Array<{ id: number; name: string }>>();
     for (const [id, rule] of rules) {
@@ -57,11 +58,7 @@ describe('stream search', () => {
       claimedIds: new Set(),
       hitsByChannel: new Map(),
     });
-    state.matcher.mockReturnValue({
-      rules: new Map(rules),
-      match: (rule: { streams: number[] }) => new Map(rule.streams.map((id) => [id, true])),
-      key: matchKey,
-    });
+    state.matcher.mockReturnValue(new Matcher(new Map(), undefined, caseSensitive));
     const response = await GET(
       new Request(`http://localhost/api/streams?q=${encodeURIComponent(query)}`),
     );
@@ -108,8 +105,10 @@ describe('stream search', () => {
   it.each([
     ['ıstanbul', 'ISTANBUL'],
     ['łódź', 'LODZ'],
+    ['łódź', 'ŁÓ-DŹ'],
+    ['lodz', 'ŁÓDŹ'],
     ['sportsnetwork', 'Sports 新闻 Network'],
-  ])('matches %s against %s via the alias key', async (query, name) => {
+  ])('matches %s against %s with forgiving catalogue search', async (query, name) => {
     state.snapshot.mockResolvedValue({
       providers: [],
       streams: [{ id: 1, providerId: 1, name: `${name} HD` }],
@@ -121,6 +120,43 @@ describe('stream search', () => {
     const body = await search([], query);
     expect(body.total).toBe(1);
     expect(body.groups).toMatchObject([{ normalized: name }]);
+  });
+
+  it('does not drop an unsupported Latin letter from a query', async () => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [{ id: 1, providerId: 1, name: '2 News HD' }],
+    });
+    state.index.mockResolvedValue({
+      normalized: new Map([[1, { name: '2 News', prefixes: [] }]]),
+    });
+
+    expect(await search([], 'ø2')).toMatchObject({ total: 0, groups: [] });
+  });
+
+  it('searches without case or punctuation sensitivity but groups by the configured alias key', async () => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [
+        { id: 1, providerId: 1, name: 'NBC-News HD' },
+        { id: 2, providerId: 2, name: 'NBC News HD' },
+      ],
+    });
+    state.index.mockResolvedValue({
+      normalized: new Map([
+        [1, { name: 'NBC-News', prefixes: [] }],
+        [2, { name: 'NBC News', prefixes: [] }],
+      ]),
+    });
+
+    const body = await search([], 'nbcnews', true);
+    expect(body.total).toBe(2);
+    expect(body.groups).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ normalized: 'NBC-News', count: 1 }),
+        expect.objectContaining({ normalized: 'NBC News', count: 1 }),
+      ]),
+    );
   });
 
   it('groups matching streams with empty folded keys by their normalized names', async () => {

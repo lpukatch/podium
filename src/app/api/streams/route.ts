@@ -31,11 +31,10 @@ export async function GET(request: Request) {
     const providerNames = new Map(snap.providers.map((p) => [p.id, p.name]));
     const claimedByStream = (await claims(snap)).claimedByStream;
 
-    const unicodeNeedle = streamSearchKey(query);
-    // Latin letters that survive folding (like ı and ł) still use the alias
-    // key so searches can find names spelled with ASCII letters.
-    const needsUnicodeKey = /(?!\p{Script=Latin})[^a-z0-9+]/u.test(unicodeNeedle);
-    const needle = needsUnicodeKey ? unicodeNeedle : m.key(query);
+    const needle = streamSearchKey(query);
+    // ASCII queries can still match across other scripts (e.g. sportsnetwork
+    // finds Sports 新闻 Network). Never drop significant text from the query.
+    const asciiQuery = /^[a-z0-9+]+$/.test(needle);
     const loose = query.toLowerCase();
 
     interface Bucket {
@@ -63,17 +62,16 @@ export async function GET(request: Request) {
     for (const stream of snap.streams) {
       const norm = idx.normalized.get(stream.id) ?? m.normalize(stream.name);
       if (!norm.name) continue;
-      const foldedKey = m.key(norm.name);
-      // Keep the alias key for grouping. When the query needs the Unicode key,
-      // matching on the alias key would silently drop part of the query.
+      const searchKey = needle ? streamSearchKey(norm.name) : '';
       const foldedMatch =
         needle.length > 0 &&
-        (needsUnicodeKey ? streamSearchKey(norm.name) : foldedKey).includes(needle);
+        (searchKey.includes(needle) ||
+          (asciiQuery && searchKey.replace(/[^a-z0-9+]+/g, '').includes(needle)));
       // Raw substrings still find prefixes and punctuation-only queries.
       if (!foldedMatch && !stream.name.toLowerCase().includes(loose)) continue;
 
-      // Keep distinct names separate even when folding removes every character.
-      const key = foldedKey || norm.name;
+      // Group by the configured alias key, regardless of how search matched.
+      const key = m.key(norm.name) || norm.name;
       let bucket = buckets.get(key);
       if (!bucket) {
         bucket = {
