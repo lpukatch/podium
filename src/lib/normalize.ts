@@ -585,10 +585,13 @@ export function matchKey(name: string): string {
     .replace(/[^a-z0-9+]+/g, '');
 }
 
-/** Search key that keeps remaining Unicode letters, numbers, marks, and `+` after folding. */
+/** Catalogue search key: keep Unicode letters, numbers, marks, and `+` after folding. */
 export function streamSearchKey(name: string): string {
+  // NFKD leaves ı and ł intact. Fold them for search only.
   return fold(name)
     .toLowerCase()
+    .replace(/ı/g, 'i')
+    .replace(/ł/g, 'l')
     .replace(/[^\p{L}\p{N}\p{M}+]+/gu, '');
 }
 
