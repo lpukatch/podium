@@ -134,6 +134,23 @@ describe('stream search', () => {
     expect(await search([], 'ø2')).toMatchObject({ total: 0, groups: [] });
   });
 
+  it('searches both forms of indexed names and picks up renamed streams after a refresh', async () => {
+    const catalogue = (name: string) => {
+      state.snapshot.mockResolvedValue({
+        providers: [],
+        streams: [{ id: 1, providerId: 1, name: `${name} HD` }],
+      });
+      state.index.mockResolvedValue({ normalized: new Map([[1, { name, prefixes: [] }]]) });
+    };
+    catalogue('Sports 新闻 Network');
+    expect(await search([], 'sportsnetwork')).toMatchObject({ total: 1 });
+    expect(await search([], 'sports新闻network')).toMatchObject({ total: 1 });
+
+    catalogue('Sports 東京 Network');
+    expect(await search([], 'sports新闻network')).toMatchObject({ total: 0 });
+    expect(await search([], 'sports東京network')).toMatchObject({ total: 1 });
+  });
+
   it('searches without case or punctuation sensitivity but groups by the configured alias key', async () => {
     state.snapshot.mockResolvedValue({
       providers: [],

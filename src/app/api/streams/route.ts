@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { responseErrorText } from '@/lib/error-text';
-import { leadingWord, streamSearchKey } from '@/lib/normalize';
+import { catalogueSearchHaystack, leadingWord, streamSearchKey } from '@/lib/normalize';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
 
 export const dynamic = 'force-dynamic';
@@ -62,11 +62,8 @@ export async function GET(request: Request) {
     for (const stream of snap.streams) {
       const norm = idx.normalized.get(stream.id) ?? m.normalize(stream.name);
       if (!norm.name) continue;
-      const searchKey = needle ? streamSearchKey(norm.name) : '';
       const foldedMatch =
-        needle.length > 0 &&
-        (searchKey.includes(needle) ||
-          (asciiQuery && searchKey.replace(/[^a-z0-9+]+/g, '').includes(needle)));
+        needle.length > 0 && catalogueSearchHaystack(norm, asciiQuery).includes(needle);
       // Raw substrings still find prefixes and punctuation-only queries.
       if (!foldedMatch && !stream.name.toLowerCase().includes(loose)) continue;
 
