@@ -587,12 +587,28 @@ export function matchKey(name: string): string {
 
 /** Catalogue search key: keep Unicode letters, numbers, marks, and `+` after folding. */
 export function streamSearchKey(name: string): string {
-  // NFKD leaves ı and ł intact. Fold them for search only.
+  // NFKD leaves ı and ł intact. Fold them for catalogue spellings such as
+  // Istanbul and Lodz, without changing alias keys. Other letters that NFKD
+  // keeps, such as ø and ß, stay distinct in the search query.
   return fold(name)
     .toLowerCase()
     .replace(/ı/g, 'i')
     .replace(/ł/g, 'l')
     .replace(/[^\p{L}\p{N}\p{M}+]+/gu, '');
+}
+
+// Indexed names are reused across searches. Key by the normalized object so
+// a refreshed catalogue cannot reuse a key just because a stream ID survived.
+const catalogueKeyCache = new WeakMap<NormalizedName, { unicode: string; ascii: string }>();
+
+export function catalogueSearchHaystack(norm: NormalizedName, asciiQuery: boolean): string {
+  let keys = catalogueKeyCache.get(norm);
+  if (!keys) {
+    const unicode = streamSearchKey(norm.name);
+    keys = { unicode, ascii: unicode.replace(/[^a-z0-9+]+/g, '') };
+    catalogueKeyCache.set(norm, keys);
+  }
+  return asciiQuery ? keys.ascii : keys.unicode;
 }
 
 /**
