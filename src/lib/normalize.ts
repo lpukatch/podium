@@ -597,8 +597,9 @@ export function streamSearchKey(name: string): string {
     .replace(/[^\p{L}\p{N}\p{M}+]+/gu, '');
 }
 
-// Indexed names are reused across searches. Key by the normalized object so
-// a refreshed catalogue cannot reuse a key just because a stream ID survived.
+// Each index build creates fresh normalized objects, even for stream IDs that
+// survive a refresh. Their names do not change, so cached keys stay valid. Weak
+// keys let the entries be collected once those objects are no longer referenced.
 const catalogueKeyCache = new WeakMap<NormalizedName, { unicode: string; ascii: string }>();
 
 export function catalogueSearchHaystack(norm: NormalizedName, asciiQuery: boolean): string {
