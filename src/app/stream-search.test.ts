@@ -8,23 +8,30 @@ vi.mock('react', async (importOriginal) => {
   return {
     ...actual,
     useState: (initial: unknown) => {
-      if (Array.isArray(initial)) {
+      if (typeof initial === 'object' && initial !== null && 'status' in initial) {
         return [
-          [
-            {
-              normalized: 'NBC',
-              count: 2,
-              providers: ['Provider C', 'Provider D'],
-              samples: ['NBC HD'],
-              claimedBy: fixture.claimedBy,
-              claimedByChannelIds: fixture.owners,
-              prefixes: [
-                { name: 'US', count: 1 },
-                { name: 'CA', count: 1 },
+          {
+            status: 'success',
+            data: {
+              total: 1,
+              truncated: false,
+              groups: [
+                {
+                  normalized: 'NBC',
+                  count: 2,
+                  providers: ['Provider C', 'Provider D'],
+                  samples: ['NBC HD'],
+                  claimedBy: fixture.claimedBy,
+                  claimedByChannelIds: fixture.owners,
+                  prefixes: [
+                    { name: 'US', count: 1 },
+                    { name: 'CA', count: 1 },
+                  ],
+                  sections: [],
+                },
               ],
-              sections: [],
             },
-          ],
+          },
           vi.fn(),
         ];
       }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 interface Hit {
   normalized: string;
@@ -13,6 +13,17 @@ interface Hit {
   sections: Array<{ name: string; count: number }>;
   isFast?: boolean;
 }
+
+interface SearchResponse {
+  groups: Hit[];
+  total: number;
+  truncated: boolean;
+}
+
+type SearchResult =
+  | { status: 'pending' }
+  | { status: 'success'; data: SearchResponse }
+  | { status: 'error' };
 
 /**
  * Quote a prefix that would not survive being read back as one token.
@@ -62,41 +73,36 @@ export function StreamSearch({
   onAddContains?: (needle: string) => void;
 }) {
   const [query, setQuery] = useState('');
-  const [hits, setHits] = useState<Hit[]>([]);
-  const [total, setTotal] = useState(0);
-  const [truncated, setTruncated] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState<SearchResult>({ status: 'pending' });
   // Which result has its narrowing chips open. One at a time: open on every
   // row, they were twenty pills a result with nothing saying what they did.
   const [narrowing, setNarrowing] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const search = useCallback(async (q: string) => {
-    if (q.trim().length < 2) {
-      setHits([]);
-      setTotal(0);
-      return;
-    }
-    setBusy(true);
-    try {
-      const resp = await fetch(`/api/streams?q=${encodeURIComponent(q)}`);
-      if (!resp.ok) return;
-      const body = await resp.json();
-      setHits(body.groups as Hit[]);
-      setTotal(body.total as number);
-      setTruncated(Boolean(body.truncated));
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+  const canSearch = query.trim().length >= 2;
+  const busy = canSearch && result.status === 'pending';
+  const data = result.status === 'success' ? result.data : null;
+  const hits = data?.groups ?? [];
+  const total = data?.total ?? 0;
 
   useEffect(() => {
-    if (timer.current) clearTimeout(timer.current);
-    timer.current = setTimeout(() => void search(query), 250);
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
+    if (!canSearch) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const search = async () => {
+      try {
+        const response = await fetch(`/api/streams?q=${encodeURIComponent(query)}`, { signal });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data: SearchResponse = await response.json();
+        if (!signal.aborted) setResult({ status: 'success', data });
+      } catch {
+        if (!signal.aborted) setResult({ status: 'error' });
+      }
     };
-  }, [query, search]);
+    const timer = setTimeout(() => void search(), 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, canSearch]);
 
   return (
     <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)] p-5">
@@ -110,7 +116,11 @@ export function StreamSearch({
       </div>
       <input
         value={query}
-        onChange={(e) => setQuery(e.target.value)}
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setResult({ status: 'pending' });
+          setNarrowing(null);
+        }}
         placeholder="Search all provider streams, e.g. NBC"
         className="mt-3 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
       />
@@ -236,12 +246,17 @@ export function StreamSearch({
         </ul>
       )}
 
-      {truncated && (
+      {data?.truncated && (
         <p className="mt-2 text-sm text-[var(--color-muted)]">
           Showing the most common {hits.length}. Narrow the search to see the rest.
         </p>
       )}
-      {query.trim().length >= 2 && !busy && hits.length === 0 && (
+      {result.status === 'error' && (
+        <p role="alert" className="mt-3 text-[var(--color-warn)]">
+          Could not search streams. Change the search text to try again.
+        </p>
+      )}
+      {data && hits.length === 0 && (
         <p className="mt-3 text-[var(--color-muted)]">
           No streams match “{query}”. <span className={pill}>tip</span> search the bare name,
           without any “USA:” prefix or quality suffix.
