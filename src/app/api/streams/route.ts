@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { responseErrorText } from '@/lib/error-text';
 import { catalogueSearchHaystack, leadingWord, streamSearchKey } from '@/lib/normalize';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
+import { wholeNumber } from '@/lib/whole-number';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,15 +16,17 @@ export const dynamic = 'force-dynamic';
  * Results are grouped by normalised name, because that is the unit an alias
  * actually matches -- twelve providers carrying "NBC 4 WRC" are one decision,
  * not twelve rows to read.
+ *
+ * `?limit=<n>` sets the maximum number of groups to return. Use decimal
+ * digits only, from 0 through `Number.MAX_SAFE_INTEGER`. The route caps
+ * valid limits at 200 and uses 60 if the limit is missing or invalid.
  */
 export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const query = (url.searchParams.get('q') ?? '').trim();
-    const rawLimit = url.searchParams.get('limit')?.trim();
-    const requestedLimit = rawLimit ? Number(rawLimit) : NaN;
-    const limit =
-      Number.isInteger(requestedLimit) && requestedLimit >= 0 ? Math.min(requestedLimit, 200) : 60;
+    const requestedLimit = wholeNumber(url.searchParams.get('limit') ?? '');
+    const limit = requestedLimit === null ? 60 : Math.min(requestedLimit, 200);
     if (query.length < 2) {
       return NextResponse.json({ query, groups: [], total: 0, truncated: false });
     }
