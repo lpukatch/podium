@@ -44,6 +44,7 @@ describe('stream search', () => {
     rules: Array<[number, { name: string; streams: number[] }]>,
     query = 'NBC',
     caseSensitive = false,
+    limit?: string,
   ) {
     const claimedByStream = new Map<number, Array<{ id: number; name: string }>>();
     for (const [id, rule] of rules) {
@@ -59,13 +60,42 @@ describe('stream search', () => {
       hitsByChannel: new Map(),
     });
     state.matcher.mockReturnValue(new Matcher(new Map(), undefined, caseSensitive));
-    const response = await GET(
-      new Request(`http://localhost/api/streams?q=${encodeURIComponent(query)}`),
-    );
+    const url = new URL('http://localhost/api/streams');
+    url.searchParams.set('q', query);
+    if (limit !== undefined) url.searchParams.set('limit', limit);
+    const response = await GET(new Request(url));
     const body = await response.json();
     expect(response.status, JSON.stringify(body)).toBe(200);
     return body;
   }
+
+  it.each([
+    [undefined, 60],
+    ['not-a-number', 60],
+    ['', 60],
+    [' ', 60],
+    ['-1', 60],
+    ['1.5', 60],
+    ['Infinity', 60],
+    ['0', 0],
+    ['2', 2],
+    ['201', 200],
+  ])('uses the correct group count and truncation for limit %j', async (limit, expectedCount) => {
+    const total = 201;
+    const streams = Array.from({ length: total }, (_, id) => ({
+      id,
+      providerId: 1,
+      name: `News ${id}`,
+    }));
+    state.snapshot.mockResolvedValue({ providers: [], streams });
+    state.index.mockResolvedValue({ normalized: new Map() });
+
+    const body = await search([], 'news', false, limit);
+
+    expect(body.total).toBe(total);
+    expect(body.groups).toHaveLength(expectedCount);
+    expect(body.truncated).toBe(true);
+  });
 
   it.each(['体育', '||'])('finds only literal matches when searching for %s', async (query) => {
     const body = await search([], query);

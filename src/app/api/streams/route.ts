@@ -20,7 +20,10 @@ export async function GET(request: Request) {
   try {
     const url = new URL(request.url);
     const query = (url.searchParams.get('q') ?? '').trim();
-    const limit = Math.min(Number(url.searchParams.get('limit') ?? 60), 200);
+    const rawLimit = url.searchParams.get('limit')?.trim();
+    const requestedLimit = rawLimit ? Number(rawLimit) : NaN;
+    const limit =
+      Number.isInteger(requestedLimit) && requestedLimit >= 0 ? Math.min(requestedLimit, 200) : 60;
     if (query.length < 2) {
       return NextResponse.json({ query, groups: [], total: 0, truncated: false });
     }
