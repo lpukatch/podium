@@ -74,25 +74,26 @@ export function StreamSearch({
 }) {
   const [query, setQuery] = useState('');
   const [result, setResult] = useState<SearchResult>({ status: 'pending' });
+  const [attempt, setAttempt] = useState(0);
   // Which result has its narrowing chips open. One at a time: open on every
   // row, they were twenty pills a result with nothing saying what they did.
   const [narrowing, setNarrowing] = useState<string | null>(null);
-  const canSearch = query.trim().length >= 2;
-  const busy = canSearch && result.status === 'pending';
+  const term = query.trim();
+  const busy = term.length >= 2 && result.status === 'pending';
   const data = result.status === 'success' ? result.data : null;
   const hits = data?.groups ?? [];
   const total = data?.total ?? 0;
 
   useEffect(() => {
-    if (!canSearch) return;
+    if (term.length < 2) return;
     const controller = new AbortController();
     const { signal } = controller;
     const search = async () => {
       try {
-        const response = await fetch(`/api/streams?q=${encodeURIComponent(query)}`, { signal });
+        const response = await fetch(`/api/streams?q=${encodeURIComponent(term)}`, { signal });
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const data: SearchResponse = await response.json();
-        if (!signal.aborted) setResult({ status: 'success', data });
+        const searchData: SearchResponse = await response.json();
+        if (!signal.aborted) setResult({ status: 'success', data: searchData });
       } catch {
         if (!signal.aborted) setResult({ status: 'error' });
       }
@@ -102,7 +103,7 @@ export function StreamSearch({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, canSearch]);
+  }, [term, attempt]);
 
   return (
     <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)] p-5">
@@ -117,9 +118,12 @@ export function StreamSearch({
       <input
         value={query}
         onChange={(e) => {
-          setQuery(e.target.value);
-          setResult({ status: 'pending' });
-          setNarrowing(null);
+          const nextQuery = e.target.value;
+          setQuery(nextQuery);
+          if (nextQuery.trim() !== term) {
+            setResult({ status: 'pending' });
+            setNarrowing(null);
+          }
         }}
         placeholder="Search all provider streams, e.g. NBC"
         className="mt-3 w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
@@ -252,14 +256,26 @@ export function StreamSearch({
         </p>
       )}
       {result.status === 'error' && (
-        <p role="alert" className="mt-3 text-[var(--color-warn)]">
-          Could not search streams. Change the search text to try again.
-        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-[var(--color-warn)]">
+            Could not search streams.
+          </p>
+          <button
+            type="button"
+            className={btn}
+            onClick={() => {
+              setResult({ status: 'pending' });
+              setAttempt((current) => current + 1);
+            }}
+          >
+            Retry
+          </button>
+        </div>
       )}
       {data && hits.length === 0 && (
         <p className="mt-3 text-[var(--color-muted)]">
-          No streams match “{query}”. <span className={pill}>tip</span> search the bare name,
-          without any “USA:” prefix or quality suffix.
+          No streams match “{term}”. <span className={pill}>tip</span> search the bare name, without
+          any “USA:” prefix or quality suffix.
         </p>
       )}
     </div>
