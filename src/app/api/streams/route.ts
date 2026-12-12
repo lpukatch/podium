@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { compileContainsNeedle } from '@/lib/contains-needle';
 import { responseErrorText } from '@/lib/error-text';
 import { catalogueSearchHaystack, leadingWord, streamSearchKey } from '@/lib/normalize';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
@@ -42,6 +43,7 @@ export async function GET(request: Request) {
     // finds Sports 新闻 Network). Never drop significant text from the query.
     const asciiQuery = /^[a-z0-9+]+$/.test(needle);
     const loose = query.toLowerCase();
+    const containsMatcher = compileContainsNeedle(loose);
 
     interface Bucket {
       normalized: string;
@@ -53,8 +55,11 @@ export async function GET(request: Request) {
       /** Distinct leading segments this name appears under, and how often. */
       prefixes: Map<string, number>;
       isFast: boolean;
+      /** At least one normalized spelling matches the query as part of its name. */
+      containsFragment: boolean;
       /**
-       * The section each stream sits in -- the first word of its leading
+       * Sections of streams whose normalized names match the literal needle.
+       * A section is the first word of the stream's leading
        * segment, or of the name itself when the provider did not punctuate one.
        *
        * That is what an `@` qualifier matches, and it is the difference between
@@ -87,6 +92,7 @@ export async function GET(request: Request) {
           prefixes: new Map(),
           sections: new Map(),
           isFast: false,
+          containsFragment: false,
         };
         buckets.set(key, bucket);
       }
@@ -102,8 +108,13 @@ export async function GET(request: Request) {
       for (const prefix of norm.prefixes) {
         bucket.prefixes.set(prefix, (bucket.prefixes.get(prefix) ?? 0) + 1);
       }
-      const section = leadingWord(norm.prefixes[0] ?? norm.name);
-      if (section) bucket.sections.set(section, (bucket.sections.get(section) ?? 0) + 1);
+      // An alias key can group spellings with different literal contains matches.
+      const name = norm.name.toLowerCase();
+      if (containsMatcher.test(name)) {
+        if (name !== loose) bucket.containsFragment = true;
+        const section = leadingWord(norm.prefixes[0] ?? norm.name);
+        if (section) bucket.sections.set(section, (bucket.sections.get(section) ?? 0) + 1);
+      }
     }
 
     const all = [...buckets.values()].sort(
@@ -127,6 +138,7 @@ export async function GET(request: Request) {
           .sort((a, c) => c[1] - a[1] || a[0].localeCompare(c[0]))
           .slice(0, 8)
           .map(([name, count]) => ({ name, count })),
+        containsFragment: b.containsFragment,
         sections: [...b.sections]
           .sort((a, c) => c[1] - a[1] || a[0].localeCompare(c[0]))
           .slice(0, 8)
