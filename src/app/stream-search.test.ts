@@ -1,85 +1,163 @@
-import { createElement } from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+// @vitest-environment jsdom
 
-const fixture = vi.hoisted(() => ({ owners: [] as number[], claimedBy: null as string | null }));
-vi.mock('react', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('react')>();
-  return {
-    ...actual,
-    useState: (initial: unknown) => {
-      if (typeof initial === 'object' && initial !== null && 'status' in initial) {
-        return [
-          {
-            status: 'success',
-            data: {
-              total: 1,
-              truncated: false,
-              groups: [
-                {
-                  normalized: 'NBC',
-                  count: 2,
-                  providers: ['Provider C', 'Provider D'],
-                  samples: ['NBC HD'],
-                  claimedBy: fixture.claimedBy,
-                  claimedByChannelIds: fixture.owners,
-                  prefixes: [
-                    { name: 'US', count: 1 },
-                    { name: 'CA', count: 1 },
-                  ],
-                  sections: [],
-                },
-              ],
-            },
-          },
-          vi.fn(),
-        ];
-      }
-      return [initial, vi.fn()];
-    },
-  };
-});
-
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StreamSearch } from './stream-search';
 
-describe('stream search current-channel claims', () => {
-  beforeEach(() => {
-    fixture.owners = [];
-    fixture.claimedBy = null;
+function searchResponse(
+  normalized: string,
+  owners: number[] = [],
+  claimedBy: string | null = null,
+) {
+  return Response.json({
+    total: 1,
+    truncated: false,
+    groups: [
+      {
+        normalized,
+        count: 2,
+        providers: ['Provider C', 'Provider D'],
+        samples: [`${normalized} HD`],
+        claimedBy,
+        claimedByChannelIds: owners,
+        prefixes: [
+          { name: 'US', count: 1 },
+          { name: 'CA', count: 1 },
+        ],
+        sections: [],
+      },
+    ],
+  });
+}
+
+describe('stream search', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  const fetchStreams = vi.fn<typeof fetch>();
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    fetchStreams.mockReset();
+    vi.stubGlobal('fetch', fetchStreams);
+    container = document.createElement('div');
+    document.body.append(container);
+    root = createRoot(container);
+    await act(async () =>
+      root.render(createElement(StreamSearch, { channelId: 71795, onAdd: vi.fn() })),
+    );
   });
 
-  const render = () =>
-    renderToStaticMarkup(
-      createElement(StreamSearch, {
-        channelId: 71795,
-        onAdd: vi.fn(),
-      }),
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function enter(value: string) {
+    const input = container.querySelector('input')!;
+    await act(async () => {
+      // Set the DOM value without using React's value-tracking setter.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+
+  async function waitForSearch() {
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+  }
+
+  it('ignores late results after another search starts or the input is cleared', async () => {
+    const nbc = Promise.withResolvers<Response>();
+    const abc = Promise.withResolvers<Response>();
+    fetchStreams
+      .mockReturnValueOnce(nbc.promise)
+      .mockResolvedValueOnce(searchResponse('CBS News'))
+      .mockReturnValueOnce(abc.promise);
+
+    await enter('NBC');
+    await waitForSearch();
+    await enter('CBS');
+    expect(fetchStreams.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    await waitForSearch();
+    expect(container.textContent).toContain('CBS News');
+    await act(async () => nbc.resolve(searchResponse('NBC News')));
+    expect(container.textContent).toContain('CBS News');
+    expect(container.textContent).not.toContain('NBC News');
+
+    await enter('ABC');
+    expect(container.textContent).not.toContain('+ alias');
+    await waitForSearch();
+    await enter('');
+    expect(fetchStreams.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => abc.resolve(searchResponse('ABC News')));
+    expect(container.textContent).not.toContain('ABC News');
+    expect(container.textContent).not.toContain('+ alias');
+  });
+
+  it('retries the same search after a failure', async () => {
+    fetchStreams.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    fetchStreams.mockResolvedValueOnce(searchResponse('NBC News'));
+
+    await enter('NBC');
+    await waitForSearch();
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'Could not search streams',
     );
 
-  it('marks current-channel claims and disables the alias action', () => {
-    fixture.owners = [12, 71795];
-    fixture.claimedBy = 'Another channel';
-    const html = render();
-    expect(html).toContain('claimed by this channel');
-    expect(html).toContain('disabled=""');
-    expect(html).toContain('Already claimed');
-    expect(html).not.toContain('+ alias');
-    expect(html).not.toContain('Narrow to a section or region');
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => retry?.click());
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('searching');
+    await waitForSearch();
+    expect(fetchStreams.mock.calls.map(([url]) => url)).toEqual([
+      '/api/streams?q=NBC',
+      '/api/streams?q=NBC',
+    ]);
+    expect(container.querySelector('input')?.value).toBe('NBC');
+    expect(container.textContent).toContain('NBC News');
   });
 
-  it('keeps the warning and alias action for another channel, even with the same display name', () => {
-    fixture.owners = [12];
-    fixture.claimedBy = '71795';
-    const html = render();
-    expect(html).toContain('claimed by 71795');
-    expect(html).toContain('+ alias');
-    expect(html).not.toContain('disabled=""');
+  it('keeps results and does not refetch after a whitespace-only edit', async () => {
+    fetchStreams.mockResolvedValueOnce(searchResponse('NBC News'));
+    await enter('NBC');
+    await waitForSearch();
+    expect(container.textContent).toContain('NBC News');
+
+    await enter(' NBC ');
+    expect(container.textContent).toContain('NBC News');
+    await waitForSearch();
+    expect(fetchStreams).toHaveBeenCalledTimes(1);
   });
 
-  it('allows aliases for unclaimed results', () => {
-    const html = render();
-    expect(html).toContain('+ alias');
-    expect(html).not.toContain('claimed by');
-    expect(html).not.toContain('disabled=""');
-  });
+  it.each([
+    {
+      owners: [12, 71795],
+      claimedBy: 'Another channel',
+      label: 'claimed by this channel',
+      disabled: true,
+    },
+    { owners: [12], claimedBy: '71795', label: 'claimed by 71795', disabled: false },
+    { owners: [], claimedBy: null, label: null, disabled: false },
+  ])(
+    'shows the alias action for claims $owners',
+    async ({ owners, claimedBy, label, disabled }) => {
+      fetchStreams.mockResolvedValueOnce(searchResponse('NBC', owners, claimedBy));
+      await enter('NBC');
+      await waitForSearch();
+
+      if (label) expect(container.textContent).toContain(label);
+      else expect(container.textContent).not.toContain('claimed by');
+      const alias = Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === (disabled ? 'Already claimed' : '+ alias'),
+      );
+      expect(alias?.disabled).toBe(disabled);
+      expect(container.textContent?.includes('Narrow to a section or region')).toBe(!disabled);
+    },
+  );
 });
