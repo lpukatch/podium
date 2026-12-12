@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { compileContainsNeedle } from '@/lib/contains-needle';
 
 interface Hit {
   normalized: string;
@@ -35,22 +36,6 @@ function qualifier(prefix: string): string {
   return /\s/.test(prefix) ? `@"${prefix}"` : `@${prefix}`;
 }
 
-/**
- * Whether the search term is a whole word or phrase inside a longer name.
- *
- * "Commanders" against "NFL WASHINGTON COMMANDERS" is the case an alias cannot
- * express: the alias layer matches whole normalised names, so the broadcaster,
- * call sign and city wrapped around the team make every name its own alias.
- * `contains` is the layer for it, and the section chips scope it so the term
- * does not also drag in the radio feed and three rugby fixtures.
- */
-function isFragment(term: string, normalized: string): boolean {
-  const needle = term.toLowerCase();
-  // Normalized names use single spaces; keep the phrase literal, as contains does.
-  const name = normalized.toLowerCase();
-  return needle.length > 0 && name !== needle && ` ${name} `.includes(` ${needle} `);
-}
-
 const btn =
   'rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 text-[15px] hover:border-[var(--color-accent)] disabled:opacity-50';
 const pill = 'inline-block rounded-full px-2 py-0.5 text-xs whitespace-nowrap';
@@ -83,6 +68,9 @@ export function StreamSearch({
   const data = result.status === 'success' ? result.data : null;
   const hits = data?.groups ?? [];
   const total = data?.total ?? 0;
+  const needle = term.toLowerCase();
+  const containsMatcher =
+    onAddContains && needle && hits.length ? compileContainsNeedle(needle) : null;
 
   useEffect(() => {
     if (term.length < 2) return;
@@ -137,7 +125,10 @@ export function StreamSearch({
         <ul className="scroll-shadow mt-3 max-h-[360px] overflow-y-auto">
           {hits.map((h) => {
             const claimedHere = h.claimedByChannelIds.includes(channelId);
-            const fragment = Boolean(onAddContains) && isFragment(term, h.normalized);
+            const name = h.normalized.toLowerCase();
+            // Offer contains for part of a name; a whole name can use an alias.
+            const fragment =
+              name !== needle && containsMatcher !== null && containsMatcher.test(name);
             const canNarrow = fragment || (!claimedHere && h.prefixes.length > 1);
             const open = narrowing === h.normalized;
             return (
