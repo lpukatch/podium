@@ -1252,6 +1252,13 @@ describe('matcher', () => {
     expect(m.match(m.rules.get(1)!, index).map(([id]) => id)).toEqual([10]);
   });
 
+  it('contains matches a literal phrase bounded by hyphens', () => {
+    const m = matcherFor({ channel_id: 1, contains: ['@"US East" nbc News'] });
+    const index = m.buildIndex([stream(10, 'US East: WRC-NBC News-Washington')]);
+    expect(index.normalized.get(10)?.name).toBe('WRC-NBC News-Washington');
+    expect(m.match(m.rules.get(1)!, index)).toEqual([[10, 0]]);
+  });
+
   it('scopes an alias to a required prefix', () => {
     const m = matcherFor({ channel_id: 1, aliases: ['@AU beIN Sports'] });
     const index = m.buildIndex([stream(10, 'AU: beIN Sports HD'), stream(11, 'US: beIN Sports')]);

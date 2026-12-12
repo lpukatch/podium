@@ -166,22 +166,24 @@ describe('stream search', () => {
     expect(fetchStreams).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['NBC News Washington', 'WRC NBC News Washington', 'WRC NBC News'])(
-    'offers a section-scoped contains rule for "NBC News" against "%s"',
-    async (name) => {
-      fetchStreams.mockResolvedValueOnce(searchResponse(name));
-      await enter(' nbc News ');
-      await waitForSearch();
+  it.each([
+    'NBC News Washington',
+    'WRC NBC News Washington',
+    'WRC NBC News',
+    'WRC-NBC News-Washington',
+  ])('offers a section-scoped contains rule for "NBC News" against "%s"', async (name) => {
+    fetchStreams.mockResolvedValueOnce(searchResponse(name));
+    await enter(' nbc News ');
+    await waitForSearch();
 
-      await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
-      const section = Array.from(container.querySelectorAll('button')).find((button) =>
-        button.textContent?.startsWith('US East'),
-      );
-      expect(section).toBeDefined();
-      await act(async () => section?.click());
-      expect(addContains).toHaveBeenCalledWith('@"US East" nbc News');
-    },
-  );
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
+    const section = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.startsWith('US East'),
+    );
+    expect(section).toBeDefined();
+    await act(async () => section?.click());
+    expect(addContains).toHaveBeenCalledWith('@"US East" nbc News');
+  });
 
   it.each(['NBC News', 'MSNBC News Washington', 'NBC Local News Washington'])(
     'does not offer contains narrowing for "NBC News" against "%s"',

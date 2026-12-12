@@ -19,6 +19,7 @@
  * rewrite of every pattern in the file.
  */
 
+import { compileContainsNeedle } from './contains-needle';
 import { compileGlob } from './eligibility';
 import {
   isFastPrefix,
@@ -776,10 +777,7 @@ const boundaryCache = new Map<string, RegExp>();
 function wordBoundaryMatcher(needle: string): RegExp {
   const cached = boundaryCache.get(needle);
   if (cached) return cached;
-  const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  // Not \b: the needle can start or end with a non-word character, where \b
-  // would assert the wrong way round.
-  const regex = new RegExp(`(?<![a-z0-9])${escaped}(?![a-z0-9])`, 'i');
+  const regex = compileContainsNeedle(needle);
   boundaryCache.set(needle, regex);
   return regex;
 }
