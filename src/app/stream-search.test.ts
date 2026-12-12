@@ -69,13 +69,9 @@ describe('stream search', () => {
     await act(async () => vi.advanceTimersByTimeAsync(250));
   }
 
-  it('ignores late results after another search starts or the input is cleared', async () => {
+  it('keeps newer results when an older search succeeds late', async () => {
     const nbc = Promise.withResolvers<Response>();
-    const abc = Promise.withResolvers<Response>();
-    fetchStreams
-      .mockReturnValueOnce(nbc.promise)
-      .mockResolvedValueOnce(searchResponse('CBS News'))
-      .mockReturnValueOnce(abc.promise);
+    fetchStreams.mockReturnValueOnce(nbc.promise).mockResolvedValueOnce(searchResponse('CBS News'));
 
     await enter('NBC');
     await waitForSearch();
@@ -83,18 +79,45 @@ describe('stream search', () => {
     expect(fetchStreams.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
     await waitForSearch();
     expect(container.textContent).toContain('CBS News');
-    await act(async () => nbc.resolve(searchResponse('NBC News')));
+    await act(async () => {
+      nbc.resolve(searchResponse('NBC News'));
+      // Let the fetch and body continuations finish before React flushes.
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(container.textContent).toContain('CBS News');
     expect(container.textContent).not.toContain('NBC News');
+  });
 
+  it('keeps results cleared when an older search succeeds late', async () => {
+    const abc = Promise.withResolvers<Response>();
+    fetchStreams.mockReturnValueOnce(abc.promise);
     await enter('ABC');
-    expect(container.textContent).not.toContain('+ alias');
     await waitForSearch();
     await enter('');
-    expect(fetchStreams.mock.calls[2]?.[1]?.signal?.aborted).toBe(true);
-    await act(async () => abc.resolve(searchResponse('ABC News')));
+    expect(fetchStreams.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      abc.resolve(searchResponse('ABC News'));
+      await vi.advanceTimersByTimeAsync(0);
+    });
     expect(container.textContent).not.toContain('ABC News');
     expect(container.textContent).not.toContain('+ alias');
+  });
+
+  it('keeps newer results when an older search fails late', async () => {
+    const nbc = Promise.withResolvers<Response>();
+    fetchStreams.mockReturnValueOnce(nbc.promise).mockResolvedValueOnce(searchResponse('CBS News'));
+
+    await enter('NBC');
+    await waitForSearch();
+    await enter('CBS');
+    await waitForSearch();
+    expect(container.textContent).toContain('CBS News');
+    await act(async () => {
+      nbc.resolve(new Response(null, { status: 503 }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(container.querySelector('[role="alert"]')).toBeNull();
+    expect(container.textContent).toContain('CBS News');
   });
 
   it('retries the same search after a failure', async () => {
