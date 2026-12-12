@@ -25,7 +25,7 @@ function searchResponse(
           { name: 'US', count: 1 },
           { name: 'CA', count: 1 },
         ],
-        sections: [],
+        sections: [{ name: 'US East', count: 2 }],
       },
     ],
   });
@@ -35,17 +35,25 @@ describe('stream search', () => {
   let container: HTMLDivElement;
   let root: Root;
   const fetchStreams = vi.fn<typeof fetch>();
+  const addContains = vi.fn<(needle: string) => void>();
 
   beforeEach(async () => {
     vi.useFakeTimers();
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     fetchStreams.mockReset();
+    addContains.mockReset();
     vi.stubGlobal('fetch', fetchStreams);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
     await act(async () =>
-      root.render(createElement(StreamSearch, { channelId: 71795, onAdd: vi.fn() })),
+      root.render(
+        createElement(StreamSearch, {
+          channelId: 71795,
+          onAdd: vi.fn(),
+          onAddContains: addContains,
+        }),
+      ),
     );
   });
 
@@ -157,6 +165,34 @@ describe('stream search', () => {
     await waitForSearch();
     expect(fetchStreams).toHaveBeenCalledTimes(1);
   });
+
+  it('offers a section-scoped contains rule for a multiword phrase inside a longer name', async () => {
+    fetchStreams.mockResolvedValueOnce(searchResponse('WRC NBC News Washington'));
+    await enter(' nbc News ');
+    await waitForSearch();
+
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
+    const section = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.startsWith('US East'),
+    );
+    expect(section).toBeDefined();
+    await act(async () => section?.click());
+    expect(addContains).toHaveBeenCalledWith('@"US East" nbc News');
+  });
+
+  it.each(['NBC News', 'MSNBC News Washington', 'NBC Local News Washington'])(
+    'does not offer contains narrowing for "NBC News" against "%s"',
+    async (name) => {
+      fetchStreams.mockResolvedValueOnce(searchResponse(name));
+      await enter('NBC News');
+      await waitForSearch();
+
+      // The two regions still offer alias narrowing; no contains chips should appear.
+      await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
+      expect(container.textContent).toContain('Alias for one region');
+      expect(container.textContent).not.toContain('Contains “NBC News”');
+    },
+  );
 
   it.each([
     {

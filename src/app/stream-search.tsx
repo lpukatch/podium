@@ -36,7 +36,7 @@ function qualifier(prefix: string): string {
 }
 
 /**
- * Whether the search term is a word *inside* this name rather than the name.
+ * Whether the search term is a whole word or phrase inside a longer name.
  *
  * "Commanders" against "NFL WASHINGTON COMMANDERS" is the case an alias cannot
  * express: the alias layer matches whole normalised names, so the broadcaster,
@@ -44,11 +44,11 @@ function qualifier(prefix: string): string {
  * `contains` is the layer for it, and the section chips scope it so the term
  * does not also drag in the radio feed and three rugby fixtures.
  */
-function isFragment(query: string, normalized: string): boolean {
-  const needle = query.trim().toLowerCase();
-  const words = normalized.toLowerCase().split(/\s+/).filter(Boolean);
-  if (words.length < 2) return false;
-  return words.length > needle.split(/\s+/).length && words.includes(needle);
+function isFragment(term: string, normalized: string): boolean {
+  const needle = term.toLowerCase();
+  // Normalized names use single spaces; keep the phrase literal, as contains does.
+  const name = normalized.toLowerCase();
+  return needle.length > 0 && name !== needle && ` ${name} `.includes(` ${needle} `);
 }
 
 const btn =
@@ -137,7 +137,7 @@ export function StreamSearch({
         <ul className="scroll-shadow mt-3 max-h-[360px] overflow-y-auto">
           {hits.map((h) => {
             const claimedHere = h.claimedByChannelIds.includes(channelId);
-            const fragment = Boolean(onAddContains) && isFragment(query, h.normalized);
+            const fragment = Boolean(onAddContains) && isFragment(term, h.normalized);
             const canNarrow = fragment || (!claimedHere && h.prefixes.length > 1);
             const open = narrowing === h.normalized;
             return (
@@ -187,26 +187,26 @@ export function StreamSearch({
                   {open && onAddContains && fragment && (
                     <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <span className="text-xs text-[var(--color-muted)]">
-                        Contains “{query.trim()}”, only in:
+                        Contains “{term}”, only in:
                       </span>
                       {h.sections.map((s) => (
                         <button
                           key={s.name}
                           type="button"
-                          title={`Add contains "${qualifier(s.name)} ${query.trim()}" — every ${
+                          title={`Add contains "${qualifier(s.name)} ${term}" — every ${
                             s.name
-                          } stream with “${query.trim()}” in the name`}
+                          } stream with “${term}” in the name`}
                           className={`${pill} mono border border-[var(--color-line)] hover:border-[var(--color-accent)]`}
-                          onClick={() => onAddContains(`${qualifier(s.name)} ${query.trim()}`)}
+                          onClick={() => onAddContains(`${qualifier(s.name)} ${term}`)}
                         >
                           {s.name} <span className="text-[var(--color-muted)]">×{s.count}</span>
                         </button>
                       ))}
                       <button
                         type="button"
-                        title={`Add contains "${query.trim()}" — every stream with that word, in any section`}
+                        title={`Add contains "${term}" — every stream with that text, in any section`}
                         className={`${pill} mono border border-dashed border-[var(--color-line)] text-[var(--color-muted)] hover:border-[var(--color-accent)]`}
-                        onClick={() => onAddContains(query.trim())}
+                        onClick={() => onAddContains(term)}
                       >
                         anywhere
                       </button>
