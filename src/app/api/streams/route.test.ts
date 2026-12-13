@@ -284,6 +284,25 @@ describe('stream search', () => {
     });
   });
 
+  it.each([
+    ['@Home News', '@Home News Network', false],
+    ['Music ~Live', 'Music ~Live Radio', false],
+    ['@Home', '@Home News Network', true],
+    ['~Live Radio', 'Music ~Live Radio', true],
+  ])('only offers contains for %s when it stays literal as a rule', async (query, name, usable) => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [{ id: 1, providerId: 1, name: `US: ${name} HD` }],
+    });
+    state.index.mockResolvedValue({ normalized: new Map() });
+
+    expect(await search([], query)).toMatchObject({
+      groups: [
+        { normalized: name, containsFragment: usable, sections: usable ? [{ name: 'US' }] : [] },
+      ],
+    });
+  });
+
   it('returns a stable channel ID even when the rule has a display name', async () => {
     const body = await search([[71795, { name: 'NBC channel', streams: [1, 2] }]]);
     expect(body.groups[0]).toMatchObject({
