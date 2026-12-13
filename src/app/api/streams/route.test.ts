@@ -239,6 +239,51 @@ describe('stream search', () => {
     ]);
   });
 
+  it.each([false, true])(
+    'offers contains only for matching sections of a mixed alias group (reversed: %s)',
+    async (reversed) => {
+      const streams = [
+        { id: 1, providerId: 1, name: 'US: WRC-NBC News-Washington HD' },
+        { id: 2, providerId: 2, name: 'CA: WRC-NBC-News-Washington HD' },
+      ];
+      if (reversed) streams.reverse();
+      state.snapshot.mockResolvedValue({ providers: [], streams });
+      state.index.mockResolvedValue({ normalized: new Map() });
+
+      const body = await search([], 'nbc News');
+      expect(body.total).toBe(1);
+      expect(body.groups).toMatchObject([
+        {
+          normalized: reversed ? 'WRC-NBC-News-Washington' : 'WRC-NBC News-Washington',
+          count: 2,
+          sections: [{ name: 'US', count: 1 }],
+          containsFragment: true,
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    ['NBC News Washington', true],
+    ['WRC NBC News Washington', true],
+    ['WRC NBC News', true],
+    ['WRC-NBC News-Washington', true],
+    ['NBC News', false],
+    ['MSNBC News Washington', false],
+    ['NBC Local News Washington', false],
+  ])('reports whether "%s" has a literal "NBC News" fragment', async (name, containsFragment) => {
+    // The raw sample lets search find names even when normalization removed the query.
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [{ id: 1, providerId: 1, name: `NBC News: ${name}` }],
+    });
+    state.index.mockResolvedValue({ normalized: new Map([[1, { name, prefixes: ['NBC News'] }]]) });
+
+    expect(await search([], 'nbc News')).toMatchObject({
+      groups: [{ normalized: name, containsFragment }],
+    });
+  });
+
   it('returns a stable channel ID even when the rule has a display name', async () => {
     const body = await search([[71795, { name: 'NBC channel', streams: [1, 2] }]]);
     expect(body.groups[0]).toMatchObject({

@@ -9,6 +9,7 @@ function searchResponse(
   normalized: string,
   owners: number[] = [],
   claimedBy: string | null = null,
+  containsFragment = false,
 ) {
   return Response.json({
     total: 1,
@@ -25,7 +26,8 @@ function searchResponse(
           { name: 'US', count: 1 },
           { name: 'CA', count: 1 },
         ],
-        sections: [{ name: 'US East', count: 2 }],
+        containsFragment,
+        sections: containsFragment ? [{ name: 'US East', count: 1 }] : [],
       },
     ],
   });
@@ -166,13 +168,8 @@ describe('stream search', () => {
     expect(fetchStreams).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    'NBC News Washington',
-    'WRC NBC News Washington',
-    'WRC NBC News',
-    'WRC-NBC News-Washington',
-  ])('offers a section-scoped contains rule for "NBC News" against "%s"', async (name) => {
-    fetchStreams.mockResolvedValueOnce(searchResponse(name));
+  it('offers contains for a matching variant even when the displayed name does not match', async () => {
+    fetchStreams.mockResolvedValueOnce(searchResponse('WRC-NBC-News-Washington', [], null, true));
     await enter(' nbc News ');
     await waitForSearch();
 
@@ -185,19 +182,15 @@ describe('stream search', () => {
     expect(addContains).toHaveBeenCalledWith('@"US East" nbc News');
   });
 
-  it.each(['NBC News', 'MSNBC News Washington', 'NBC Local News Washington'])(
-    'does not offer contains narrowing for "NBC News" against "%s"',
-    async (name) => {
-      fetchStreams.mockResolvedValueOnce(searchResponse(name));
-      await enter('NBC News');
-      await waitForSearch();
+  it('keeps alias narrowing available when the group has no contains fragment', async () => {
+    fetchStreams.mockResolvedValueOnce(searchResponse('NBC News'));
+    await enter('NBC News');
+    await waitForSearch();
 
-      // The two regions still offer alias narrowing; no contains chips should appear.
-      await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
-      expect(container.textContent).toContain('Alias for one region');
-      expect(container.textContent).not.toContain('Contains “NBC News”');
-    },
-  );
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
+    expect(container.textContent).toContain('Alias for one region');
+    expect(container.textContent).not.toContain('Contains “NBC News”');
+  });
 
   it.each([
     {

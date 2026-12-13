@@ -1,7 +1,6 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { compileContainsNeedle } from '@/lib/contains-needle';
 
 interface Hit {
   normalized: string;
@@ -11,6 +10,7 @@ interface Hit {
   claimedBy: string | null;
   claimedByChannelIds: number[];
   prefixes: Array<{ name: string; count: number }>;
+  containsFragment: boolean;
   sections: Array<{ name: string; count: number }>;
   isFast?: boolean;
 }
@@ -68,9 +68,6 @@ export function StreamSearch({
   const data = result.status === 'success' ? result.data : null;
   const hits = data?.groups ?? [];
   const total = data?.total ?? 0;
-  const needle = term.toLowerCase();
-  const containsMatcher =
-    onAddContains && needle && hits.length ? compileContainsNeedle(needle) : null;
 
   useEffect(() => {
     if (term.length < 2) return;
@@ -125,10 +122,7 @@ export function StreamSearch({
         <ul className="scroll-shadow mt-3 max-h-[360px] overflow-y-auto">
           {hits.map((h) => {
             const claimedHere = h.claimedByChannelIds.includes(channelId);
-            const name = h.normalized.toLowerCase();
-            // Offer contains for part of a name; a whole name can use an alias.
-            const fragment =
-              name !== needle && containsMatcher !== null && containsMatcher.test(name);
+            const fragment = Boolean(onAddContains && h.containsFragment);
             const canNarrow = fragment || (!claimedHere && h.prefixes.length > 1);
             const open = narrowing === h.normalized;
             return (
@@ -162,9 +156,8 @@ export function StreamSearch({
                   <span className="mono mt-1 block truncate text-xs text-[var(--color-muted)]">
                     {h.samples[0]}
                   </span>
-                  {/* The term is buried inside this name, so no alias can claim
-                    it. Offer the section-scoped `contains` that can, and the
-                    bare one only as the last resort it is. */}
+                  {/* A literal fragment in this group can use section-scoped
+                     `contains`, with an unscoped rule as a fallback. */}
                   {canNarrow && (
                     <button
                       type="button"
