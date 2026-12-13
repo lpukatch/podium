@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { compileContainsNeedle } from '@/lib/contains-needle';
 import { responseErrorText } from '@/lib/error-text';
+import { parseAlias } from '@/lib/matcher';
 import { catalogueSearchHaystack, leadingWord, streamSearchKey } from '@/lib/normalize';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
 import { wholeNumber } from '@/lib/whole-number';
@@ -43,7 +44,9 @@ export async function GET(request: Request) {
     // finds Sports 新闻 Network). Never drop significant text from the query.
     const asciiQuery = /^[a-z0-9+]+$/.test(needle);
     const loose = query.toLowerCase();
-    const containsMatcher = compileContainsNeedle(loose);
+    // Keep literal search results, but don't suggest a rule whose text would
+    // be changed by parsing a leading @ qualifier or a trailing ~ tag.
+    const containsMatcher = parseAlias(query).text === query ? compileContainsNeedle(loose) : null;
 
     interface Bucket {
       normalized: string;
@@ -112,7 +115,7 @@ export async function GET(request: Request) {
       // so test each one. A whole-name match can use a plain alias, so only a
       // partial match sets containsFragment.
       const name = norm.name.toLowerCase();
-      if (containsMatcher.test(name)) {
+      if (containsMatcher?.test(name)) {
         if (name !== loose) bucket.containsFragment = true;
         const section = leadingWord(norm.prefixes[0] ?? norm.name);
         if (section) bucket.sections.set(section, (bucket.sections.get(section) ?? 0) + 1);
