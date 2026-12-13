@@ -55,7 +55,7 @@ export async function GET(request: Request) {
       /** Distinct leading segments this name appears under, and how often. */
       prefixes: Map<string, number>;
       isFast: boolean;
-      /** At least one normalized spelling matches the query as part of its name. */
+      /** At least one normalized spelling has the query as a proper part of its name. */
       containsFragment: boolean;
       /**
        * Sections of streams whose normalized names match the literal needle.
@@ -108,7 +108,9 @@ export async function GET(request: Request) {
       for (const prefix of norm.prefixes) {
         bucket.prefixes.set(prefix, (bucket.prefixes.get(prefix) ?? 0) + 1);
       }
-      // An alias key can group spellings with different literal contains matches.
+      // An alias key can group spellings with different literal contains matches,
+      // so test each one. A whole-name match can use a plain alias, so only a
+      // partial match sets containsFragment.
       const name = norm.name.toLowerCase();
       if (containsMatcher.test(name)) {
         if (name !== loose) bucket.containsFragment = true;
