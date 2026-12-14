@@ -249,7 +249,7 @@ const chip = (on: boolean) =>
 const TAB_LABELS: Record<Tab, string> = {
   groups: 'Groups',
   all: 'All channels',
-  dead: 'Dead streams',
+  dead: 'Needs attention',
   rules: 'Name rules',
   progress: 'Progress',
   stats: 'Stats',
@@ -1321,6 +1321,9 @@ export default function Page() {
             {tab === 'dead' && (
               <DeadView
                 onOpenChannel={openDeadChannel}
+                onOpenRanking={() =>
+                  navigate({ tab: 'settings', section: 'ordering', channel: null })
+                }
                 onChanged={async () => {
                   setDeadSummary(null);
                   await load();

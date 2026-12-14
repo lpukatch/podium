@@ -649,6 +649,12 @@ CREATE TABLE IF NOT EXISTS soak_results (
     unreachable  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS soak_results_completed_at ON soak_results (completed_at);
+CREATE TABLE IF NOT EXISTS attention_holds (
+    channel_key TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    until       INTEGER,
+    PRIMARY KEY (channel_key, kind)
+);
 CREATE INDEX IF NOT EXISTS stream_legs_ended_at ON stream_legs (ended_at);
 
 -- Dispatcharr's own account of a stream failure, between webhook and ledger.
@@ -4189,6 +4195,27 @@ export class Store {
       for (const id of streamIds) cleared += del.run(id).changes;
     })();
     return cleared;
+  }
+
+  attentionHolds(now: number): Map<string, { until: number | null }> {
+    const rows = this.sql(
+      'SELECT channel_key, kind, until FROM attention_holds WHERE until IS NULL OR until > ?',
+    ).all(now) as Array<{ channel_key: string; kind: string; until: number | null }>;
+    return new Map(rows.map((row) => [`${row.channel_key}:${row.kind}`, { until: row.until }]));
+  }
+
+  updateAttentionHold(channelKey: string, kind: string, until: number | null | undefined): void {
+    if (until === undefined) {
+      this.sql('DELETE FROM attention_holds WHERE channel_key = ? AND kind = ?').run(
+        channelKey,
+        kind,
+      );
+      return;
+    }
+    this.sql(
+      `INSERT INTO attention_holds (channel_key, kind, until) VALUES (?, ?, ?)
+       ON CONFLICT(channel_key, kind) DO UPDATE SET until = excluded.until`,
+    ).run(channelKey, kind, until);
   }
 
   /** Save the display summary for a soak that was allowed to finish. */
