@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { compileContainsNeedle } from '@/lib/contains-needle';
 import { responseErrorText } from '@/lib/error-text';
 import { parseAlias } from '@/lib/matcher';
-import { catalogueSearchHaystack, leadingWord, streamSearchKey } from '@/lib/normalize';
+import { catalogueSearchHaystack, leadingWord, matchKey, streamSearchKey } from '@/lib/normalize';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
 import { wholeNumber } from '@/lib/whole-number';
 
@@ -145,6 +145,12 @@ export async function GET(request: Request) {
           .map(([name, count]) => ({ name, count })),
         containsFragment: b.containsFragment,
         sections: [...b.sections]
+          .filter(([name]) => {
+            // The UI prepends @ to this single word. The parser can drop the
+            // qualifier (e.g. if it has no alias key) or read it as an operator.
+            const spec = parseAlias(`@${name} ${query}`);
+            return spec.text === query && spec.require.has(matchKey(name));
+          })
           .sort((a, c) => c[1] - a[1] || a[0].localeCompare(c[0]))
           .slice(0, 8)
           .map(([name, count]) => ({ name, count })),

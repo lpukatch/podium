@@ -303,6 +303,30 @@ describe('stream search', () => {
     });
   });
 
+  it('does not offer a section that the rule parser would silently drop', async () => {
+    state.snapshot.mockResolvedValue({
+      providers: [],
+      streams: [
+        { id: 1, providerId: 1, name: '体育 || NBC News Washington HD' },
+        { id: 2, providerId: 1, name: 'US: NBC News Washington HD' },
+        { id: 3, providerId: 1, name: '体育 || NBC News Boston HD' },
+      ],
+    });
+    state.index.mockResolvedValue({ normalized: new Map() });
+
+    expect(await search([], 'NBC News')).toMatchObject({
+      groups: [
+        {
+          normalized: 'NBC News Washington',
+          count: 2,
+          containsFragment: true,
+          sections: [{ name: 'US', count: 1 }],
+        },
+        { normalized: 'NBC News Boston', count: 1, containsFragment: true, sections: [] },
+      ],
+    });
+  });
+
   it('returns a stable channel ID even when the rule has a display name', async () => {
     const body = await search([[71795, { name: 'NBC channel', streams: [1, 2] }]]);
     expect(body.groups[0]).toMatchObject({

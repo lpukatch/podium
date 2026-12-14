@@ -121,7 +121,8 @@ export function StreamSearch({
           {hits.map((h) => {
             const claimedHere = h.claimedByChannelIds.includes(channelId);
             const fragment = Boolean(onAddContains && h.containsFragment);
-            const canNarrow = fragment || (!claimedHere && h.prefixes.length > 1);
+            const canNarrowAlias = !claimedHere && h.prefixes.length > 1;
+            const hasSections = h.sections.length > 0;
             const open = narrowing === h.normalized;
             return (
               <li
@@ -156,20 +157,23 @@ export function StreamSearch({
                   </span>
                   {/* A literal fragment in this group can use section-scoped
                      `contains`, with an unscoped rule as a fallback. */}
-                  {canNarrow && (
+                  {(fragment || canNarrowAlias) && (
                     <button
                       type="button"
                       aria-expanded={open}
                       className="mt-1 text-xs text-[var(--color-muted)] underline hover:text-[var(--color-accent)]"
                       onClick={() => setNarrowing(open ? null : h.normalized)}
                     >
-                      {open ? '▾' : '▸'} Narrow to a section or region
+                      {open ? '▾' : '▸'}{' '}
+                      {canNarrowAlias || hasSections
+                        ? 'Narrow to a section or region'
+                        : 'Show contains rule'}
                     </button>
                   )}
                   {open && onAddContains && fragment && (
                     <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <span className="text-xs text-[var(--color-muted)]">
-                        Contains “{term}”, only in:
+                        Contains “{term}”{hasSections ? ', only in:' : ':'}
                       </span>
                       {h.sections.map((s) => (
                         <button
@@ -196,7 +200,7 @@ export function StreamSearch({
                   )}
                   {/* Only when there is a decision to make. One prefix, or none,
                     means the plain alias already says everything. */}
-                  {open && !claimedHere && h.prefixes.length > 1 && (
+                  {open && canNarrowAlias && (
                     <span className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <span className="text-xs text-[var(--color-muted)]">
                         Alias for one region:
