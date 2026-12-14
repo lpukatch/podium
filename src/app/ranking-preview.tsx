@@ -2,7 +2,12 @@
 
 import { useState } from 'react';
 import type { RankingSimulation, SimulationSide } from '@/lib/ranking-simulator';
-import { eligibilityProblems, FailoverExplanation, WhyThisOrder } from './ranking-explanation';
+import {
+  eligibilityProblems,
+  FailoverExplanation,
+  PrimaryExplanation,
+  WhyThisOrder,
+} from './ranking-explanation';
 
 const gapLabels = {
   'missing-verdict': 'No cached verdict for the current stream',
@@ -79,6 +84,7 @@ function OrderDetails({
           ))}
         </ul>
       )}
+      {side.primary && <PrimaryExplanation decision={side.primary} label={label} />}
       {side.failover && <FailoverExplanation moves={side.failover} label={label} />}
       {ranking && <WhyThisOrder ranking={ranking} label={label} />}
     </div>
@@ -103,7 +109,8 @@ function Impact({ result }: { result: RankingSimulation }) {
       <p className="text-[var(--color-muted)]">
         Cache from {new Date(result.catalogueAt).toLocaleString()}. A fallback is a matched stream
         after the first position that passes the playback, resolution and drop-rate checks. Kickoff
-        windows are assumed open; this does not check when the worker can act.
+        windows are assumed open; this does not check when the worker can act. The preview uses
+        stored primary retention confirmations and does not add any.
       </p>
       {result.channels.slice(0, limit).map((channel) => (
         <details key={channel.id} className="border-t border-[var(--color-line)] pt-2">

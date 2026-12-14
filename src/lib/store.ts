@@ -43,6 +43,7 @@ import {
   type PassReliability,
   passFailureReason,
 } from './pass-reliability';
+import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakResult } from './probe';
 import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
 import type { Leg, StabilityRecord } from './stability';
@@ -302,6 +303,13 @@ CREATE TABLE IF NOT EXISTS reorder_history (
 );
 CREATE INDEX IF NOT EXISTS reorder_history_channel ON reorder_history (channel_id, id DESC);
 CREATE INDEX IF NOT EXISTS reorder_history_time ON reorder_history (written_at);
+
+CREATE TABLE IF NOT EXISTS primary_retention (
+  channel_id INTEGER PRIMARY KEY,
+  state      TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS primary_retention_time ON primary_retention (updated_at);
 
 -- Measured quality kept by provenance rather than by stream identity.
 --
@@ -2068,7 +2076,7 @@ export class Store {
     result: ProbeResult,
     variantId = 0,
     audioOnly = false,
-  ): void {
+  ): number {
     const now = Date.now();
     const alive = result.alive ? 1 : 0;
     const black = result.black ? 1 : 0;
@@ -2119,6 +2127,7 @@ export class Store {
             )`,
       ).run(streamId, streamId, PROBE_HISTORY_PER_STREAM);
     })();
+    return now;
   }
 
   startRun(runId: string): void {
@@ -2159,6 +2168,7 @@ export class Store {
       // `pruneOutside`.
       this.sql('DELETE FROM probe_history WHERE probed_at < ?').run(now - PROBE_HISTORY_MS);
       this.sql('DELETE FROM reorder_history WHERE written_at < ?').run(now - REORDER_HISTORY_MS);
+      this.sql('DELETE FROM primary_retention WHERE updated_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
@@ -3257,6 +3267,8 @@ export class Store {
     cached: number;
     dead: number;
     reordered: number;
+    primaryChanged: number;
+    backupsReshuffled: number;
     assigned: number;
     removed: number;
     skipped: number;
@@ -3270,6 +3282,8 @@ export class Store {
       cached: t.cached ?? 0,
       dead: t.dead ?? 0,
       reordered: t.reordered ?? 0,
+      primaryChanged: t.primary_changed ?? 0,
+      backupsReshuffled: t.backups_reshuffled ?? 0,
       assigned: t.assigned ?? 0,
       removed: t.removed ?? 0,
       skipped: t.skipped ?? 0,
@@ -4381,6 +4395,28 @@ export class Store {
     };
   }
 
+  primaryState(channelId: number): PrimaryState | null {
+    const row = this.sql('SELECT state FROM primary_retention WHERE channel_id = ?').get(
+      channelId,
+    ) as { state: string } | undefined;
+    return row ? (JSON.parse(row.state) as PrimaryState) : null;
+  }
+
+  savePrimaryState(channelId: number, state: PrimaryState | null): void {
+    if (!state) {
+      this.sql('DELETE FROM primary_retention WHERE channel_id = ?').run(channelId);
+      return;
+    }
+    this.sql(
+      `INSERT INTO primary_retention (channel_id, state, updated_at) VALUES (?, ?, ?)
+       ON CONFLICT(channel_id) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`,
+    ).run(channelId, JSON.stringify(state), Date.now());
+  }
+
+  clearPrimaryStates(): void {
+    this.sql('DELETE FROM primary_retention').run();
+  }
+
   /** Record a successful upstream write whose live before/after orders are known. */
   rememberReorder(
     channelId: number,
@@ -4607,6 +4643,7 @@ export class Store {
       this.sql('DELETE FROM probe_cache').run();
       this.sql('DELETE FROM probe_history').run();
       this.sql('DELETE FROM reorder_history').run();
+      this.sql('DELETE FROM primary_retention').run();
       this.sql('DELETE FROM runs').run();
       // The lifetime counters are history like the rows they mirror: "start
       // measuring again" starts the counters too, and the seeds on the next

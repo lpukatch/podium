@@ -738,6 +738,21 @@ Podium ignores case when it compares names. These names do not change connection
 
 Select **Preview ranking impact** to see which channel orders change.
 
+### Retaining a healthy primary
+
+In **Settings → Ranking**, turn on **Retain a healthy primary** to reduce
+switches between streams with similar scores. It is off by default.
+
+With the default settings, a challenger needs a score at least 4% higher in two
+consecutive fresh comparisons. Each comparison uses new measurements of both
+streams since the last counted comparison. Reusing cached measurements does
+not add a confirmation. If the first stream becomes ineligible or an explicit
+ranking rule changes, Podium can switch without waiting.
+
+Use **Preview ranking impact** to see whether the saved evidence supports a
+switch. The metrics `podium_channel_primary_changes_total` and
+`podium_channel_backup_reshuffles_total` count worker writes separately.
+
 ### Stability: the failure a check cannot see
 
 Every measurement above is a snapshot. ffprobe resolves codec, resolution and

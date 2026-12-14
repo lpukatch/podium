@@ -7,6 +7,7 @@
  */
 
 import { type AudioLanguageEvidence, audioLanguageEvidence } from './audio-language';
+import type { PrimaryRetentionConfig } from './primary-retention-config';
 import { isInterlaced, type ProbeResult } from './probe';
 import type { FailoverConfig } from './provider-failover';
 import {
@@ -713,6 +714,8 @@ export interface RankEntry {
    * stays a pure function of what it is handed.
    */
   stability?: StabilityRecord;
+  /** Timestamp of the verdict used here. Only worker probes can advance a streak. */
+  measurement?: { at: number; fresh: boolean };
 }
 
 /** How the comparator chooses between two equally-usable streams. */
@@ -733,6 +736,7 @@ export interface RankStrategy {
   /** Canonical base language from the channel group's policy. */
   preferredAudioLanguage?: string;
   failover?: FailoverConfig;
+  primaryRetention?: PrimaryRetentionConfig;
 }
 
 /** A match can make up at most 0.05 on the 0–1 quality scale. */
@@ -888,6 +892,14 @@ function compareCandidates(
   if (quality !== 0) return [quality, 'quality-score'];
   const id = a.streamId - b.streamId;
   return [id, id !== 0 ? 'stream-id' : 'tie'];
+}
+
+export function rankingPreference(
+  winner: RankingDecision['candidates'][number],
+  other: RankingDecision['candidates'][number],
+  strategy: RankStrategy,
+): RankingReason {
+  return compareCandidates(winner, other, strategy)[1];
 }
 
 /** A serializable snapshot of what ranked, why, and under which policy. */

@@ -1,8 +1,39 @@
+import type { PrimaryDecision } from '@/lib/primary-retention';
 import type { FailoverMove } from '@/lib/provider-failover';
 import type { RankingDecision, RankingReason } from '@/lib/scoring';
 
 type Candidate = RankingDecision['candidates'][number];
 type Policy = RankingDecision['policy'];
+
+export function PrimaryExplanation({
+  decision,
+  label,
+}: {
+  decision: PrimaryDecision;
+  label: (id: number) => string;
+}) {
+  const incumbent = label(decision.incumbent);
+  const challenger = label(decision.challenger);
+  const reasons: Record<PrimaryDecision['reason'], string> = {
+    'policy-changed': `The ranking policy changed. ${challenger} can replace ${incumbent} immediately.`,
+    'incumbent-ineligible': `${incumbent} is no longer an eligible first choice. ${challenger} ranks first.`,
+    'ranking-priority': `${challenger} ranks first because a rule takes priority over the quality score.`,
+    'below-margin': `${incumbent} stays first. ${challenger} did not improve its quality score by the required ${decision.improvementPercent}%.`,
+    'awaiting-observations': `${incumbent} stays first. ${challenger} has ${decision.count} of ${decision.required} fresh confirmations.`,
+    'sustained-improvement': `${challenger} replaces ${incumbent} after ${decision.count} fresh comparisons met the improvement margin.`,
+  };
+  return (
+    <div className="text-sm">
+      <p>{reasons[decision.reason]}</p>
+      {decision.incumbentScore !== null && decision.challengerScore !== null && (
+        <p className="text-[var(--color-muted)]">
+          Quality scores: {incumbent} {decision.incumbentScore.toFixed(4)}, {challenger}{' '}
+          {decision.challengerScore.toFixed(4)}.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function FailoverExplanation({
   moves,

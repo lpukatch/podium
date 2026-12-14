@@ -104,6 +104,28 @@ afterEach(() => {
 });
 
 describe('lineup preview routes', () => {
+  it('previews retaining the current primary without advancing cached evidence', async () => {
+    store.put(3, 'hash-3', probe(1080, 6000));
+    store.put(4, 'hash-4', probe(1080, 7400));
+    const { POST } = await import('./ordering/route');
+    const response = await POST(
+      request('/api/ordering', {
+        mode: 'quality',
+        weights: DEFAULT_WEIGHTS,
+        primaryRetention: { enabled: true, improvementPercent: 4, observations: 2 },
+      }),
+    );
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RankingSimulation;
+    expect(report.channels.find((channel) => channel.id === 2)).toMatchObject({
+      before: { order: [4, 3] },
+      after: { order: [3, 4], primary: { reason: 'awaiting-observations', count: 0, required: 2 } },
+      primaryChanged: true,
+    });
+    expect(store.primaryState(2)).toBeNull();
+    expect(readFileSync(join(dir, 'rules.json'), 'utf8')).toBe(rules);
+  });
+
   it('reports provider diversity as a backup-only change and explains the promotion', async () => {
     writeFileSync(
       join(dir, 'catalogue.json'),
