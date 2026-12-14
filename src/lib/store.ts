@@ -32,7 +32,7 @@
  */
 
 import Database from 'better-sqlite3';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { mkdirSync } from 'fs';
 import { dirname } from 'path';
 import type { ConnectEventName } from './connect-events';
@@ -44,6 +44,7 @@ import {
   passFailureReason,
 } from './pass-reliability';
 import type { ProbeResult, SoakResult } from './probe';
+import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
 import type { Leg, StabilityRecord } from './stability';
 import { pickBestVariant, type VariantVerdict, verdictStatus } from './variants';
 
@@ -280,6 +281,27 @@ CREATE TABLE IF NOT EXISTS catalogue_order_updates (
   revision INTEGER NOT NULL UNIQUE,
   streams TEXT NOT NULL
 );
+
+-- The worker and HTTP routes can change the same channel from separate processes.
+CREATE TABLE IF NOT EXISTS channel_order_locks (
+  channel_id INTEGER PRIMARY KEY,
+  owner      TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reorder_history (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id    INTEGER NOT NULL,
+  channel_key   TEXT NOT NULL,
+  source        TEXT NOT NULL CHECK (source IN ('worker', 'apply')),
+  written_at    INTEGER NOT NULL,
+  before_order  TEXT NOT NULL,
+  after_order   TEXT NOT NULL,
+  cause         TEXT,
+  restored_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS reorder_history_channel ON reorder_history (channel_id, id DESC);
+CREATE INDEX IF NOT EXISTS reorder_history_time ON reorder_history (written_at);
 
 -- Measured quality kept by provenance rather than by stream identity.
 --
@@ -997,6 +1019,34 @@ export const PROBE_HISTORY_MS = 30 * 86_400_000;
  * times the number of streams.
  */
 export const PROBE_HISTORY_PER_STREAM = 100;
+
+export const REORDER_HISTORY_MS = 30 * 86_400_000;
+export const REORDER_HISTORY_PER_CHANNEL = 20;
+// Longer than a Dispatcharr channel read (including retries and JWT refresh)
+// plus one write. Renew immediately before the write, in case the read stalled.
+const CHANNEL_ORDER_LOCK_MS = 15 * 60_000;
+
+interface ReorderHistoryRow {
+  id: number;
+  source: ReorderHistoryEntry['source'];
+  written_at: number;
+  before_order: string;
+  after_order: string;
+  cause: string | null;
+  restored_at: number | null;
+}
+
+function reorderHistoryEntry(row: ReorderHistoryRow): ReorderHistoryEntry {
+  return {
+    id: row.id,
+    source: row.source,
+    at: row.written_at,
+    before: JSON.parse(row.before_order) as number[],
+    after: JSON.parse(row.after_order) as number[],
+    cause: row.cause ? (JSON.parse(row.cause) as ReorderCause) : null,
+    restoredAt: row.restored_at,
+  };
+}
 
 const SQLITE_VACUUM_MIN_FREE_PAGES = 256;
 const SQLITE_VACUUM_MIN_FREE_RATIO = 0.15;
@@ -2108,6 +2158,8 @@ export class Store {
       // `probe_history_time`. One that stops being managed goes with
       // `pruneOutside`.
       this.sql('DELETE FROM probe_history WHERE probed_at < ?').run(now - PROBE_HISTORY_MS);
+      this.sql('DELETE FROM reorder_history WHERE written_at < ?').run(now - REORDER_HISTORY_MS);
+      this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
     })();
@@ -4295,6 +4347,105 @@ export class Store {
     ).run(channelId, JSON.stringify(streams));
   }
 
+  /** Serialize the live read, upstream write, and local record for a channel. */
+  tryChannelOrderLock(channelId: number): { renew: () => boolean; release: () => void } | null {
+    const owner = randomUUID();
+    const now = Date.now();
+    const result = this.sql(
+      `INSERT INTO channel_order_locks (channel_id, owner, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT(channel_id) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+         WHERE channel_order_locks.expires_at <= ?`,
+    ).run(channelId, owner, now + CHANNEL_ORDER_LOCK_MS, now);
+    if (result.changes === 0) return null;
+    return {
+      renew: () => {
+        const at = Date.now();
+        return (
+          this.sql(
+            `UPDATE channel_order_locks SET expires_at = ?
+            WHERE channel_id = ? AND owner = ? AND expires_at > ?`,
+          ).run(at + CHANNEL_ORDER_LOCK_MS, channelId, owner, at).changes === 1
+        );
+      },
+      release: () => {
+        try {
+          this.sql('DELETE FROM channel_order_locks WHERE channel_id = ? AND owner = ?').run(
+            channelId,
+            owner,
+          );
+        } catch {
+          // A failed release must not mask an upstream success. The lease expires.
+          this.warn(`Could not release the order lock for channel ${channelId}`);
+        }
+      },
+    };
+  }
+
+  /** Record a successful upstream write whose live before/after orders are known. */
+  rememberReorder(
+    channelId: number,
+    channelKey: string,
+    source: ReorderHistoryEntry['source'],
+    before: number[],
+    after: number[],
+    cause: ReorderCause | null = null,
+  ): void {
+    if (!isReorderOnly(before, after)) return;
+    this.db.transaction(() => {
+      this.sql(
+        `INSERT INTO reorder_history
+           (channel_id, channel_key, source, written_at, before_order, after_order, cause)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).run(
+        channelId,
+        channelKey,
+        source,
+        Date.now(),
+        JSON.stringify(before),
+        JSON.stringify(after),
+        cause === null ? null : JSON.stringify(cause),
+      );
+      this.sql(
+        `DELETE FROM reorder_history WHERE channel_id = ? AND id IN (
+           SELECT id FROM reorder_history WHERE channel_id = ? ORDER BY id DESC LIMIT -1 OFFSET ?
+         )`,
+      ).run(channelId, channelId, REORDER_HISTORY_PER_CHANNEL);
+    })();
+  }
+
+  reorderHistory(channelId: number): ReorderHistoryEntry[] {
+    const rows = this.sql(
+      `SELECT id, source, written_at, before_order, after_order, cause, restored_at
+         FROM reorder_history WHERE channel_id = ? AND written_at >= ? ORDER BY id DESC LIMIT ?`,
+    ).all(
+      channelId,
+      Date.now() - REORDER_HISTORY_MS,
+      REORDER_HISTORY_PER_CHANNEL,
+    ) as ReorderHistoryRow[];
+    return rows.map(reorderHistoryEntry);
+  }
+
+  reorderHistoryEntry(
+    channelId: number,
+    id: number,
+  ): (ReorderHistoryEntry & { channelKey: string }) | null {
+    const row = this.sql(
+      `SELECT id, channel_key, source, written_at, before_order, after_order, cause, restored_at
+         FROM reorder_history WHERE channel_id = ? AND id = ? AND written_at >= ?`,
+    ).get(channelId, id, Date.now() - REORDER_HISTORY_MS) as
+      | (ReorderHistoryRow & { channel_key: string })
+      | undefined;
+    return row ? { ...reorderHistoryEntry(row), channelKey: row.channel_key } : null;
+  }
+
+  markReorderRestored(channelId: number, id: number): boolean {
+    return (
+      this.sql(
+        'UPDATE reorder_history SET restored_at = ? WHERE channel_id = ? AND id = ? AND restored_at IS NULL',
+      ).run(Date.now(), channelId, id).changes === 1
+    );
+  }
+
   catalogueOrdersSince(revision: number): Array<{
     channelId: number;
     revision: number;
@@ -4455,6 +4606,7 @@ export class Store {
     this.db.transaction(() => {
       this.sql('DELETE FROM probe_cache').run();
       this.sql('DELETE FROM probe_history').run();
+      this.sql('DELETE FROM reorder_history').run();
       this.sql('DELETE FROM runs').run();
       // The lifetime counters are history like the rows they mirror: "start
       // measuring again" starts the counters too, and the seeds on the next

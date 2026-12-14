@@ -2155,6 +2155,19 @@ describe('reorder live re-fetch', () => {
     expect(counters.reordered).toBe(1);
     // Nothing was added, so this stays a reorder and not an assignment.
     expect(counters.assigned).toBe(0);
+    expect(store.reorderHistory(1)).toMatchObject([
+      {
+        source: 'worker',
+        before: [1, 2, 3],
+        after: [2, 1, 3],
+        cause: {
+          kind: 'ranking',
+          decision: {
+            candidates: [{ streamId: 2 }, { streamId: 1, againstFirst: 'quality-score' }],
+          },
+        },
+      },
+    ]);
     // ...and the catalogue snapshot records what was actually written.
     expect(store.catalogue().rows.map((r) => r.streamId)).toEqual([2, 1, 3]);
     (runner as unknown as { flushCatalogueOrders: (path: string) => void }).flushCatalogueOrders(
@@ -2177,6 +2190,24 @@ describe('reorder live re-fetch', () => {
     const { written, counters } = await reorder([2, 1], [1, 2]);
     expect(written).toEqual([]);
     expect(counters.unchanged).toBe(1);
+    expect(store.reorderHistory(1)).toEqual([]);
+  });
+
+  it('does not record an undo from the pass-start order without a verified live read', async () => {
+    const { written } = await reorder(null, [1, 2]);
+    expect(written).toEqual([[2, 1]]);
+    expect(store.reorderHistory(1)).toEqual([]);
+  });
+
+  it('does not record dry-run reorders', async () => {
+    const dry = new Runner({
+      config: () => loadConfig({ PODIUM_DRY_RUN: 'true' }),
+      store,
+      rules: new RulesSource(join(dir, 'rules.json')),
+    });
+    const { written } = await reorder([1, 2], [1, 2], entries, dry);
+    expect(written).toEqual([]);
+    expect(store.reorderHistory(1)).toEqual([]);
   });
 
   describe('with PODIUM_AUTO_ASSIGN on', () => {

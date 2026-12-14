@@ -32,7 +32,7 @@ If your lineups are already set in Dispatcharr, set a group to [`assigned`](docs
 Podium needs no credentials to start. If you do not want to put an API key in your environment, omit `DISPATCHARR_API_KEY`. Enter the key on the Settings page after Podium starts.
 
 > [!IMPORTANT]
-> Podium starts in dry-run mode by default. Reordering a channel in Dispatcharr is a write with no undo, so Podium watches and records first. Set `PODIUM_DRY_RUN=false` after you see a few passes that you agree with.
+> Podium starts in dry-run mode by default. Set `PODIUM_DRY_RUN=false` after you see a few passes that you agree with. Use [reorder history](docs/usage.md#restoring-a-previous-stream-order) to undo an order change. Changes to stream membership cannot be undone there.
 
 ## Why it exists
 

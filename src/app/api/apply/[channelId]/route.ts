@@ -4,6 +4,7 @@ import { DispatcharrClient } from '@/lib/dispatcharr';
 import { currentProgrammes, describeVerdict, Eligibility } from '@/lib/eligibility';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
+import { reorderChannelKey } from '@/lib/reorder-history';
 import { catalogueRows, composeApplyOrder } from '@/lib/runner';
 import {
   groupPatterns,
@@ -20,9 +21,7 @@ export const dynamic = 'force-dynamic';
  * Write one channel's stream order to Dispatcharr.
  *
  * Separated from the check endpoint on purpose: checking is safe and
- * repeatable, applying overwrites the channel's stream array with no undo. The
- * previous order is returned so it can be put back by hand if the new one is
- * wrong.
+ * repeatable. A successful order-only change is available in channel history.
  */
 export async function POST(request: Request, context: { params: Promise<{ channelId: string }> }) {
   const { channelId } = await context.params;
@@ -32,6 +31,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
   }
 
   let store: Store | null = null;
+  let orderLock: ReturnType<Store['tryChannelOrderLock']> = null;
   try {
     const parsed = await readJson<{
       order?: number[];
@@ -45,13 +45,13 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     }
     const body = parsed.value;
     const order = body.order ?? [];
-    if (order.length === 0 || order.some((n) => !Number.isInteger(n))) {
+    if (!Array.isArray(order) || order.length === 0 || order.some((n) => !Number.isInteger(n))) {
       return NextResponse.json({ error: 'order must be a non-empty list of ids' }, { status: 400 });
     }
     // The check's per-provider prune, sent so the tail restore below can tell
     // it from a stream somebody added between the check and the apply.
     const pruned = body.pruned ?? [];
-    if (pruned.some((n) => !Number.isInteger(n))) {
+    if (!Array.isArray(pruned) || pruned.some((n) => !Number.isInteger(n))) {
       return NextResponse.json({ error: 'pruned must be a list of ids' }, { status: 400 });
     }
 
@@ -72,6 +72,17 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       password: config.DISPATCHARR_PASSWORD,
     });
     await client.login();
+    const snap = await snapshot();
+    const epgRows = (await client.epgWindow().catch(() => [])) as never[];
+    const programmes = currentProgrammes(epgRows);
+    store = new Store(config.dbPath);
+    orderLock = store.tryChannelOrderLock(id);
+    if (!orderLock) {
+      return NextResponse.json(
+        { error: 'Another order change is in progress for this channel. Try again.' },
+        { status: 409 },
+      );
+    }
     // `previous` is the undo safety-net for a destructive write, so it must be
     // what Dispatcharr holds right now -- not the five-minute snapshot the UI
     // pages share, which could already be stale.
@@ -80,15 +91,11 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       return NextResponse.json({ error: 'unknown channel' }, { status: 404 });
     }
 
-    store = new Store(config.dbPath);
-    const snap = await snapshot();
     const groupName =
       channel.groupId !== null
         ? snap.groups.find((g) => g.id === channel.groupId)?.name
         : undefined;
     const elig = new Eligibility(policies(), undefined, groupPatterns());
-    const epgRows = (await client.epgWindow().catch(() => [])) as never[];
-    const programmes = currentProgrammes(epgRows);
     const verdict = elig.allows(channel.groupId, channel.tvgId, programmes, new Date(), groupName);
 
     if (!verdict.allowed && !body.force) {
@@ -121,7 +128,24 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       return NextResponse.json({ error: 'composed order is empty' }, { status: 400 });
     }
 
+    if (!orderLock.renew()) {
+      return NextResponse.json(
+        { error: 'The order change timed out. Try again.' },
+        { status: 409 },
+      );
+    }
     await client.setStreamOrder(id, targetOrder);
+    try {
+      store.rememberReorder(
+        id,
+        reorderChannelKey(config.DISPATCHARR_URL, channel.uuid),
+        'apply',
+        previous,
+        targetOrder,
+      );
+    } catch {
+      console.warn(`Could not save reorder history for channel ${id}`);
+    }
     // So the page that applied can redraw from the shared snapshot instead of
     // forcing a full refetch of every channel and stream just to see its own
     // write -- which is what made an applied removal look like it had not
@@ -132,15 +156,19 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // not make would otherwise not show up in the metrics until a full pass
     // later. The web snapshot's stream/provider maps are minutes stale at
     // worst, which provider attribution does not care about.
-    store.updateChannelOrder(
-      id,
-      catalogueRows(
-        { id, name: channel.name },
-        targetOrder,
-        new Map(snap.streams.map((s) => [s.id, s])),
-        new Map(snap.providers.map((p) => [p.id, p.name])),
-      ),
-    );
+    try {
+      store.updateChannelOrder(
+        id,
+        catalogueRows(
+          { id, name: channel.name },
+          targetOrder,
+          new Map(snap.streams.map((s) => [s.id, s])),
+          new Map(snap.providers.map((p) => [p.id, p.name])),
+        ),
+      );
+    } catch {
+      console.warn(`Could not update the metrics catalogue after applying order for channel ${id}`);
+    }
 
     return NextResponse.json({
       status: 'applied',
@@ -152,6 +180,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
   } catch (error) {
     return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
   } finally {
+    orderLock?.release();
     store?.close();
   }
 }

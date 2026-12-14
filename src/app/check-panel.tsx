@@ -5,6 +5,7 @@ import type { AudioLanguageEvidence } from '@/lib/audio-language';
 import type { ConsensusReport } from '@/lib/consensus';
 import type { RankingDecision } from '@/lib/scoring';
 import { RankComparison, WhyThisOrder } from './ranking-explanation';
+import { ReorderHistory } from './reorder-history';
 
 interface Row {
   id: number;
@@ -307,11 +308,13 @@ function streamLabel(rows: Row[] | undefined, id: number): string {
  */
 export function CheckPanel({
   channelId,
+  streamNames,
   onApplied,
   onSoakChannel,
   soakNote,
 }: {
   channelId: number;
+  streamNames: { id: number; name: string }[];
   onApplied: () => void;
   onSoakChannel?: () => void;
   soakNote?: string | null;
@@ -320,6 +323,7 @@ export function CheckPanel({
   const result = lastResult?.channelId === channelId ? lastResult : null;
   const [busy, setBusy] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
   const [blocking, setBlocking] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [note, setNote] = useState('');
@@ -401,6 +405,7 @@ export function CheckPanel({
         return;
       }
       setNote(`Applied. Previous order was ${body.previous.join(', ')}`);
+      setHistoryVersion((n) => n + 1);
       onApplied();
     } catch (e) {
       setError(String(e));
@@ -650,6 +655,22 @@ export function CheckPanel({
           </div>
         )}
       </div>
+
+      <ReorderHistory
+        key={channelId}
+        channelId={channelId}
+        streamNames={streamNames}
+        version={historyVersion}
+        disabled={busy || applying || blocking !== null}
+        onRestored={() => {
+          if (shownChannel.current === channelId) {
+            setResult(null);
+            setNote('');
+            setError('');
+          }
+          onApplied();
+        }}
+      />
 
       {error && <p className="mt-3 text-sm text-[var(--color-bad)]">{error}</p>}
       {note && <p className="mt-3 text-sm text-[var(--color-accent)]">{note}</p>}
@@ -1005,7 +1026,7 @@ export function CheckPanel({
                 {applying ? 'Applying…' : dropPending ? 'Apply and remove' : 'Apply this order'}
               </button>
               <span className="text-sm text-[var(--color-muted)]">
-                Overwrites the channel's stream order. There is no undo.
+                Reorder history can restore order changes. It cannot restore removed streams.
               </span>
             </div>
           )}
