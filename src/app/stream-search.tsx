@@ -22,9 +22,7 @@ interface SearchResponse {
 }
 
 type SearchResult =
-  | { status: 'pending' }
-  | { status: 'success'; data: SearchResponse }
-  | { status: 'error' };
+  { status: 'pending' } | { status: 'success'; data: SearchResponse } | { status: 'error' };
 
 /**
  * Quote a prefix that would not survive being read back as one token.

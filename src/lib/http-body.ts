@@ -20,8 +20,7 @@
 export const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
 export type ParsedBody<T> =
-  | { ok: true; value: T }
-  | { ok: false; status: 400 | 413; message: string };
+  { ok: true; value: T } | { ok: false; status: 400 | 413; message: string };
 
 const TOO_LARGE = (limit: number): string =>
   `Request body too large (limit ${Math.round(limit / 1024 / 1024)} MB).`;

@@ -211,8 +211,7 @@ function queuedOnTheirOwn(groups: number, channels: number): string {
  * fifteen. The passes that did something stay on their own row.
  */
 type Entry =
-  | { kind: 'run'; run: RunRow }
-  | { kind: 'quiet'; count: number; from: number; to: number };
+  { kind: 'run'; run: RunRow } | { kind: 'quiet'; count: number; from: number; to: number };
 
 export function collapseRuns(runs: RunRow[]): Entry[] {
   const out: Entry[] = [];
