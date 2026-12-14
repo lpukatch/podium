@@ -614,6 +614,7 @@ export function CheckPanel({
           </div>
           <button
             type="button"
+            id="channel-action-check"
             className={`${btn} w-full px-3 py-1.5 text-sm`}
             disabled={busy || applying || blocking !== null}
             onClick={() => void check()}
@@ -660,6 +661,7 @@ export function CheckPanel({
             </div>
             <button
               type="button"
+              id="channel-action-soak"
               className={`${btn} w-full px-3 py-1.5 text-sm`}
               onClick={onSoakChannel}
             >

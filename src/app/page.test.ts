@@ -4,6 +4,7 @@ import {
   needsCatalogue,
   probeableChannelsForGroup,
   renameFilterKey,
+  resolveChannelSelection,
 } from './page';
 
 describe('initial catalogue fetch', () => {
@@ -17,24 +18,24 @@ describe('initial catalogue fetch', () => {
   });
 });
 
-describe('probeableChannelsForGroup', () => {
-  const makeChannel = (
-    overrides: Partial<Parameters<typeof probeableChannelsForGroup>[0]['rows'][0]>,
-  ) => ({
-    id: 1,
-    name: 'Channel 1',
-    tvgId: 'ch1',
-    assigned: 0,
-    matched: 0,
-    aliases: [],
-    contains: [],
-    exclude: [],
-    patterns: [],
-    regexCount: 0,
-    hasRule: false,
-    ...overrides,
-  });
+const makeChannel = (
+  overrides: Partial<Parameters<typeof probeableChannelsForGroup>[0]['rows'][0]>,
+) => ({
+  id: 1,
+  name: 'Channel 1',
+  tvgId: 'ch1',
+  assigned: 0,
+  matched: 0,
+  aliases: [],
+  contains: [],
+  exclude: [],
+  patterns: [],
+  regexCount: 0,
+  hasRule: false,
+  ...overrides,
+});
 
+describe('probeableChannelsForGroup', () => {
   it('returns empty list for excluded (never) groups', () => {
     const channels = [makeChannel({ id: 1, hasRule: true }), makeChannel({ id: 2, assigned: 3 })];
     expect(probeableChannelsForGroup({ mode: 'never', rows: channels })).toEqual([]);
@@ -69,6 +70,50 @@ describe('probeableChannelsForGroup', () => {
     ];
     const probeable = probeableChannelsForGroup({ mode: 'after_epg_start', rows: channels });
     expect(probeable.map((c) => c.id)).toEqual([1, 2]);
+  });
+});
+
+describe('resolveChannelSelection', () => {
+  const grouped = makeChannel({ id: 10 });
+  const ungrouped = makeChannel({ id: 20 });
+  const owner = {
+    id: 2,
+    name: 'Local channels',
+    mode: 'assigned' as const,
+    fromPattern: false,
+    channels: 1,
+    ruled: 0,
+    matchedChannels: 0,
+    links: 0,
+    refreshQueuedAt: null,
+    rows: [grouped],
+  };
+  const emptyGroup = { ...owner, id: 1, rows: [] };
+  const groups = [emptyGroup, owner];
+
+  it.each([1, 2, 99, null])('returns the loaded owner when the group hint is %s', (hint) => {
+    expect(resolveChannelSelection(groups, [ungrouped], hint, grouped.id)).toEqual({
+      group: owner,
+      channel: grouped,
+    });
+  });
+
+  it('uses ungrouped rows only when there is no group hint', () => {
+    expect(resolveChannelSelection(groups, [ungrouped], 99, ungrouped.id)).toEqual({
+      group: null,
+      channel: null,
+    });
+    expect(resolveChannelSelection(groups, [ungrouped], null, ungrouped.id)).toEqual({
+      group: null,
+      channel: ungrouped,
+    });
+  });
+
+  it('preserves the selected group when browsing without a channel', () => {
+    expect(resolveChannelSelection(groups, [ungrouped], 1, null)).toEqual({
+      group: emptyGroup,
+      channel: null,
+    });
   });
 });
 
