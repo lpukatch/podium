@@ -62,8 +62,6 @@ export interface FailoverMove {
   toSlot: number;
   promotedScore: number;
   displacedScore: number;
-  /** The stream originally ranked here, when it differs from the displaced stream. */
-  reference?: { streamId: number; score: number };
   tolerancePercent: number;
 }
 
@@ -91,7 +89,7 @@ function sameBackupTier(a: Candidate, b: Candidate, strategy: RankStrategy): boo
 
 /**
  * Reorder only existing positions, after assignment and removal have selected
- * the lineup. Compare each promotion with the stream originally at that slot.
+ * the lineup. Compare each promotion with the stream it displaces.
  */
 export function diversifyBackups(
   order: number[],
@@ -113,16 +111,18 @@ export function diversifyBackups(
 
   for (let slot = 1; slot < Math.min(config.slots, order.length); slot++) {
     const incumbent = candidates.get(diversified[slot]!);
-    const reference = candidates.get(order[slot]!);
     const domain = incumbent?.usable && failureDomain(config, incumbent);
     // Do not guess about a retained stream outside the ranking or an unknown
     // provider. Neither can establish which earlier upstreams are covered.
-    if (!incumbent || !domain || !reference?.usable) break;
+    if (!incumbent || !domain) break;
     if (!used.has(domain)) {
       used.add(domain);
       continue;
     }
 
+    // Compare with the current occupant, including one shifted here by an earlier move.
+    const minimumUnits =
+      Math.round(incumbent.qualityScore * 10_000) * (100 - config.tolerancePercent);
     for (let i = slot + 1; i < diversified.length; i++) {
       const alternative = candidates.get(diversified[i]!);
       // Never move past a different tier, even if a later stream matches
@@ -139,8 +139,7 @@ export function diversifyBackups(
       // Scores have four decimal places. Compare in integer units so an exact
       // tolerance boundary (for example 0.4750 against 0.5000) is inclusive.
       const alternativeUnits = Math.round(alternative.qualityScore * 10_000);
-      const referenceUnits = Math.round(reference.qualityScore * 10_000);
-      if (alternativeUnits * 100 < referenceUnits * (100 - config.tolerancePercent)) continue;
+      if (alternativeUnits * 100 < minimumUnits) continue;
 
       diversified.splice(i, 1);
       diversified.splice(slot, 0, alternative.streamId);
@@ -152,9 +151,6 @@ export function diversifyBackups(
         toSlot: slot + 1,
         promotedScore: alternative.qualityScore,
         displacedScore: incumbent.qualityScore,
-        ...(reference !== incumbent
-          ? { reference: { streamId: reference.streamId, score: reference.qualityScore } }
-          : {}),
         tolerancePercent: config.tolerancePercent,
       });
       break;

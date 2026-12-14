@@ -462,8 +462,8 @@ export function OrderingView() {
                 className={`${input} mt-1`}
               />
               <span className="mt-1 block text-xs text-[var(--color-muted)]">
-                Relative to the stream that would normally fill the slot. At 0%, only equal or
-                higher scores qualify.
+                Relative to the stream that the backup displaces. At 0%, only equal or higher scores
+                qualify.
               </span>
             </label>
             <details>
