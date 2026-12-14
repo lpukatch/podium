@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { formatQualifiedRule } from '@/lib/qualified-rule';
 
 interface Hit {
   normalized: string;
@@ -23,16 +24,6 @@ interface SearchResponse {
 
 type SearchResult =
   { status: 'pending' } | { status: 'success'; data: SearchResponse } | { status: 'error' };
-
-/**
- * Quote a prefix that would not survive being read back as one token.
- *
- * "US East" has to come back as one segment, not as `@US` plus a stray "East"
- * in the alias name.
- */
-function qualifier(prefix: string): string {
-  return /\s/.test(prefix) ? `@"${prefix}"` : `@${prefix}`;
-}
 
 const btn =
   'rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 text-[15px] hover:border-[var(--color-accent)] disabled:opacity-50';
@@ -179,11 +170,11 @@ export function StreamSearch({
                         <button
                           key={s.name}
                           type="button"
-                          title={`Add contains "${qualifier(s.name)} ${term}" — every ${
+                          title={`Add contains "${formatQualifiedRule(s.name, term)}" — every ${
                             s.name
                           } stream with “${term}” in the name`}
                           className={`${pill} mono border border-[var(--color-line)] hover:border-[var(--color-accent)]`}
-                          onClick={() => onAddContains(`${qualifier(s.name)} ${term}`)}
+                          onClick={() => onAddContains(formatQualifiedRule(s.name, term))}
                         >
                           {s.name} <span className="text-[var(--color-muted)]">×{s.count}</span>
                         </button>
@@ -209,11 +200,11 @@ export function StreamSearch({
                         <button
                           key={p.name}
                           type="button"
-                          title={`Add "${qualifier(p.name)} ${h.normalized}" — matches the ${
+                          title={`Add "${formatQualifiedRule(p.name, h.normalized)}" — matches the ${
                             p.name
                           } feed only`}
                           className={`${pill} mono border border-[var(--color-line)] hover:border-[var(--color-accent)]`}
-                          onClick={() => onAdd(`${qualifier(p.name)} ${h.normalized}`)}
+                          onClick={() => onAdd(formatQualifiedRule(p.name, h.normalized))}
                         >
                           {p.name} <span className="text-[var(--color-muted)]">×{p.count}</span>
                         </button>

@@ -193,6 +193,25 @@ describe('stream search', () => {
     expect(container.textContent).not.toContain('Contains “NBC News”');
   });
 
+  it('offers section narrowing when contains is the only rule action', async () => {
+    fetchStreams.mockResolvedValueOnce(
+      searchResponse('NBC News Boston', [71795], 'This channel', true, [{ name: 'US', count: 1 }]),
+    );
+    await enter('NBC News');
+    await waitForSearch();
+
+    const disclosure = container.querySelector<HTMLButtonElement>('[aria-expanded]');
+    expect(disclosure?.textContent).toContain('Narrow to a section or region');
+    await act(async () => disclosure?.click());
+    expect(container.textContent).toContain('Contains “NBC News”, only in:');
+    expect(container.textContent).not.toContain('Alias for one region');
+    const section = Array.from(container.querySelectorAll('button')).find((button) =>
+      button.textContent?.startsWith('US'),
+    );
+    await act(async () => section?.click());
+    expect(addContains).toHaveBeenCalledWith('@US NBC News');
+  });
+
   it('still offers an anywhere rule when no section can scope the fragment', async () => {
     fetchStreams.mockResolvedValueOnce(searchResponse('NBC News Boston', [71795], null, true, []));
     await enter('NBC News');
