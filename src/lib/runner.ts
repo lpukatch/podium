@@ -78,6 +78,7 @@ import {
   soakWindowOpen,
   takePerLane,
 } from './soak-plan';
+import { describeSoakProgress } from './soak-progress';
 
 // Re-exported: `statsPayload` lived here before the rule check needed it too,
 // and the API route and tests that import it from here still can.
@@ -533,10 +534,11 @@ export function describeSoak(result: SoakResult): string {
   const parts = [
     result.drops > 0
       ? `${result.drops} drop${result.drops === 1 ? '' : 's'} in ${held}`
-      : `held ${held} clean`,
+      : `held ${held} ${result.diagnostics?.progress ? 'without a drop' : 'clean'}`,
   ];
   if (refused) parts.push(refused);
   if (result.unreachable) parts.push('gave up');
+  if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
   return parts.join(', ');
 }
 

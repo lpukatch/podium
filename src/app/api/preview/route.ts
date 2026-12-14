@@ -17,7 +17,7 @@ import {
   policies,
   snapshot,
 } from '@/lib/server/state';
-import { Store } from '@/lib/store';
+import { Store, type StoredSoakResult } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
 
@@ -158,16 +158,7 @@ export async function POST(request: Request) {
     // Last probe result per stream, so the editor can show what is known
     // without having to probe again.
     let verdicts = new Map<number, CachedVerdict>();
-    let soakResults = new Map<
-      number,
-      {
-        completedAt: number;
-        heldMs: number;
-        drops: number;
-        failedDials: number;
-        unreachable: boolean;
-      }
-    >();
+    let soakResults = new Map<number, StoredSoakResult>();
     let store: Store | null = null;
     try {
       store = new Store(loadConfig().dbPath);

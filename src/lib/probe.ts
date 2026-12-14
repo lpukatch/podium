@@ -11,7 +11,9 @@
  * for a failure mode far rarer than dead, black or throttled.
  */
 
+import { createInterface } from 'node:readline';
 import { type ChildProcess, spawn } from 'child_process';
+import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 
 const runningChildren = new Set<ChildProcess>();
 
@@ -901,7 +903,13 @@ export interface SoakLeg {
   error: string;
 }
 
+export interface SoakDiagnostics {
+  progress?: SoakProgress;
+}
+
 export interface SoakResult {
+  /** Advisory evidence. Missing fields mean that no usable telemetry arrived. */
+  diagnostics?: SoakDiagnostics;
   /** Each connection the soak made, in order. */
   legs: SoakLeg[];
   /** Total time connections were serving. */
@@ -1046,8 +1054,10 @@ export async function soakStream(
   let retries = 0;
   let wasStopped = false;
   let unreachable = false;
+  let progress: SoakProgress | undefined;
 
   const summarise = (): SoakResult => ({
+    ...(progress && { diagnostics: { progress } }),
     legs,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
     drops: legs.filter((leg) => leg.dropped).length,
@@ -1089,7 +1099,12 @@ export async function soakStream(
 
     const startedAt = now();
     onConnect?.(startedAt);
-    const { error, stopped, ranOut } = await runSoakLeg(url, {
+    const {
+      error,
+      stopped,
+      ranOut,
+      progress: legProgress,
+    } = await runSoakLeg(url, {
       ms: remainingMs,
       userAgent,
       ffmpegPath,
@@ -1112,6 +1127,7 @@ export async function soakStream(
     const failedDial = !ranOut && heldMs < SOAK_DIAL_FLOOR_MS;
     const dropped = !ranOut && !failedDial;
     legs.push({ startedAt, heldMs, dropped, failedDial, error: ranOut ? '' : error });
+    if (!failedDial) progress = mergeSoakProgress(progress, legProgress);
 
     if (ranOut) break;
 
@@ -1150,12 +1166,15 @@ function runSoakLeg(
     ffmpegPath: string;
     stop?: (() => boolean) | undefined;
   },
-): Promise<{ error: string; stopped: boolean; ranOut: boolean }> {
+): Promise<{ error: string; stopped: boolean; ranOut: boolean; progress?: SoakProgress }> {
   const args = [
     '-y',
     '-hide_banner',
     '-v',
     'error',
+    '-progress',
+    'pipe:1',
+    '-nostats',
     '-threads',
     '1',
     ...userAgentArgs(url, options.userAgent),
@@ -1179,13 +1198,19 @@ function runSoakLeg(
     '-',
   ];
 
-  return new Promise<{ error: string; stopped: boolean; ranOut: boolean }>((resolve) => {
+  return new Promise((resolve) => {
     // See `sampleStream` for why the path is opted out of Turbopack's tracing.
     const child = spawn(/*turbopackIgnore: true*/ options.ffmpegPath, args, {
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     runningChildren.add(child);
 
+    const monitor = new SoakProgressMonitor();
+    const lines = createInterface({ input: child.stdout });
+    lines.on('line', (line) => {
+      const match = /^out_time_us=(-?\d+)$/.exec(line);
+      if (match) monitor.sample(Number(match[1]) / 1_000, performance.now());
+    });
     let stderr = '';
     let settled = false;
     let stopped = false;
@@ -1195,8 +1220,9 @@ function runSoakLeg(
       settled = true;
       clearInterval(poll);
       clearTimeout(deadline);
+      lines.close();
       runningChildren.delete(child);
-      resolve({ error, stopped, ranOut });
+      resolve({ error, stopped, ranOut, progress: monitor.finish(performance.now()) });
     };
 
     // The deadline, on this process's clock. Reaching it is the clean ending:

@@ -5,6 +5,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeadResponse } from '@/lib/dead';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
+import { describeSoakProgress } from '@/lib/soak-progress';
+import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
 import { CheckPanel } from './check-panel';
@@ -132,13 +134,7 @@ interface StreamRow {
   lastHeight: number | null;
   lastBitrateKbps: number | null;
   lastBlack: boolean | null;
-  lastSoak: {
-    completedAt: number;
-    heldMs: number;
-    drops: number;
-    failedDials: number;
-    unreachable: boolean;
-  } | null;
+  lastSoak: StoredSoakResult | null;
 }
 
 interface Preview {
@@ -3163,11 +3159,16 @@ function StreamList({
                           ? 'soak would not connect'
                           : r.lastSoak.drops > 0
                             ? `soak ${r.lastSoak.drops} drop${r.lastSoak.drops === 1 ? '' : 's'} in ${Math.round(r.lastSoak.heldMs / 1000)}s`
-                            : `soak held ${Math.round(r.lastSoak.heldMs / 1000)}s clean`}
+                            : `soak held ${Math.round(r.lastSoak.heldMs / 1000)}s without a drop`}
                         {r.lastSoak.failedDials > 0
                           ? ` · ${r.lastSoak.failedDials} reconnect${r.lastSoak.failedDials === 1 ? '' : 's'} refused`
                           : ''}
                         {` · soaked ${since(r.lastSoak.completedAt)}`}
+                        <span className="block">
+                          {r.lastSoak.diagnostics?.progress
+                            ? describeSoakProgress(r.lastSoak.diagnostics.progress)
+                            : 'Media progress unavailable'}
+                        </span>
                       </span>
                     )}
                   </span>
