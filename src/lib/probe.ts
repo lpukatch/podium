@@ -1059,6 +1059,7 @@ export async function soakStream(
   let unreachable = false;
   let progress: SoakProgress | undefined;
   let visual: SoakVisual | undefined;
+  let retryCopy = false;
 
   const summarise = (): SoakResult => ({
     ...((progress || visual) && { diagnostics: { progress, visual } }),
@@ -1076,7 +1077,7 @@ export async function soakStream(
       break;
     }
 
-    if (legs.length > 0) {
+    if (legs.length > 0 || retryCopy) {
       // Every reconnect waits first, so a provider that refuses a quick redial
       // is not charged a failure per attempt. The wait is spent against the
       // budget and still honours `stop`.
@@ -1107,7 +1108,7 @@ export async function soakStream(
       ms: remainingMs,
       userAgent,
       ffmpegPath,
-      sampleVideo,
+      sampleVideo: sampleVideo && !retryCopy,
       stop,
     });
     const { error, stopped, ranOut } = leg;
@@ -1120,6 +1121,13 @@ export async function soakStream(
       // session that merely ended.
       wasStopped = true;
       break;
+    }
+
+    if (leg.retryCopy) {
+      // The decoder or sampling output can fail even if the input works.
+      // Retry transport-only after the normal gap before recording a verdict.
+      retryCopy = true;
+      continue;
     }
 
     // Ours ended it, or theirs did -- and if theirs, whether anything was
@@ -1172,6 +1180,7 @@ function runSoakLeg(
   ranOut: boolean;
   progress?: SoakProgress;
   visual?: SoakVisual;
+  retryCopy?: boolean;
 }> {
   const visual = options.sampleVideo && !samplingSoakVideo ? new SoakVisualMonitor() : undefined;
   const args = [
@@ -1245,7 +1254,7 @@ function runSoakLeg(
     let settled = false;
     let stopped = false;
     let ranOut = false;
-    const finish = (error: string) => {
+    const finish = (error: string, failed = false) => {
       if (settled) return;
       settled = true;
       clearInterval(poll);
@@ -1259,6 +1268,7 @@ function runSoakLeg(
         ranOut,
         progress: monitor.finish(performance.now()),
         visual: visual?.finding,
+        retryCopy: Boolean(visual && failed && !stopped && !ranOut),
       });
     };
 
@@ -1288,6 +1298,6 @@ function runSoakLeg(
       if (stderr.length > 8192) stderr = stderr.slice(-4096);
     });
     child.on('error', (err) => finish(`spawn failed: ${String(err)}`));
-    child.on('close', () => finish(stderr.trim().split('\n').at(-1)?.trim() ?? ''));
+    child.on('close', (code) => finish(stderr.trim().split('\n').at(-1)?.trim() ?? '', code !== 0));
   });
 }

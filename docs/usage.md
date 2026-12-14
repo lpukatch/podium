@@ -753,20 +753,34 @@ Use **Preview ranking impact** to see whether the saved evidence supports a
 switch. The metrics `podium_channel_primary_changes_total` and
 `podium_channel_backup_reshuffles_total` count worker writes separately.
 
-### Stability: the failure a check cannot see
+### Soak diagnostics
 
 Soaks are long checks that hold a stream open. They report gaps in media progress
 of four seconds or more, separately from disconnects. If media progress is
 unavailable, Podium cannot tell whether the stream stalled.
 
-When a recent check found video, a soak can sample about one frame per second
+When a cached check shows a video track, a soak can sample about one frame per second
 from the same connection. One soak at a time can sample video. The sampler
 looks for a freeze of at least twelve seconds or two matching cycles of about
 four to sixty seconds. Podium stores findings, not frames.
 
 These results do not change ranking. A static shot or an intentional replay
 can look like a freeze or loop. Small changes and longer loops can escape
-detection. Visual sampling does not use audio to decide what to inspect.
+detection. Repeated audio alone cannot tell whether video is frozen, and a
+frozen picture can have live audio. This sampler uses video for both findings.
+
+### Needs attention
+
+Open **Needs attention** to see playback problems, missing evidence, and backup
+recommendations. One channel can have several findings. Use the actions on a
+finding to open the channel, queue a soak, or review ranking.
+
+If the programme guide has a next event, you can snooze a finding until that
+event starts. Suppression hides only that type of finding on that channel.
+Select **Show hidden findings** to restore it. Neither action changes probe
+verdicts or channel order. The dead stream list remains below the inbox.
+
+### Stability: the failure a check cannot see
 
 Every measurement above is a snapshot. ffprobe resolves codec, resolution and
 bitrate in a few seconds, and a stream that answers well in those seconds is

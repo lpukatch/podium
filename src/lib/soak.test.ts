@@ -136,6 +136,29 @@ describe('soakStream', () => {
     expect(result.legs[0]?.error).toContain('spawn failed');
   });
 
+  it.runIf(usable)('retries without the sampler when the video output fails', async () => {
+    const marker = join(dir, 'video-output-failed');
+    const ffmpeg = stub('video-output-fails', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = pipe:3 ]; then',
+      `    touch '${marker}'`,
+      '    exit 1',
+      '  fi',
+      'done',
+      'exec sleep 60',
+    ]);
+    const result = await soakStream(URL_, {
+      seconds: 3,
+      ffmpegPath: ffmpeg,
+      sampleVideo: true,
+      maxDeadConnections: 1,
+      backoffMs: [0],
+    });
+    expect(readFileSync(marker, 'utf8')).toBe('');
+    expect(result).toMatchObject({ drops: 0, failedDials: 0, unreachable: false });
+    expect(result.legs).toHaveLength(1);
+  });
+
   it.runIf(usable)('stops between connections when told to', async () => {
     let calls = 0;
     const result = await soakStream(URL_, {
