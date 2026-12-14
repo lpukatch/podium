@@ -3,11 +3,13 @@
 import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeadResponse } from '@/lib/dead';
+import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/palette-search';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
 import { CheckPanel } from './check-panel';
+import { CommandPalette } from './command-palette';
 import { DeadView } from './dead-view';
 import { NameNoiseView } from './name-noise-view';
 import { OrderingView } from './ordering-view';
@@ -328,6 +330,7 @@ export function renameFilterKey<T>(
 
 export default function Page() {
   const [groups, setGroups] = useState<GroupRow[]>([]);
+  const [ungrouped, setUngrouped] = useState<ChannelRow[]>([]);
   const [patterns, setPatterns] = useState<PatternRule[]>([]);
   const [streamCount, setStreamCount] = useState(0);
   // When the channel/stream catalogue behind this page was crawled. With the
@@ -376,6 +379,8 @@ export default function Page() {
   const sectionRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
   const [groupId, setGroupId] = useState<number | null>(null);
   const [channelId, setChannelId] = useState<number | null>(null);
+  const [paletteQuery, setPaletteQuery] = useState<string | null>(null);
+  const [channelAction, setChannelAction] = useState<{ target: ChannelAction } | null>(null);
   const [filter, setFilter] = useState('');
   const [chanFilter, setChanFilter] = useState<ChanFilter>('all');
   const [showDisabled, setShowDisabled] = useState(false);
@@ -453,6 +458,7 @@ export default function Page() {
       }
       setError(null);
       setGroups(body.groups as GroupRow[]);
+      setUngrouped((body.ungrouped ?? []) as ChannelRow[]);
       setPatterns((body.patterns ?? []) as PatternRule[]);
       if (Array.isArray(body.providers)) {
         setProvidersList(body.providers as Array<{ id: number; name: string }>);
@@ -493,6 +499,9 @@ export default function Page() {
     const c = Number(params.get('channel'));
     setGroupId(Number.isInteger(g) && g > 0 ? g : null);
     setChannelId(Number.isInteger(c) && c > 0 ? c : null);
+    setPaletteQuery(params.get('search')?.slice(0, PALETTE_QUERY_LIMIT) ?? null);
+    const target = CHANNEL_ACTIONS.find((action) => action === params.get('action'));
+    setChannelAction(target ? { target } : null);
   }, []);
 
   useEffect(() => {
@@ -517,6 +526,7 @@ export default function Page() {
       section?: SettingsSection;
       group?: number | null;
       channel?: number | null;
+      action?: ChannelAction;
     }) => {
       const params = new URLSearchParams();
       const t = next.tab ?? tab;
@@ -528,13 +538,16 @@ export default function Page() {
       const g = next.group === undefined ? groupId : next.group;
       const c = next.channel === undefined ? channelId : next.channel;
       if (g) params.set('group', String(g));
-      if (g && c) params.set('channel', String(c));
+      if (c) params.set('channel', String(c));
+      if (c && next.action) params.set('action', next.action);
       const qs = params.toString();
       window.history.pushState(null, '', qs ? `?${qs}` : window.location.pathname);
       if (next.tab !== undefined) setTab(next.tab);
       setSection(s);
       if (next.group !== undefined) setGroupId(next.group);
       if (next.channel !== undefined) setChannelId(next.channel);
+      setPaletteQuery(null);
+      setChannelAction(next.action ? { target: next.action } : null);
     },
     [tab, section, groupId, channelId],
   );
@@ -556,9 +569,29 @@ export default function Page() {
 
   const group = useMemo(() => groups.find((g) => g.id === groupId) ?? null, [groups, groupId]);
   const channel = useMemo(
-    () => group?.rows.find((c) => c.id === channelId) ?? null,
-    [group, channelId],
+    () => (group?.rows ?? ungrouped).find((c) => c.id === channelId) ?? null,
+    [group, ungrouped, channelId],
   );
+
+  const updatePalette = useCallback((query: string | null, opening = false) => {
+    const url = new URL(window.location.href);
+    if (query === null) url.searchParams.delete('search');
+    else url.searchParams.set('search', query);
+    if (opening) window.history.pushState(null, '', url);
+    else window.history.replaceState(null, '', url);
+    setPaletteQuery(query);
+  }, []);
+
+  const visibleChannelId = channel?.id;
+  useEffect(() => {
+    if (visibleChannelId === undefined || !channelAction) return;
+    const target = document.getElementById(`channel-action-${channelAction.target}`);
+    if (channelAction.target === 'history') {
+      const history = target?.closest('details');
+      if (history) history.open = true;
+    }
+    target?.focus();
+  }, [visibleChannelId, channelAction]);
 
   const probeableChannels = useMemo(() => {
     return group ? probeableChannelsForGroup(group) : [];
@@ -1166,19 +1199,7 @@ export default function Page() {
   // Progress and Settings read the database, not Dispatcharr, so they are held
   // up by nothing: making them wait on the channel list meant the page you
   // open to ask "is the worker alive" was the slowest one to appear.
-  if (loading && groups.length === 0 && needsCatalogue(tab)) {
-    return (
-      <main className="mx-auto flex min-h-screen max-w-5xl flex-col items-center justify-center gap-4 p-8">
-        <LoaderCircle
-          className="h-8 w-8 animate-spin text-[var(--color-accent)]"
-          aria-hidden="true"
-        />
-        <p role="status" className="text-[var(--color-muted)]">
-          Loading channels from Dispatcharr…
-        </p>
-      </main>
-    );
-  }
+  const loadingCatalogue = loading && !catalogueLoaded.current && needsCatalogue(tab);
 
   return (
     <div className="mx-auto flex min-h-screen max-w-5xl flex-col">
@@ -1241,22 +1262,71 @@ export default function Page() {
           {/* Always visible, on every tab -- the totals line below only renders
               on the channels root, and a version you can only find on one tab
               is a version nobody finds. */}
+          <CommandPalette
+            query={paletteQuery}
+            currentChannel={
+              channel
+                ? {
+                    id: channel.id,
+                    name: channel.name,
+                    groupId,
+                    group: group?.name ?? '',
+                    backups: Math.max(0, channel.assigned - 1),
+                  }
+                : null
+            }
+            onOpen={() => updatePalette('', true)}
+            onClose={() => updatePalette(null)}
+            onQuery={updatePalette}
+            onChannel={(target, action) => {
+              probeAbortRef.current?.abort();
+              navigate({ tab: 'groups', group: target.groupId, channel: target.id, action });
+            }}
+          />
           <ThemeToggle />
           <span className="flex-none text-xs tabular-nums text-[var(--color-muted)]">
             v{VERSION}
           </span>
         </div>
-        {!error && !group && areaForTab(tab).id === 'channels' && (
-          <p className="mt-1.5 text-sm tabular-nums text-[var(--color-muted)]">
-            {totals.managed} managed · {totals.excluded} excluded · {totals.gaps} with no match ·{' '}
-            {totals.regex > 0 ? `${totals.regex} on legacy regex · ` : ''}
-            {streamCount.toLocaleString()} streams
-            {fetchedAt ? ` · catalogue ${since(fetchedAt)}` : ''}
-          </p>
-        )}
+        {!error &&
+          !loadingCatalogue &&
+          !group &&
+          channelId === null &&
+          areaForTab(tab).id === 'channels' && (
+            <p className="mt-1.5 text-sm tabular-nums text-[var(--color-muted)]">
+              {totals.managed} managed · {totals.excluded} excluded · {totals.gaps} with no match ·{' '}
+              {totals.regex > 0 ? `${totals.regex} on legacy regex · ` : ''}
+              {streamCount.toLocaleString()} streams
+              {fetchedAt ? ` · catalogue ${since(fetchedAt)}` : ''}
+            </p>
+          )}
       </header>
 
       <main className="flex-1">
+        {loadingCatalogue && (
+          <p
+            role="status"
+            className="flex items-center justify-center gap-3 p-8 text-[var(--color-muted)]"
+          >
+            <LoaderCircle
+              className="h-6 w-6 animate-spin text-[var(--color-accent)]"
+              aria-hidden="true"
+            />
+            Loading channels from Dispatcharr…
+          </p>
+        )}
+        {!loading && !error && catalogueLoaded.current && channelId !== null && !channel && (
+          <div className="space-y-3 p-5">
+            <p>Channel {channelId} is no longer in this part of the catalogue.</p>
+            <button
+              type="button"
+              className={btn}
+              onClick={() => navigate({ tab: 'all', group: null, channel: null })}
+            >
+              Back to all channels
+            </button>
+          </div>
+        )}
         {error && (
           <div className="mx-auto max-w-3xl p-8 pb-4">
             <div className={`${card} ${error.needsSetup ? '' : 'border-[var(--color-bad)]'} p-6`}>
@@ -1276,7 +1346,7 @@ export default function Page() {
           </div>
         )}
 
-        {!error && !group && (
+        {!error && !loadingCatalogue && !group && channelId === null && (
           <>
             <nav
               aria-label="Main navigation"
@@ -2203,15 +2273,13 @@ export default function Page() {
 
         {channel && (
           <div className="p-5">
-            {group && (
-              <button
-                type="button"
-                onClick={() => navigate({ channel: null })}
-                className="mb-1 max-w-full truncate text-sm text-[var(--color-accent)]"
-              >
-                ‹ {group.name}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => navigate({ tab: group ? undefined : 'all', channel: null })}
+              className="mb-1 max-w-full truncate text-sm text-[var(--color-accent)]"
+            >
+              ‹ {group?.name ?? 'All channels'}
+            </button>
             <p className="mb-4 text-sm text-[var(--color-muted)]">
               channel {channel.id}
               {channel.tvgId ? ` · ${channel.tvgId}` : ''} · {channel.assigned} assigned in
@@ -2240,7 +2308,11 @@ export default function Page() {
                 match set where you are already looking. */}
             <div className={`${card} mt-4 p-5`}>
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+                <h3
+                  id="channel-action-rules"
+                  tabIndex={-1}
+                  className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]"
+                >
                   Aliases
                 </h3>
                 <span className="text-sm tabular-nums text-[var(--color-muted)]">
@@ -2741,7 +2813,10 @@ export default function Page() {
                 setDeadSummary(null);
                 void resync();
               }}
-              onSoakChannel={() => void queueSoak('channel', channel.id)}
+              onSoakChannel={() => {
+                if (window.confirm(`Queue a soak test for every stream on ${channel.name}?`))
+                  void queueSoak('channel', channel.id);
+              }}
               soakNote={soakNote?.scope === 'channel' ? soakNote.text : null}
             />
 

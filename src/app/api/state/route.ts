@@ -50,9 +50,8 @@ export async function GET(request: Request) {
     }
 
     const groups = userGroups(snap);
-    const byGroup = new Map<number, typeof snap.channels>();
+    const byGroup = new Map<number | null, typeof snap.channels>();
     for (const channel of snap.channels) {
-      if (channel.groupId === null) continue;
       const bucket = byGroup.get(channel.groupId);
       if (bucket) bucket.push(channel);
       else byGroup.set(channel.groupId, [channel]);
@@ -61,16 +60,16 @@ export async function GET(request: Request) {
     const providerNames = Object.fromEntries(snap.providers.map((p) => [p.id, p.name]));
     const streamGroupIds = new Set(snap.streams.map((s) => s.groupId));
 
-    const payload = groups.map((group) => {
+    const groupPayload = (group: { id: number | null; name: string }) => {
       const channels = byGroup.get(group.id) ?? [];
-      const resolved = resolver.policyFor(group.id, group.name);
+      const resolved = resolver.policyFor(group.id, group.id === null ? undefined : group.name);
       const mode: GroupPolicy['mode'] = resolved.mode ?? ALWAYS;
       // Anything a name rule decided for this group, not just its mode. A
       // pattern may now carry a floor while leaving the mode at `always`, and
       // reading only the mode would leave that group's settings looking local
       // and its menu snapping back to the pattern's answer with no explanation.
       const fromPattern =
-        !policy.has(group.id) &&
+        (group.id === null || !policy.has(group.id)) &&
         (resolved.mode !== ALWAYS ||
           Boolean(resolved.audioOnly) ||
           Boolean(resolved.measureOnly) ||
@@ -150,13 +149,14 @@ export async function GET(request: Request) {
         // is. The whole-catalogue mark is reported on its own below rather than
         // folded in here, so the UI can say which one is doing it -- cancelling
         // a group is not how you call off a catalogue-wide run.
-        refreshQueuedAt: marks.byGroup.get(group.id) ?? null,
+        refreshQueuedAt: group.id === null ? null : (marks.byGroup.get(group.id) ?? null),
         rows,
       };
-    });
+    };
 
     return NextResponse.json({
-      groups: payload,
+      groups: groups.map(groupPayload),
+      ungrouped: groupPayload({ id: null, name: 'Ungrouped' }).rows,
       providers: snap.providers,
       providerGroups: snap.groups.filter((g) => streamGroupIds.has(g.id)),
       providerNames,

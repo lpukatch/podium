@@ -153,7 +153,9 @@ export function ReorderHistory({
       className="mt-4 rounded-lg border border-[var(--color-line)] p-3 text-sm"
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
-      <summary className="cursor-pointer font-medium">Reorder history</summary>
+      <summary id="channel-action-history" className="cursor-pointer font-medium">
+        Reorder history
+      </summary>
       {open && (
         <div className="mt-2 space-y-3">
           <p className="text-[var(--color-muted)]">
