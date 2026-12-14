@@ -6,6 +6,7 @@ import type { DeadResponse } from '@/lib/dead';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
 import { describeSoakProgress } from '@/lib/soak-progress';
+import { describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
@@ -3169,6 +3170,11 @@ function StreamList({
                             ? describeSoakProgress(r.lastSoak.diagnostics.progress)
                             : 'Media progress unavailable'}
                         </span>
+                        {r.lastSoak.diagnostics?.visual && (
+                          <span className="block">
+                            {describeSoakVisual(r.lastSoak.diagnostics.visual)}
+                          </span>
+                        )}
                       </span>
                     )}
                   </span>

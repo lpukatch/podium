@@ -755,6 +755,19 @@ switch. The metrics `podium_channel_primary_changes_total` and
 
 ### Stability: the failure a check cannot see
 
+Soaks are long checks that hold a stream open. They report gaps in media progress
+of four seconds or more, separately from disconnects. If media progress is
+unavailable, Podium cannot tell whether the stream stalled.
+
+When a recent check found video, a soak can sample about one frame per second
+from the same connection. One soak at a time can sample video. The sampler
+looks for a freeze of at least twelve seconds or two matching cycles of about
+four to sixty seconds. Podium stores findings, not frames.
+
+These results do not change ranking. A static shot or an intentional replay
+can look like a freeze or loop. Small changes and longer loops can escape
+detection. Visual sampling does not use audio to decide what to inspect.
+
 Every measurement above is a snapshot. ffprobe resolves codec, resolution and
 bitrate in a few seconds, and a stream that answers well in those seconds is
 ranked as a good stream. Some are not: a feed can play perfectly for forty

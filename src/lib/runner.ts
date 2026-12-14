@@ -79,6 +79,7 @@ import {
   takePerLane,
 } from './soak-plan';
 import { describeSoakProgress } from './soak-progress';
+import { describeSoakVisual } from './soak-visual';
 
 // Re-exported: `statsPayload` lived here before the rule check needed it too,
 // and the API route and tests that import it from here still can.
@@ -539,6 +540,7 @@ export function describeSoak(result: SoakResult): string {
   if (refused) parts.push(refused);
   if (result.unreachable) parts.push('gave up');
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
+  if (result.diagnostics?.visual) parts.push(describeSoakVisual(result.diagnostics.visual));
   return parts.join(', ');
 }
 
@@ -3721,6 +3723,12 @@ export class Runner {
     }
     if (jobs.length === 0) return none;
 
+    let cachedVideo: ReturnType<Store['verdicts']> = new Map();
+    try {
+      cachedVideo = store.verdicts(jobs.map((job) => job.streamId));
+    } catch {
+      // Visual sampling is optional when the probe cache is unavailable.
+    }
     const deadline = Date.now() + budgetMs;
     let spent = 0;
     let drops = 0;
@@ -3846,9 +3854,11 @@ export class Runner {
           const name = streamById.get(job.streamId)?.name ?? `#${job.streamId}`;
           inflight.set(job.streamId, name);
           this.emit({ lanes: soakLanes() });
+          const verdict = cachedVideo.get(job.streamId);
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),
+            sampleVideo: Boolean(verdict?.alive && !verdict.audioOnly && verdict.result.height),
             minGapMs: cooldownMs,
             onConnect: (at) => kicks.opened(job.providerId, job.streamId, at),
             // Killed mid-connection rather than left to finish. runLanes stops
