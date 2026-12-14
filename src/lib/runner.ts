@@ -37,6 +37,8 @@ import type { StreamRef, WebhookEvent } from './notify';
 import { resolveOrdering, withChannelRanking } from './ordering';
 import { Pacer, type PacerConfig, viewersByProvider } from './pacer';
 import { PASS_FAILURE_LABELS, type PassFailureReason } from './pass-reliability';
+import { primaryPolicyKey, primaryRulesKey } from './primary-policy';
+import { type PrimaryState, planPrimary, primaryBaseline } from './primary-retention';
 import {
   deadDetail,
   deadReason,
@@ -879,6 +881,8 @@ export interface PlannedChannel {
   /** The ceiling this channel ranks under, resolved alongside the floor. */
   maxResolution?: MaxResolution;
   preferredAudioLanguage?: string;
+  retentionRules?: string;
+  measurementTimes?: Map<ProbeResult, number>;
 }
 
 /**
@@ -1775,6 +1779,7 @@ export class Runner {
         providerNames,
         config.PODIUM_MIN_BITRATE_KBPS,
       );
+      if (!strategy.primaryRetention?.enabled && !config.PODIUM_DRY_RUN) store.clearPrimaryStates();
       const programmes = currentProgrammes(epgRows as never[]);
       // Derived from the same grid, in the same breath: what is airing decides
       // the verdict, what airs next decides how long the loop may sleep on it.
@@ -2410,6 +2415,7 @@ export class Runner {
             }
           : undefined;
       const watcher = this.watchForViewers(client, abort, log, uuidMap, guard);
+      const freshMeasurements = new WeakMap<ProbeResult, number>();
       let stats: Awaited<ReturnType<typeof runLanes<ProbeResult>>>;
       try {
         stats = await runLanes<ProbeResult>(selected, {
@@ -2473,13 +2479,16 @@ export class Runner {
               // split one stream's freshness across as many rows as the account
               // has logins -- each expiring on its own clock and each costing a
               // probe to refresh. See `StreamVariant`.
-              store.put(
+              const at = store.put(
                 job.streamId,
                 stream.streamHash,
                 result,
                 POOLED_VARIANT,
                 job.audioOnly === true,
               );
+              if (strategy.primaryRetention?.enabled) {
+                freshMeasurements.set(result, at);
+              }
             }
             // `done` advances for every verdict (alive or dead); `dead` is the
             // breakdown of the ones that came back dead.
@@ -2552,12 +2561,17 @@ export class Runner {
               }
               const best = pickBestVariant(verdicts, channelStrategy.weights, entry.audioOnly);
               if (best) {
+                const freshAt = freshMeasurements.get(best);
+                const at = freshAt ?? entry.measurementTimes?.get(best);
                 entries.push({
                   streamId,
                   stepOrder,
                   providerId: streamById.get(streamId)?.providerId ?? 0,
                   result: best,
                   stability: stability.get(streamId),
+                  ...(at === undefined
+                    ? {}
+                    : { measurement: { at, fresh: freshAt !== undefined } }),
                 });
                 continue;
               }
@@ -2592,6 +2606,7 @@ export class Runner {
                   byId: streamById,
                   providerNames,
                   audioOnly: entry.audioOnly,
+                  retentionRules: entry.retentionRules,
                   removal,
                 },
               );
@@ -3000,7 +3015,7 @@ export class Runner {
       const own = outstandingChannelMarks.get(channelId);
       if (own && probedAt <= own.forcedAt) own.remaining += 1;
     };
-    const { matcher, channelFloors, channelCeilings } = this.deps.rules.get();
+    const { matcher, channelFloors, channelCeilings, ordering } = this.deps.rules.get();
     const index = passedIndex ?? matcher.buildIndex(streams, groupNames);
     const byId = passedById ?? new Map(streams.map((s) => [s.id, s]));
     // Read matching hash rows in one batch instead of one query per candidate
@@ -3107,6 +3122,9 @@ export class Runner {
       const forcedAt = forcedAtFor(marks, channel.groupId, channel.id);
       const hits: Array<[number, number]> = [];
       const freshEntries = new Map<number, Map<number, ProbeResult>>();
+      const measurementTimes = ordering.primaryRetention?.enabled
+        ? new Map<ProbeResult, number>()
+        : undefined;
       const settledStreams = new Set<number>();
       const queuedBefore = scored.length;
 
@@ -3171,6 +3189,7 @@ export class Runner {
           // request puts it straight back in service.
           if (cached.result && Date.now() - cached.probedAt < ttl && cached.probedAt > forcedAt) {
             freshVariants.set(variant.variantId, cached.result);
+            measurementTimes?.set(cached.result, cached.probedAt);
             const due = cached.probedAt + ttl;
             if (nextDueAt === null || due < nextDueAt) nextDueAt = due;
           }
@@ -3263,6 +3282,12 @@ export class Runner {
             policy.maxResolution,
           ),
           preferredAudioLanguage: policy.preferredAudioLanguage,
+          ...(measurementTimes
+            ? {
+                measurementTimes,
+                retentionRules: primaryRulesKey(config, matcher, channel, policy),
+              }
+            : {}),
         });
       }
     }
@@ -4060,12 +4085,14 @@ export class Runner {
           audioOnly,
         );
         if (!best) continue;
+        const at = entry.measurementTimes?.get(best);
         entries.push({
           streamId,
           stepOrder,
           providerId: byId.get(streamId)?.providerId ?? 0,
           result: best,
           stability: stability.get(streamId),
+          ...(at === undefined ? {} : { measurement: { at, fresh: false } }),
         });
       }
       if (entries.length === 0) continue;
@@ -4082,6 +4109,7 @@ export class Runner {
           byId,
           providerNames,
           audioOnly,
+          retentionRules: entry.retentionRules,
           removal,
         },
       );
@@ -4101,15 +4129,19 @@ export class Runner {
       byId: Map<number, Stream>;
       providerNames: Map<number, string>;
       audioOnly?: boolean;
+      retentionRules?: string;
       /** Absent when PODIUM_REMOVE_DEAD_AFTER_CHECKS is off, which is the default. */
       removal?: DeadRemoval;
     },
   ): Promise<void> {
     if (entries.length === 0) return;
     const config = this.deps.config();
-    const ranking = strategy.failover?.slots
-      ? explainRanking(entries, strategy, snapshot.audioOnly)
-      : undefined;
+    const retentionConfig = strategy.primaryRetention;
+    const retentionEnabled = retentionConfig?.enabled === true;
+    const ranking =
+      strategy.failover?.slots || retentionEnabled
+        ? explainRanking(entries, strategy, snapshot.audioOnly)
+        : undefined;
     const ranked = ranking
       ? ranking.candidates.map((candidate) => candidate.streamId)
       : rank(entries, strategy, snapshot.audioOnly);
@@ -4179,7 +4211,29 @@ export class Runner {
       streaksFor(composed),
       aliveNow,
     );
-    let failover = diversifyBackups(dropped.order, ranking, strategy, snapshot.audioOnly);
+    const policyKey = retentionEnabled
+      ? primaryPolicyKey(snapshot.retentionRules ?? '', strategy, snapshot.audioOnly)
+      : '';
+    const prior = retentionEnabled ? this.deps.store.primaryState(channelId) : null;
+    let savedPrimary = prior;
+    const primaryFor = (order: number[], baseline: number[]) =>
+      planPrimary(order, baseline, ranking, strategy, entries, policyKey, prior);
+    // Reconcile policy and confirmation changes with the live order. A new
+    // timestamp alone does not advance the streak or justify a live read.
+    const stateChanged = (state: PrimaryState | null) =>
+      state?.policyKey !== prior?.policyKey ||
+      state?.settingsKey !== prior?.settingsKey ||
+      state?.incumbent !== prior?.incumbent ||
+      state?.challenger !== prior?.challenger ||
+      state?.count !== prior?.count;
+    const savePrimary = (state: PrimaryState | null) => {
+      if (retentionEnabled && JSON.stringify(state) !== JSON.stringify(savedPrimary)) {
+        this.deps.store.savePrimaryState(channelId, state);
+        savedPrimary = state;
+      }
+    };
+    let primary = primaryFor(dropped.order, assigned);
+    let failover = diversifyBackups(primary.order, ranking, strategy, snapshot.audioOnly);
     const ordered = failover.order;
     let deadDropped = dropped.dropped;
 
@@ -4188,7 +4242,7 @@ export class Runner {
     // hit and every channel ranks the same way it did a minute ago, which made
     // this 420 pointless writes a minute -- and made "420 reordered" the
     // headline on every pass, drowning out the ones that changed something.
-    if (sameOrder(ordered, assigned)) {
+    if (sameOrder(ordered, assigned) && (config.PODIUM_DRY_RUN || !stateChanged(primary.state))) {
       counters.unchanged += 1;
       return;
     }
@@ -4240,10 +4294,16 @@ export class Runner {
       // order would clobber anything Dispatcharr (its M3U refresh, or a person)
       // changed in between: re-add a removed stream, revert a reorder, drop an
       // addition. Re-fetch the one channel and recompute against its live order.
-      // The GET is paid only here, past the no-op check, so a settled install
-      // that writes nothing fetches nothing; a transient fetch failure falls
-      // back to the pass-start order rather than blocking the write.
+      // Without retention a failed read falls back to the pass-start order.
+      // With retention we need the live incumbent before changing the order
+      // or saving a confirmation.
       const live = await client.channel(channelId).catch(() => null);
+      if (!live && retentionEnabled) {
+        log(
+          `channel ${channelId} (${snapshot.channelName}): live order unavailable; skipping reorder and primary retention update`,
+        );
+        return;
+      }
       // A manual removal can block an assignment between planning and taking
       // the order lock. Re-read the blocks inside the lock before composing.
       if (assign) {
@@ -4274,10 +4334,12 @@ export class Runner {
           streaksFor(freshComposed),
           aliveNow,
         );
-        failover = diversifyBackups(freshDropped.order, ranking, strategy, snapshot.audioOnly);
+        primary = primaryFor(freshDropped.order, live.streams);
+        failover = diversifyBackups(primary.order, ranking, strategy, snapshot.audioOnly);
         const fresh = failover.order;
         deadDropped = freshDropped.dropped;
         if (sameOrder(fresh, live.streams)) {
+          savePrimary(primary.state);
           counters.unchanged += 1;
           return;
         }
@@ -4311,7 +4373,27 @@ export class Runner {
         );
       }
       if (!orderLock.renew()) throw new Error('channel order lock expired');
+      // Keep earned confirmations for a retry if Dispatcharr rejects the write.
+      // A policy override is only consumed when the new order actually lands.
+      if (live && primary.decision?.reason !== 'policy-changed') savePrimary(primary.state);
       await client.setStreamOrder(channelId, writeOrder);
+      const primaryChanged = writeOrder[0] !== baseline[0];
+      try {
+        if (live && retentionConfig?.enabled && primaryChanged) {
+          const incumbent = writeOrder[0];
+          const at = entries.find((entry) => entry.streamId === incumbent)?.measurement?.at;
+          savePrimary(
+            incumbent === undefined
+              ? null
+              : primaryBaseline(policyKey, retentionConfig, incumbent, at),
+          );
+        }
+        if (primaryChanged) this.deps.store.bumpLifetimeTotals({ primary_changed: 1 });
+        else if (isReorderOnly(baseline, writeOrder))
+          this.deps.store.bumpLifetimeTotals({ backups_reshuffled: 1 });
+      } catch {
+        log(`could not save primary state or order metrics for channel ${channelId}`);
+      }
       if (live && isReorderOnly(baseline, writeOrder)) {
         try {
           const changedAt = baseline.findIndex((id, index) => id !== writeOrder[index]);
@@ -4324,11 +4406,16 @@ export class Runner {
             (entry) => entry.streamId === winnerId || entry.streamId === otherId,
           );
           const cause: ReorderCause =
-            promotions.length > 0
-              ? { kind: 'failover', moves: promotions }
-              : pair.length === 2
-                ? { kind: 'ranking', decision: explainRanking(pair, strategy, snapshot.audioOnly) }
-                : { kind: 'matched-first', winnerId, otherId };
+            primaryChanged && primary.decision
+              ? { kind: 'primary', decision: primary.decision }
+              : promotions.length > 0
+                ? { kind: 'failover', moves: promotions }
+                : pair.length === 2
+                  ? {
+                      kind: 'ranking',
+                      decision: explainRanking(pair, strategy, snapshot.audioOnly),
+                    }
+                  : { kind: 'matched-first', winnerId, otherId };
           this.deps.store.rememberReorder(
             channelId,
             reorderChannelKey(config.DISPATCHARR_URL, live.uuid),
@@ -4356,7 +4443,8 @@ export class Runner {
         `channel ${channelId} (${snapshot.channelName}): reordered, ` +
           (writeOrder[0] === baseline[0]
             ? `lead unchanged ${head(writeOrder)}`
-            : `now leads with ${head(writeOrder)} (was ${head(baseline)})`),
+            : `now leads with ${head(writeOrder)} (was ${head(baseline)})` +
+              (primary.decision ? ` [${primary.decision.reason}]` : '')),
       );
       // Mirrored to the webhook when one is set: one event per write carrying
       // everything the write did, which is the audit trail the log lines

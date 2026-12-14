@@ -13,6 +13,8 @@ import { errorText, responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { Mutex } from '@/lib/mutex';
 import { resolveOrdering, withChannelRanking } from '@/lib/ordering';
+import { primaryPolicyKey, primaryRulesKey } from '@/lib/primary-policy';
+import { planPrimary } from '@/lib/primary-retention';
 import { isInterlaced, type ProbeResult, probe } from '@/lib/probe';
 import { activityOptions, probeProxyBase, probeUserAgent } from '@/lib/probe-routing';
 import { diversifyBackups } from '@/lib/provider-failover';
@@ -609,7 +611,15 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       deadRemoval,
       deadRemoval ? store.deadStreaks(workerComposed) : new Map(),
     ).order;
-    const workerFailover = diversifyBackups(workerDropped, ranking, strategy, audioOnly);
+    const retention = strategy.primaryRetention?.enabled;
+    const previousPrimary = retention ? store.primaryState(id) : null;
+    const policyKey = retention
+      ? primaryPolicyKey(primaryRulesKey(config, m, channel, groupPolicy), strategy, audioOnly)
+      : '';
+    const primaryFor = (order: number[]) =>
+      planPrimary(order, current, ranking, strategy, entries, policyKey, previousPrimary);
+    const workerPrimary = primaryFor(workerDropped);
+    const workerFailover = diversifyBackups(workerPrimary.order, ranking, strategy, audioOnly);
     const workerOrder = workerFailover.order;
     // What the worker composition pruned, so the panel can hand it to the
     // apply: the apply restores the tail of everything its order leaves out,
@@ -617,7 +627,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // added since the check, so it would restore both.
     const pruned = prunedByProvider(current, workerOrder, ranked, assign?.eligible);
     const kept = diversifyBackups(
-      composeOrder(ranked, current, false, assign),
+      primaryFor(composeOrder(ranked, current, false, assign)).order,
       ranking,
       strategy,
       audioOnly,
@@ -641,7 +651,8 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       assign,
       protectedFromRemoval(current, ranked, streamById, new Map(), Date.now(), 0),
     );
-    const dropFailover = diversifyBackups(dropComposed, ranking, strategy, audioOnly);
+    const dropPrimary = primaryFor(dropComposed);
+    const dropFailover = diversifyBackups(dropPrimary.order, ranking, strategy, audioOnly);
     const dropOrder = dropFailover.order;
     const proposed = ranked;
 
@@ -729,6 +740,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       proposed,
       ranking,
       failover: { worker: workerFailover.moves, drop: dropFailover.moves },
+      primary: { worker: workerPrimary.decision, drop: dropPrimary.decision },
       kept,
       workerOrder,
       // Sent so an apply skips these when restoring its tail; empty whenever

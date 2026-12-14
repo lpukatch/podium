@@ -3,9 +3,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AudioLanguageEvidence } from '@/lib/audio-language';
 import type { ConsensusReport } from '@/lib/consensus';
+import type { PrimaryDecision } from '@/lib/primary-retention';
 import type { FailoverMove } from '@/lib/provider-failover';
 import type { RankingDecision } from '@/lib/scoring';
-import { FailoverExplanation, RankComparison, WhyThisOrder } from './ranking-explanation';
+import {
+  FailoverExplanation,
+  PrimaryExplanation,
+  RankComparison,
+  WhyThisOrder,
+} from './ranking-explanation';
 import { ReorderHistory } from './reorder-history';
 
 interface Row {
@@ -134,6 +140,7 @@ interface CheckResult {
   consensus?: ConsensusReport;
   ranking?: RankingDecision;
   failover?: { worker: FailoverMove[]; drop: FailoverMove[] };
+  primary?: { worker?: PrimaryDecision; drop?: PrimaryDecision };
   rows: Row[];
   unclaimed: Row[];
   unprobed?: Row[];
@@ -571,6 +578,7 @@ export function CheckPanel({
     ? pendingChange(result, dropUnclaimed)
     : { dropPending: false, nothingToChange: false };
   const failoverMoves = (dropUnclaimed ? result?.failover?.drop : result?.failover?.worker) ?? [];
+  const primary = dropUnclaimed ? result?.primary?.drop : result?.primary?.worker;
   const failoverRows = result && [...result.rows, ...result.unclaimed, ...(result.unprobed ?? [])];
   const failoverLabel = (id: number) => streamLabel(failoverRows ?? undefined, id);
 
@@ -1020,6 +1028,14 @@ export function CheckPanel({
             </label>
           )}
 
+          {primary && (
+            <div className="mt-3 rounded-lg border border-[var(--color-line)] p-3">
+              <PrimaryExplanation
+                decision={primary}
+                label={(id) => streamLabel(result?.rows, id)}
+              />
+            </div>
+          )}
           {result && failoverMoves.length > 0 && (
             <div className="mt-3 space-y-2 rounded-lg border border-[var(--color-line)] p-3">
               <h4 className="text-sm font-medium">Provider-diverse backups</h4>

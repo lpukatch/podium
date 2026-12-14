@@ -11,6 +11,8 @@ import {
   parsePolicies,
 } from './eligibility';
 import { resolveOrdering, withChannelRanking } from './ordering';
+import { primaryPolicyKey, primaryRulesKey } from './primary-policy';
+import { type PrimaryDecision, planPrimary } from './primary-retention';
 import { diversifyBackups, type FailoverMove } from './provider-failover';
 import { channelResolutionCeiling, channelResolutionFloor } from './resolution';
 import { loadRules } from './rules';
@@ -44,6 +46,7 @@ export interface SimulationSide {
   status: 'ranked' | 'excluded' | 'unmanaged' | 'measure-only' | 'no-matches';
   afterKickoff: boolean;
   failover?: FailoverMove[];
+  primary?: PrimaryDecision;
 }
 
 export interface SimulationChannel {
@@ -219,6 +222,7 @@ export function simulateRanking(
         providerId: stream.providerId,
         result: cached.result,
         stability: stability.get(id),
+        measurement: { at: probedAt, fresh: false },
       });
     }
 
@@ -264,12 +268,33 @@ export function simulateRanking(
     const ordered = removal
       ? dropDeadStreams(composed, byId, removal, store.deadStreaks(composed), alive)
       : { order: composed };
-    const { order, moves } = diversifyBackups(ordered.order, ranking, strategy, audioOnly);
+    const retention = strategy.primaryRetention?.enabled
+      ? planPrimary(
+          ordered.order,
+          channel.streams,
+          ranking,
+          strategy,
+          entries,
+          primaryPolicyKey(
+            primaryRulesKey(cfg, view.matcher, channel, policy),
+            strategy,
+            audioOnly,
+          ),
+          store.primaryState(channel.id),
+        )
+      : undefined;
+    const { order, moves } = diversifyBackups(
+      retention?.order ?? ordered.order,
+      ranking,
+      strategy,
+      audioOnly,
+    );
     return {
       ...base,
       status: 'ranked',
       order,
       ranking,
+      ...(retention?.decision ? { primary: retention.decision } : {}),
       ...(moves.length > 0 ? { failover: moves } : {}),
       eligibleFallbacks: order.slice(1).filter((id) => eligible.has(id)),
     };

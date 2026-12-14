@@ -213,6 +213,13 @@ describe('renderMetrics', () => {
     expect(m.get('podium_runs_interrupted_total')).toBe(1);
   });
 
+  it('exposes separate durable counters for primary switches and backup reshuffles', () => {
+    store.bumpLifetimeTotals({ primary_changed: 3, backups_reshuffled: 7 });
+    const m = parse(renderMetrics(store, { maxAgeMs: 3600_000, now: NOW }));
+    expect(m.get('podium_channel_primary_changes_total')).toBe(3);
+    expect(m.get('podium_channel_backup_reshuffles_total')).toBe(7);
+  });
+
   it('keeps lifetime totals when the runs history is trimmed', () => {
     // The counter used to be a SUM over the runs table, which drops rows past
     // RUN_HISTORY_MS -- so the totals, and every rate() on them, walked

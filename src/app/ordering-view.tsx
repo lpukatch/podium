@@ -1,6 +1,10 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import {
+  DEFAULT_PRIMARY_RETENTION,
+  type PrimaryRetentionConfig,
+} from '@/lib/primary-retention-config';
 import { DEFAULT_FAILOVER, type FailoverConfig } from '@/lib/provider-failover';
 import { RankingPreview } from './ranking-preview';
 
@@ -38,14 +42,17 @@ interface OrderingState {
   preference: string[];
   weights: Weights;
   failover: FailoverDraft;
+  retention: RetentionDraft;
 }
 
 type FailoverDraft = Omit<FailoverConfig, 'tolerancePercent'> & { tolerancePercent: string };
+type RetentionDraft = { enabled: boolean; improvementPercent: string; observations: string };
 
 interface Response {
   mode: Mode;
   providerPreference: string[];
   failover: FailoverConfig;
+  primaryRetention: PrimaryRetentionConfig;
   weights: {
     resolution: number;
     bitrate: number;
@@ -135,10 +142,19 @@ const same = (a: OrderingState, b: OrderingState): boolean =>
   a.mode === b.mode &&
   a.preference.join('\n') === b.preference.join('\n') &&
   JSON.stringify(a.weights) === JSON.stringify(b.weights) &&
-  JSON.stringify(a.failover) === JSON.stringify(b.failover);
+  JSON.stringify(a.failover) === JSON.stringify(b.failover) &&
+  JSON.stringify(a.retention) === JSON.stringify(b.retention);
 
 function failoverDraft(config: FailoverConfig): FailoverDraft {
   return { ...config, tolerancePercent: String(config.tolerancePercent) };
+}
+
+function retentionDraft(config: PrimaryRetentionConfig): RetentionDraft {
+  return {
+    enabled: config.enabled,
+    improvementPercent: String(config.improvementPercent),
+    observations: String(config.observations),
+  };
 }
 
 /**
@@ -169,8 +185,17 @@ export function OrderingView() {
   const [defaults, setDefaults] = useState<Weights>(weights);
   const [providers, setProviders] = useState<Provider[]>([]);
   const [failover, setFailover] = useState<FailoverDraft>(() => failoverDraft(DEFAULT_FAILOVER));
+  const [retention, setRetention] = useState<RetentionDraft>(() =>
+    retentionDraft(DEFAULT_PRIMARY_RETENTION),
+  );
 
-  const [saved, setSaved] = useState<OrderingState>({ mode, preference, weights, failover });
+  const [saved, setSaved] = useState<OrderingState>({
+    mode,
+    preference,
+    weights,
+    failover,
+    retention,
+  });
   const [advanced, setAdvanced] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -189,11 +214,14 @@ export function OrderingView() {
     setProviders(body.providers);
     const nextFailover = failoverDraft(body.failover);
     setFailover(nextFailover);
+    const nextRetention = retentionDraft(body.primaryRetention ?? DEFAULT_PRIMARY_RETENTION);
+    setRetention(nextRetention);
     setSaved({
       mode: body.mode,
       preference: body.providerPreference,
       weights: w,
       failover: nextFailover,
+      retention: nextRetention,
     });
   }, []);
 
@@ -219,7 +247,7 @@ export function OrderingView() {
     void load();
   }, [load]);
 
-  const current: OrderingState = { mode, preference, weights, failover };
+  const current: OrderingState = { mode, preference, weights, failover, retention };
   const dirty = !same(current, saved);
 
   // The "Saved." confirmation is dismissed by the first edit after it, not
@@ -240,6 +268,11 @@ export function OrderingView() {
     failover: {
       ...failover,
       tolerancePercent: Number(failover.tolerancePercent),
+    },
+    primaryRetention: {
+      enabled: retention.enabled,
+      improvementPercent: Number(retention.improvementPercent),
+      observations: Number(retention.observations),
     },
     weights: {
       resolution: num(weights.resolution),
@@ -304,6 +337,16 @@ export function OrderingView() {
     Number.isInteger(tolerance) &&
     tolerance >= 0 &&
     tolerance <= 100;
+  const improvement = Number(retention.improvementPercent);
+  const observations = Number(retention.observations);
+  const retentionValid =
+    retention.improvementPercent.trim() !== '' &&
+    Number.isInteger(improvement) &&
+    improvement >= 0 &&
+    improvement <= 100 &&
+    Number.isInteger(observations) &&
+    observations >= 1 &&
+    observations <= 10;
 
   return (
     <div className={`${card} p-5`}>
@@ -509,6 +552,66 @@ export function OrderingView() {
         )}
       </fieldset>
 
+      <fieldset
+        className="mt-4 border-t border-[var(--color-line)] pt-3"
+        disabled={loading || saving}
+      >
+        <label className="flex items-center gap-2 text-sm font-semibold">
+          <input
+            type="checkbox"
+            checked={retention.enabled}
+            onChange={(event) =>
+              setRetention({
+                ...(retentionValid ? retention : retentionDraft(DEFAULT_PRIMARY_RETENTION)),
+                enabled: event.target.checked,
+              })
+            }
+          />
+          Retain a healthy primary
+        </label>
+        <p className="mt-1 text-sm text-[var(--color-muted)]">
+          Keep the first stream until a challenger shows enough improvement on fresh checks. An
+          ineligible first stream can still be replaced immediately.
+        </p>
+        {retention.enabled && (
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="block text-sm">
+              Required quality improvement (%)
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                value={retention.improvementPercent}
+                onChange={(event) =>
+                  setRetention({ ...retention, improvementPercent: event.target.value })
+                }
+                className={`${input} mt-1`}
+              />
+            </label>
+            <label className="block text-sm">
+              Consecutive fresh comparisons
+              <input
+                type="number"
+                min={1}
+                max={10}
+                step={1}
+                value={retention.observations}
+                onChange={(event) =>
+                  setRetention({ ...retention, observations: event.target.value })
+                }
+                className={`${input} mt-1`}
+              />
+            </label>
+          </div>
+        )}
+        {!retentionValid && (
+          <p role="alert" className="mt-1 text-sm text-[var(--color-bad)]">
+            Enter a whole percentage from 0 to 100 and a whole number of comparisons from 1 to 10.
+          </p>
+        )}
+      </fieldset>
+
       {/* Advanced: quality weights. */}
       <div className="mt-4">
         <button
@@ -635,14 +738,18 @@ export function OrderingView() {
 
       {!loading && dirty && (
         <div className="mt-4">
-          <RankingPreview url="/api/ordering" body={draft} disabled={saving || !toleranceValid} />
+          <RankingPreview
+            url="/api/ordering"
+            body={draft}
+            disabled={saving || !toleranceValid || !retentionValid}
+          />
         </div>
       )}
       <div className="mt-4 flex items-center gap-3">
         <button
           type="button"
           className={btn}
-          disabled={loading || saving || !dirty || !toleranceValid}
+          disabled={loading || saving || !dirty || !toleranceValid || !retentionValid}
           onClick={save}
         >
           {saving ? 'Saving…' : 'Save ranking'}

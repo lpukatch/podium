@@ -27,6 +27,7 @@ import {
   parsePolicies,
 } from './eligibility';
 import { type Activity, Pacer, viewersByProvider } from './pacer';
+import { DEFAULT_PRIMARY_RETENTION } from './primary-retention-config';
 import type { ProbeResult } from './probe';
 import { DEFAULT_FAILOVER } from './provider-failover';
 import { RulesSource } from './rules-source';
@@ -2102,16 +2103,20 @@ describe('reorder live re-fetch', () => {
     strategy = DEFAULT_STRATEGY,
   ): Promise<{
     written: number[][];
+    liveReads: number;
     counters: { reordered: number; unchanged: number; assigned: number; removed: number };
     failures: string[];
   }> => {
     const written: number[][] = [];
     const failures: string[] = [];
+    let liveReads = 0;
     const fake = {
-      channel: async () =>
-        liveStreams === null
+      channel: async () => {
+        liveReads += 1;
+        return liveStreams === null
           ? null
-          : ({ id: 1, name: '', tvgId: '', streams: liveStreams, groupId: null } as Channel),
+          : ({ id: 1, name: '', tvgId: '', streams: liveStreams, groupId: null } as Channel);
+      },
       setStreamOrder: async (_id: number, order: number[]) => {
         written.push(order);
       },
@@ -2146,7 +2151,7 @@ describe('reorder live re-fetch', () => {
         strategy,
         snapshot,
       )
-      .then(() => ({ written, counters, failures }));
+      .then(() => ({ written, liveReads, counters, failures }));
   };
 
   it('writes the ranked order with strays appended', async () => {
@@ -2255,6 +2260,83 @@ describe('reorder live re-fetch', () => {
         },
       },
     ]);
+    expect(store.runTotals()).toMatchObject({ primaryChanged: 0, backupsReshuffled: 1 });
+  });
+
+  it('retains the live primary until two fresh confirmations, then records the switch', async () => {
+    const policy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      primaryRetention: { ...DEFAULT_PRIMARY_RETENTION, enabled: true },
+    };
+    const observations = (at: number, fresh: boolean) =>
+      entries.map(
+        (entry, i): RankEntry => ({
+          ...entry,
+          result: result({ height: 1080, bitrateKbps: i === 0 ? 6000 : 7500 }),
+          measurement: { at, fresh },
+        }),
+      );
+    const first = await reorder([1, 2], [1, 2], observations(10, true), runner, undefined, policy);
+    expect(first.written).toEqual([]);
+    expect(store.primaryState(1)).toMatchObject({ incumbent: 1, challenger: 2, count: 1 });
+
+    const cached = await reorder(
+      [1, 2],
+      [1, 2],
+      observations(10, false),
+      runner,
+      undefined,
+      policy,
+    );
+    expect(cached.written).toEqual([]);
+    expect(store.primaryState(1)?.count).toBe(1);
+    const second = await reorder([1, 2], [1, 2], observations(20, true), runner, undefined, policy);
+    expect(second.written).toEqual([[2, 1]]);
+    expect(store.primaryState(1)).toMatchObject({ incumbent: 2, challenger: null, count: 0 });
+    expect(store.runTotals()).toMatchObject({ primaryChanged: 1, backupsReshuffled: 0 });
+    expect(store.reorderHistory(1)).toMatchObject([
+      {
+        before: [1, 2],
+        after: [2, 1],
+        cause: { kind: 'primary', decision: { reason: 'sustained-improvement', count: 2 } },
+      },
+    ]);
+  });
+
+  it('does not read the live order again when only the incumbent measurement time changes', async () => {
+    const policy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      primaryRetention: { ...DEFAULT_PRIMARY_RETENTION, enabled: true },
+    };
+    const observe = (at: number): RankEntry[] =>
+      entries.map((entry) => ({ ...entry, measurement: { at, fresh: true } }));
+    const first = await reorder([2, 1], [2, 1], observe(10), runner, undefined, policy);
+    expect(first.liveReads).toBe(1);
+    const settled = await reorder([2, 1], [2, 1], observe(20), runner, undefined, policy);
+    expect(settled.liveReads).toBe(0);
+    expect(settled.written).toEqual([]);
+    expect(settled.counters.unchanged).toBe(1);
+  });
+
+  it('logs a skipped retention update when the live order is unavailable', async () => {
+    const policy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      primaryRetention: { ...DEFAULT_PRIMARY_RETENTION, enabled: true },
+    };
+    const logs: string[] = [];
+    const pass = await reorder(
+      null,
+      [1, 2],
+      entries,
+      runner,
+      (message) => logs.push(message),
+      policy,
+    );
+    expect(pass.liveReads).toBe(1);
+    expect(pass.written).toEqual([]);
+    expect(pass.counters.unchanged).toBe(0);
+    expect(store.primaryState(1)).toBeNull();
+    expect(logs).toEqual([expect.stringContaining('live order unavailable; skipping reorder')]);
   });
 
   describe('with PODIUM_AUTO_ASSIGN on', () => {

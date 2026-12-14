@@ -17,6 +17,7 @@ import {
   Matcher,
 } from './matcher';
 import { DEFAULT_ORDERING, type OrderingConfig } from './ordering';
+import { DEFAULT_PRIMARY_RETENTION, parsePrimaryRetention } from './primary-retention-config';
 import { DEFAULT_FAILOVER, parseFailover } from './provider-failover';
 import { groupFilter } from './provider-groups';
 import {
@@ -111,6 +112,7 @@ const orderingSchema = z
     mode: z.string().optional(),
     provider_preference: z.array(z.string()).optional(),
     failover: z.unknown().optional(),
+    primary_retention: z.unknown().optional(),
     weights: orderingWeightsSchema,
   })
   .optional();
@@ -232,12 +234,15 @@ function parseOrdering(doc: RulesDoc, invalidOrdering: string[]): OrderingConfig
   const w = o.weights ?? {};
   const failover = parseFailover(o.failover);
   if (failover.error) invalidOrdering.push(`ordering.failover: ${failover.error}`);
+  const retention = parsePrimaryRetention(o.primary_retention);
+  if (retention.error) invalidOrdering.push(`ordering.primary_retention: ${retention.error}`);
   const mode: OrderingConfig['mode'] =
     o.mode === 'provider' || o.mode === 'alias' ? o.mode : 'quality';
   return {
     mode,
     providerPreference: o.provider_preference ?? [],
     failover: failover.config ?? DEFAULT_FAILOVER,
+    primaryRetention: retention.config ?? DEFAULT_PRIMARY_RETENTION,
     weights: {
       ...(w.resolution !== undefined ? { resolution: w.resolution } : {}),
       ...(w.bitrate !== undefined ? { bitrate: w.bitrate } : {}),

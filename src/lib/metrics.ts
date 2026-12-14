@@ -212,6 +212,18 @@ export function renderMetrics(store: Store, options: MetricsOptions): string {
   out.add('podium_streams_dead_total', 'Dead verdicts recorded.', 'counter', totals.dead);
   out.add('podium_channels_reordered_total', 'Channels reordered.', 'counter', totals.reordered);
   out.add(
+    'podium_channel_primary_changes_total',
+    'Successful worker writes that changed the first stream.',
+    'counter',
+    totals.primaryChanged,
+  );
+  out.add(
+    'podium_channel_backup_reshuffles_total',
+    'Successful worker writes that changed backup order with the same first stream and membership.',
+    'counter',
+    totals.backupsReshuffled,
+  );
+  out.add(
     'podium_streams_assigned_total',
     'Streams put onto a channel that did not carry them, all runs. Zero unless PODIUM_AUTO_ASSIGN is on.',
     'counter',
