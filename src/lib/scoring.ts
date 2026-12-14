@@ -6,7 +6,7 @@
  * break ties.
  */
 
-import { audioLanguageEvidence } from './audio-language';
+import { type AudioLanguageEvidence, audioLanguageEvidence } from './audio-language';
 import { isInterlaced, type ProbeResult } from './probe';
 import {
   MAX_RESOLUTIONS,
@@ -14,7 +14,13 @@ import {
   MIN_RESOLUTIONS,
   type MinResolution,
 } from './resolution';
-import { observedPlaying, type StabilityRecord, stabilityScore, tooUnstable } from './stability';
+import {
+  dropsPerHour,
+  observedPlaying,
+  type StabilityRecord,
+  stabilityScore,
+  tooUnstable,
+} from './stability';
 
 /** Normalisation ceilings. Anything at or above these scores 1.0 for that term. */
 const MAX_HEIGHT = 2160;
@@ -385,15 +391,27 @@ export function isHealthy(
   weights: Weights = DEFAULT_WEIGHTS,
   audioOnly = false,
 ): boolean {
-  if (!result.alive) return false;
+  return playbackProblem(result, weights, audioOnly) === null;
+}
+
+type PlaybackProblem = 'dead' | 'black' | 'bitrate-floor' | 'no-audio';
+
+function playbackProblem(
+  result: ProbeResult,
+  weights: Weights,
+  audioOnly: boolean,
+): PlaybackProblem | null {
+  if (!result.alive) return 'dead';
   // A slate is not a fallback. Alive, correctly sized, healthy bitrate -- and
   // showing nothing.
-  if (result.black) return false;
+  if (result.black) return 'black';
   // For audio-only streams (or streams with no video codec/height), video bitrate floor (e.g. 500kbps) does not apply.
   if (audioOnly || (!result.videoCodec && !result.height)) {
-    return result.audioBitrateKbps > 0 || result.bitrateKbps > 0 || result.audioChannels > 0;
+    return result.audioBitrateKbps > 0 || result.bitrateKbps > 0 || result.audioChannels > 0
+      ? null
+      : 'no-audio';
   }
-  return !belowBitrateFloor(result, weights);
+  return belowBitrateFloor(result, weights) ? 'bitrate-floor' : null;
 }
 
 /**
@@ -724,6 +742,175 @@ export const DEFAULT_STRATEGY: RankStrategy = {
   providerRank: new Map(),
 };
 
+export type RankingReason =
+  | 'eligibility'
+  | 'playback'
+  | 'drop-rate'
+  | 'alias-order'
+  | 'provider-order'
+  | 'measured-bitrate'
+  | 'observed-playback'
+  | 'preferred-language'
+  | 'quality-score'
+  | 'stream-id'
+  | 'tie';
+
+interface RankingCandidate {
+  streamId: number;
+  providerId: number;
+  providerTier: number | null;
+  stepOrder: number;
+  qualityScore: number;
+  languageBonus: number;
+  languageEvidence: AudioLanguageEvidence | null;
+  usable: boolean;
+  playbackProblem: PlaybackProblem | null;
+  belowResolution: boolean;
+  overResolution: boolean;
+  width: number;
+  height: number;
+  bitrateKbps: number | null;
+  observedPlayback: boolean;
+  dropsPerHour: number | null;
+  unstable: boolean;
+}
+
+export interface RankingDecision {
+  policy: {
+    mode: OrderingMode;
+    minBitrateKbps: number;
+    minResolution: MinResolution | null;
+    maxResolution: MaxResolution | null;
+    maxDropsPerHour: number;
+    stabilityWeight: number;
+    preferredAudioLanguage: string | null;
+  };
+  /** Best first. Each reason compares this candidate with the named position. */
+  candidates: (RankingCandidate & {
+    againstPrevious: RankingReason | null;
+    againstFirst: RankingReason | null;
+  })[];
+}
+
+function rankingCandidates(entries: RankEntry[], strategy: RankStrategy, audioOnly: boolean) {
+  const { weights, mode, providerRank, preferredAudioLanguage } = strategy;
+  const candidates: RankingCandidate[] = entries.map((entry) => {
+    const { result, stability } = entry;
+    const problem = playbackProblem(result, weights, audioOnly);
+    const belowResolution = !meetsResolutionFloor(result, weights, audioOnly);
+    const overResolution = !meetsResolutionCeiling(result, weights, audioOnly);
+    const usable = problem === null && !belowResolution && !overResolution;
+    const unstable = tooUnstable(stability, weights.maxDropsPerHour);
+    const observed = observedPlaying(stability);
+    const languageEvidence = preferredAudioLanguage
+      ? audioLanguageEvidence(result, preferredAudioLanguage)
+      : null;
+    return {
+      streamId: entry.streamId,
+      providerId: entry.providerId,
+      providerTier: mode === 'provider' ? (providerRank.get(entry.providerId) ?? null) : null,
+      stepOrder: entry.stepOrder,
+      qualityScore: score(result, weights, audioOnly, stability),
+      languageBonus:
+        usable && !unstable && languageEvidence?.status === 'match'
+          ? AUDIO_LANGUAGE_BONUS / 10_000
+          : 0,
+      languageEvidence,
+      usable,
+      playbackProblem: problem,
+      belowResolution,
+      overResolution,
+      width: result.width,
+      height: result.height,
+      bitrateKbps: bitrateUnknown(result) ? null : result.bitrateKbps,
+      observedPlayback: observed,
+      dropsPerHour: observed ? dropsPerHour(stability) : null,
+      unstable,
+    };
+  });
+  return candidates.sort((a, b) => compareCandidates(a, b, strategy)[0]);
+}
+
+/** Negative puts a first. The same result drives both sorting and explanations. */
+function compareCandidates(
+  a: RankingCandidate,
+  b: RankingCandidate,
+  strategy: RankStrategy,
+): [difference: number, reason: RankingReason] {
+  if (a.usable !== b.usable) return [a.usable ? -1 : 1, 'eligibility'];
+  const playback = Number(a.playbackProblem !== null) - Number(b.playbackProblem !== null);
+  if (playback !== 0) return [playback, 'playback'];
+
+  // A measured failure outranks explicit preference. Missing evidence below
+  // does not: provider and alias policy still lead among equally stable feeds.
+  if (a.unstable !== b.unstable) return [a.unstable ? 1 : -1, 'drop-rate'];
+  if (strategy.mode === 'alias' && a.stepOrder !== b.stepOrder) {
+    return [a.stepOrder - b.stepOrder, 'alias-order'];
+  }
+  if (strategy.mode === 'provider') {
+    const tier =
+      (a.providerTier ?? Number.MAX_SAFE_INTEGER) - (b.providerTier ?? Number.MAX_SAFE_INTEGER);
+    if (tier !== 0) return [tier, 'provider-order'];
+  }
+
+  if ((a.bitrateKbps === null) !== (b.bitrateKbps === null)) {
+    return [a.bitrateKbps === null ? 1 : -1, 'measured-bitrate'];
+  }
+  if (strategy.weights.stability > 0 && a.observedPlayback !== b.observedPlayback) {
+    return [a.observedPlayback ? -1 : 1, 'observed-playback'];
+  }
+
+  const quality = b.qualityScore - a.qualityScore;
+  const language = b.languageBonus - a.languageBonus;
+  if (language !== 0) {
+    const adjusted =
+      Math.round(b.qualityScore * 10_000) -
+      Math.round(a.qualityScore * 10_000) +
+      Math.round(language * 10_000);
+    // A bonus is decisive only if it breaks a tie or changes who wins.
+    if (adjusted !== 0 && Math.sign(adjusted) !== Math.sign(quality)) {
+      return [adjusted, 'preferred-language'];
+    }
+  }
+  if (quality !== 0) return [quality, 'quality-score'];
+  const id = a.streamId - b.streamId;
+  return [id, id !== 0 ? 'stream-id' : 'tie'];
+}
+
+/** A serializable snapshot of what ranked, why, and under which policy. */
+export function explainRanking(
+  entries: RankEntry[],
+  strategy: RankStrategy = DEFAULT_STRATEGY,
+  audioOnly = false,
+): RankingDecision {
+  const { mode, weights, preferredAudioLanguage } = strategy;
+  const candidates = rankingCandidates(entries, strategy, audioOnly);
+  return {
+    policy: {
+      mode,
+      minBitrateKbps: weights.minBitrateKbps,
+      minResolution: weights.minResolution ?? null,
+      maxResolution: weights.maxResolution ?? null,
+      maxDropsPerHour: weights.maxDropsPerHour,
+      stabilityWeight: weights.stability,
+      preferredAudioLanguage: preferredAudioLanguage ?? null,
+    },
+    candidates: candidates.map((candidate, i) => {
+      const previous = candidates[i - 1];
+      const first = candidates[0];
+      const againstPrevious = previous ? compareCandidates(previous, candidate, strategy)[1] : null;
+      return {
+        ...candidate,
+        againstPrevious,
+        againstFirst:
+          previous && first && previous !== first
+            ? compareCandidates(first, candidate, strategy)[1]
+            : againstPrevious,
+      };
+    }),
+  };
+}
+
 /**
  * Order stream ids best-first.
  *
@@ -747,87 +934,5 @@ export function rank(
   strategy: RankStrategy = DEFAULT_STRATEGY,
   audioOnly = false,
 ): number[] {
-  const { weights, mode, providerRank, preferredAudioLanguage } = strategy;
-  const matches = preferredAudioLanguage
-    ? new Set(
-        entries.filter(
-          (entry) => audioLanguageEvidence(entry.result, preferredAudioLanguage).status === 'match',
-        ),
-      )
-    : undefined;
-  return [...entries]
-    .sort((a, b) => {
-      const aUsable = isUsable(a.result, weights, audioOnly);
-      const usable = Number(isUsable(b.result, weights, audioOnly)) - Number(aUsable);
-      if (usable !== 0) return usable;
-      // Without a resolution floor the two tests agree, so this never decides
-      // anything and an install that has not set one ranks exactly as before.
-      const healthy =
-        (isHealthy(a.result, weights, audioOnly) ? 0 : 1) -
-        (isHealthy(b.result, weights, audioOnly) ? 0 : 1);
-      if (healthy !== 0) return healthy;
-
-      // Above the mode keys, unlike the unmeasured-bitrate one below it, and
-      // that is the difference between a preference and a fact. Provider and
-      // alias order say which stream an operator would rather serve; this says
-      // one of them has been measured failing to serve at all. A curated order
-      // is worth overruling for that, where it is not worth overruling merely
-      // because a bitrate is missing.
-      //
-      // Inert unless `maxDropsPerHour` is set, which it is not by default.
-      const aUnstable = tooUnstable(a.stability, weights.maxDropsPerHour);
-      const stable = Number(aUnstable) - Number(tooUnstable(b.stability, weights.maxDropsPerHour));
-      if (stable !== 0) return stable;
-
-      if (mode === 'alias' && a.stepOrder !== b.stepOrder) return a.stepOrder - b.stepOrder;
-      if (mode === 'provider') {
-        const ta = providerRank.get(a.providerId) ?? Number.MAX_SAFE_INTEGER;
-        const tb = providerRank.get(b.providerId) ?? Number.MAX_SAFE_INTEGER;
-        if (ta !== tb) return ta - tb;
-      }
-
-      // An unmeasured stream is not a better stream. `score` gives its bitrate
-      // term a zero, which costs it only `weights.bitrate` -- enough to leave a
-      // 1080p50 feed we never measured ahead of a 720p25 one we did, on the
-      // strength of resolution and fps alone. Rank it behind everything we have
-      // real data for and let the short unknown-bitrate TTL re-probe it into its
-      // true position.
-      //
-      // Below the mode key, not above it: provider and alias order are the
-      // operator's explicit curation, and a missing measurement is not grounds
-      // to overrule them. Within a tier, and in quality mode throughout, known
-      // beats unknown outright.
-      const measured = (bitrateUnknown(a.result) ? 1 : 0) - (bitrateUnknown(b.result) ? 1 : 0);
-      if (measured !== 0) return measured;
-
-      // The same argument one term over, gated by the weight it belongs to: a
-      // stream the ledger has never seen play is not a stable stream. With the
-      // term excluded in `score` an unmeasured stream can still out-score a
-      // measured one that drops -- a 4K feed nobody has watched against a
-      // flapping 1080p one that has at least proved it serves video -- on the
-      // strength of its remaining terms alone. Inert at weight 0, like the
-      // cliff above, so an install that has not opted into the term keeps its
-      // order however unwatched its streams. Soaks close the gap from above:
-      // `planSoaks` takes never-observed streams first.
-      const seen =
-        weights.stability > 0
-          ? (observedPlaying(a.stability) ? 0 : 1) - (observedPlaying(b.stability) ? 0 : 1)
-          : 0;
-      if (seen !== 0) return seen;
-
-      const aScore = score(a.result, weights, audioOnly, a.stability);
-      const bScore = score(b.result, weights, audioOnly, b.stability);
-      if (matches?.size && aUsable && !aUnstable) {
-        const languageDelta = Number(matches.has(b)) - Number(matches.has(a));
-        const adjustedDelta =
-          Math.round(bScore * 10_000) -
-          Math.round(aScore * 10_000) +
-          languageDelta * AUDIO_LANGUAGE_BONUS;
-        if (adjustedDelta !== 0) return adjustedDelta;
-      }
-      const scoreDelta = bScore - aScore;
-      if (scoreDelta !== 0) return scoreDelta;
-      return a.streamId - b.streamId;
-    })
-    .map((entry) => entry.streamId);
+  return rankingCandidates(entries, strategy, audioOnly).map((entry) => entry.streamId);
 }
