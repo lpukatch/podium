@@ -168,6 +168,38 @@ export interface AssignOptions {
   pruneOrder?: number[];
 }
 
+/** Decide which ranked streams may be added or pruned under the assignment policy. */
+export function rankAssignment(
+  config: Config,
+  entries: RankEntry[],
+  strategy: RankStrategy,
+  audioOnly: boolean | undefined,
+  blocked: Set<number>,
+): AssignOptions {
+  const assign: AssignOptions = {
+    eligible: new Set(
+      entries
+        .filter((entry) => isUsable(entry.result, strategy.weights, audioOnly))
+        .filter((entry) => !blocked.has(entry.streamId))
+        .map((entry) => entry.streamId),
+    ),
+    max: config.PODIUM_AUTO_ASSIGN_MAX,
+  };
+  if (config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER > 0) {
+    assign.providerOf = new Map(entries.map((entry) => [entry.streamId, entry.providerId]));
+    assign.maxPerProvider = config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER;
+    assign.prunePerProvider = config.PODIUM_AUTO_ASSIGN_PRUNE_PER_PROVIDER;
+    if (assign.prunePerProvider && strategy.preferredAudioLanguage) {
+      assign.pruneOrder = rank(
+        entries,
+        { ...strategy, preferredAudioLanguage: undefined },
+        audioOnly,
+      );
+    }
+  }
+  return assign;
+}
+
 /**
  * The stream ids to write back to a channel, from a ranked list and the streams
  * it currently carries.
@@ -4078,38 +4110,15 @@ export class Runner {
     // it has to be, or it could never sink past the streams above it -- but
     // assigning one would add a source nobody can play, so eligibility is
     // decided here, on the verdicts, rather than inside composeOrder.
-    let assign: AssignOptions | undefined;
-    if (config.PODIUM_AUTO_ASSIGN) {
-      // A stream someone took off this channel by hand stays off it. It is
-      // still matched and still healthy, so nothing else here would stop the
-      // next pass putting it straight back and making the removal look like it
-      // never happened.
-      const blocked = this.deps.store.assignBlocks(channelId);
-      assign = {
-        eligible: new Set(
-          entries
-            .filter((entry) => isUsable(entry.result, strategy.weights, snapshot.audioOnly))
-            .filter((entry) => !blocked.has(entry.streamId))
-            .map((entry) => entry.streamId),
-        ),
-        max: config.PODIUM_AUTO_ASSIGN_MAX,
-      };
-      // The per-provider ceiling, only when configured, so an install that
-      // never sets it hands composeOrder the exact object it always did. Every
-      // entry carries its provider, so the map is the ranking's own data.
-      if (config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER > 0) {
-        assign.providerOf = new Map(entries.map((entry) => [entry.streamId, entry.providerId]));
-        assign.maxPerProvider = config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER;
-        assign.prunePerProvider = config.PODIUM_AUTO_ASSIGN_PRUNE_PER_PROVIDER;
-        if (assign.prunePerProvider && strategy.preferredAudioLanguage) {
-          assign.pruneOrder = rank(
-            entries,
-            { ...strategy, preferredAudioLanguage: undefined },
-            snapshot.audioOnly,
-          );
-        }
-      }
-    }
+    const assign = config.PODIUM_AUTO_ASSIGN
+      ? rankAssignment(
+          config,
+          entries,
+          strategy,
+          snapshot.audioOnly,
+          this.deps.store.assignBlocks(channelId),
+        )
+      : undefined;
     // What removal is not allowed to take. Computed per candidate order,
     // because the live re-read below may carry streams the pass-start snapshot
     // did not -- but the unclaimed clock is advanced exactly once, off the

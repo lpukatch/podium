@@ -1494,8 +1494,18 @@ export class Store {
   private static initializedPaths = new Set<string>();
   private readonly warn: (message: string) => void;
 
-  constructor(path: string, warn: (message: string) => void = (message) => console.warn(message)) {
+  constructor(
+    path: string,
+    warn: (message: string) => void = (message) => console.warn(message),
+    { readonly = false } = {},
+  ) {
     this.warn = warn;
+    if (readonly) {
+      this.db = new Database(path, { readonly: true });
+      this.db.pragma('temp_store = MEMORY');
+      this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+      return;
+    }
     mkdirSync(dirname(path), { recursive: true });
     this.db = new Database(path);
     this.db.pragma('journal_mode = WAL');
@@ -4303,6 +4313,11 @@ export class Store {
   /** All catalogue.json publishers share the SQLite writer lock. */
   withCatalogueSnapshotWrite<T>(write: () => T): T {
     return this.db.transaction(write).immediate();
+  }
+
+  /** Keep a multi-query report on the same database snapshot while the worker writes. */
+  withReadSnapshot<T>(read: () => T): T {
+    return this.db.transaction(read)();
   }
 
   /**

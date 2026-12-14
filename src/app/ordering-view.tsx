@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { RankingPreview } from './ranking-preview';
 
 type Mode = 'quality' | 'provider' | 'alias';
 type HdrPreference = 'none' | 'hlg' | 'pq';
@@ -211,34 +212,36 @@ export function OrderingView() {
     if (dirty) setJustSaved(false);
   }, [dirty]);
 
+  const num = (s: string) => {
+    const n = Number(s);
+    return Number.isFinite(n) ? n : 0;
+  };
+  const draft = JSON.stringify({
+    mode,
+    providerPreference: preference,
+    weights: {
+      resolution: num(weights.resolution),
+      bitrate: num(weights.bitrate),
+      fps: num(weights.fps),
+      codec: num(weights.codec),
+      audio: num(weights.audio),
+      hdr: num(weights.hdr),
+      stability: num(weights.stability),
+      preferH265: weights.preferH265,
+      hdrPreference: weights.hdrPreference,
+      hevcBitrateFactor: num(weights.hevcBitrateFactor),
+      uhdBitrateKbps: num(weights.uhdBitrateKbps),
+      maxDropsPerHour: num(weights.maxDropsPerHour),
+    },
+  });
+
   const save = async () => {
     setSaving(true);
     try {
-      const num = (s: string) => {
-        const n = Number(s);
-        return Number.isFinite(n) ? n : 0;
-      };
       const resp = await fetch('/api/ordering', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          mode,
-          providerPreference: preference,
-          weights: {
-            resolution: num(weights.resolution),
-            bitrate: num(weights.bitrate),
-            fps: num(weights.fps),
-            codec: num(weights.codec),
-            audio: num(weights.audio),
-            hdr: num(weights.hdr),
-            stability: num(weights.stability),
-            preferH265: weights.preferH265,
-            hdrPreference: weights.hdrPreference,
-            hevcBitrateFactor: num(weights.hevcBitrateFactor),
-            uhdBitrateKbps: num(weights.uhdBitrateKbps),
-            maxDropsPerHour: num(weights.maxDropsPerHour),
-          },
-        }),
+        body: draft,
       });
       const body = (await resp.json()) as { error?: string };
       if (!resp.ok || body.error) {
@@ -501,6 +504,11 @@ export function OrderingView() {
         )}
       </div>
 
+      {!loading && dirty && (
+        <div className="mt-4">
+          <RankingPreview url="/api/ordering" body={draft} disabled={saving} />
+        </div>
+      )}
       <div className="mt-4 flex items-center gap-3">
         <button type="button" className={btn} disabled={loading || saving || !dirty} onClick={save}>
           {saving ? 'Saving…' : 'Save ranking'}

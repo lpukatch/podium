@@ -13,6 +13,11 @@ import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { parseMaxResolution, parseMinResolution, RESOLUTION_CHOICES } from '@/lib/resolution';
 import {
+  rankingPreview,
+  rankingPreviewCatalogue,
+  rankingPreviewRules,
+} from '@/lib/server/ranking-preview';
+import {
   readRulesDoc,
   type Snapshot,
   snapshot,
@@ -38,10 +43,19 @@ export async function PUT(request: Request, context: { params: Promise<{ groupId
   }
 }
 
+export async function POST(request: Request, context: { params: Promise<{ groupId: string }> }) {
+  try {
+    return await putGroupRule(request, context, rankingPreviewCatalogue(), true);
+  } catch (error) {
+    return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
+  }
+}
+
 async function putGroupRule(
   request: Request,
   context: { params: Promise<{ groupId: string }> },
   snap: Snapshot | null,
+  preview = false,
 ) {
   const { groupId } = await context.params;
   const id = Number(groupId);
@@ -107,11 +121,15 @@ async function putGroupRule(
     );
   }
 
-  const doc = readRulesDoc();
-  const groups = (doc.groups ?? {}) as Record<string, unknown>;
+  const doc = preview ? rankingPreviewRules() : readRulesDoc();
+  const groups = { ...((doc.groups ?? {}) as Record<string, unknown>) };
   const stored = groups[String(id)];
   const storedObj =
-    stored && typeof stored === 'object' ? (stored as Record<string, unknown>) : undefined;
+    typeof stored === 'string'
+      ? { mode: stored }
+      : stored && typeof stored === 'object'
+        ? (stored as Record<string, unknown>)
+        : undefined;
   const groupName = snap?.groups.find((group) => group.id === id)?.name;
   const matchedPattern = groupName
     ? parseGroupPatterns(doc.group_patterns).find((pattern) =>
@@ -231,8 +249,9 @@ async function putGroupRule(
     };
   }
 
-  doc.groups = groups;
-  writeRulesDoc(doc);
+  const proposed = { ...doc, groups };
+  if (preview) return rankingPreview(doc, proposed, { scope: { groupId: id }, catalogue: snap });
+  writeRulesDoc(proposed);
   return NextResponse.json({
     status: 'saved',
     mode,

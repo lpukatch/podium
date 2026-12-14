@@ -9,6 +9,7 @@ import {
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { parseMaxResolution, parseMinResolution, RESOLUTION_CHOICES } from '@/lib/resolution';
+import { rankingPreview, rankingPreviewRules } from '@/lib/server/ranking-preview';
 import {
   readRulesDoc,
   snapshot,
@@ -42,7 +43,18 @@ export async function PUT(request: Request) {
   }
 }
 
-async function putGroupPattern(request: Request) {
+export async function POST(request: Request) {
+  try {
+    const removing = new URL(request.url).searchParams.has('pattern');
+    return removing
+      ? await deleteGroupPattern(request, true)
+      : await putGroupPattern(request, true);
+  } catch (error) {
+    return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
+  }
+}
+
+async function putGroupPattern(request: Request, preview = false) {
   const parsed = await readJson<{
     pattern?: string;
     mode?: string;
@@ -65,7 +77,7 @@ async function putGroupPattern(request: Request) {
     return NextResponse.json({ error: parsed.message }, { status: parsed.status });
   }
   const body = parsed.value;
-  const pattern = (body.pattern ?? '').trim();
+  const pattern = typeof body.pattern === 'string' ? body.pattern.trim() : '';
   const mode = body.mode ?? ALWAYS;
 
   if (!pattern) return NextResponse.json({ error: 'pattern is required' }, { status: 400 });
@@ -97,8 +109,8 @@ async function putGroupPattern(request: Request) {
     );
   }
 
-  const doc = readRulesDoc();
-  const patterns = (doc.group_patterns ?? []) as PatternRow[];
+  const doc = preview ? rankingPreviewRules() : readRulesDoc();
+  const patterns = [...((doc.group_patterns ?? []) as PatternRow[])];
   const existing = patterns.findIndex((p) => p.pattern.toLowerCase() === pattern.toLowerCase());
   const audioOnly =
     body.audioOnly ??
@@ -176,8 +188,9 @@ async function putGroupPattern(request: Request) {
     else patterns.push(entry);
   }
 
-  doc.group_patterns = patterns;
-  writeRulesDoc(doc);
+  const proposed = { ...doc, group_patterns: patterns };
+  if (preview) return rankingPreview(doc, proposed, { scope: { pattern } });
+  writeRulesDoc(proposed);
 
   const snap = await snapshot();
   const test = compileGlob(pattern);
@@ -196,11 +209,15 @@ export async function DELETE(request: Request) {
   }
 }
 
-async function deleteGroupPattern(request: Request) {
+async function deleteGroupPattern(request: Request, preview = false) {
   const pattern = new URL(request.url).searchParams.get('pattern') ?? '';
-  const doc = readRulesDoc();
+  const doc = preview ? rankingPreviewRules() : readRulesDoc();
   const patterns = (doc.group_patterns ?? []) as PatternRow[];
-  doc.group_patterns = patterns.filter((p) => p.pattern.toLowerCase() !== pattern.toLowerCase());
-  writeRulesDoc(doc);
+  const proposed = {
+    ...doc,
+    group_patterns: patterns.filter((p) => p.pattern.toLowerCase() !== pattern.toLowerCase()),
+  };
+  if (preview) return rankingPreview(doc, proposed, { scope: { pattern } });
+  writeRulesDoc(proposed);
   return NextResponse.json({ status: 'removed' });
 }

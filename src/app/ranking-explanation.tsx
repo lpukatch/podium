@@ -18,7 +18,7 @@ function playbackProblem(candidate: Candidate, policy: Policy): string | null {
   }
 }
 
-function eligibilityProblems(candidate: Candidate, policy: Policy): string {
+export function eligibilityProblems(candidate: Candidate, policy: Policy): string {
   const problems: string[] = [];
   const playback = playbackProblem(candidate, policy);
   if (playback) problems.push(playback);

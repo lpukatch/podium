@@ -1,10 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { RANKING_SETTING_KEYS } from '@/lib/ranking-setting-keys';
 import type { RequireClause } from '@/lib/setting-requirements';
 import { clampNote, unsatisfiedRequires } from '@/lib/setting-requirements';
 import { VERSION } from '@/lib/version';
 import { ConnectActivityPanel } from './connect-activity';
+import { RankingPreview } from './ranking-preview';
 
 interface Field {
   key: string;
@@ -338,6 +340,8 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
       setBusy(false);
     }
   };
+
+  const rankingEdits = RANKING_SETTING_KEYS.filter((key) => Object.hasOwn(edits, key));
 
   const runTest = async () => {
     setBusy(true);
@@ -850,6 +854,17 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
       </div>
 
       <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-3 border-t border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-3 shadow-[0_-4px_16px_rgb(0_0_0_/_0.05)] sm:-mx-6 sm:px-6">
+        {rankingEdits.length > 0 && (
+          <div className="basis-full">
+            <RankingPreview
+              url="/api/settings/ranking-preview"
+              body={JSON.stringify(
+                Object.fromEntries(rankingEdits.map((key) => [key, edits[key]])),
+              )}
+              disabled={busy}
+            />
+          </div>
+        )}
         <button
           type="button"
           className={`${btn} !border-[var(--color-accent-solid)] !bg-[var(--color-accent-solid)] !text-[var(--color-on-accent)]`}
