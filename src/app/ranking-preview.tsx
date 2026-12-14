@@ -9,7 +9,6 @@ const gapLabels = {
   expired: 'Cached verdict expired',
   'recheck-requested': 'Cached verdict predates a requested recheck',
   'probe-mode': 'Cached verdict used a different audio/video mode',
-  catalogue: 'Missing or stale stream in the catalogue',
 };
 
 const statusLabels = {
@@ -94,16 +93,16 @@ function Impact({ result }: { result: RankingSimulation }) {
       aria-label="Ranking impact"
       className="mt-2 max-h-[55vh] space-y-2 overflow-y-auto rounded-lg border border-[var(--color-line)] p-3 text-sm"
     >
-      <p role="status">
-        {counts.channels} channels · {counts.primaryChanged} change first choice ·{' '}
+      <p>
+        {counts.channels} ranked channels · {counts.primaryChanged} change first choice ·{' '}
         {counts.lostFallback} lose their last eligible fallback · {counts.insufficientEvidence} have
         insufficient evidence · {counts.otherChanges} have other changes · {counts.unchanged}{' '}
         unchanged
       </p>
       <p className="text-[var(--color-muted)]">
         Cache from {new Date(result.catalogueAt).toLocaleString()}. A fallback is a matched stream
-        after the first position that passes playback and resolution checks. Kickoff windows are
-        assumed open; this does not check when the worker can act.
+        after the first position that passes the playback, resolution and drop-rate checks. Kickoff
+        windows are assumed open; this does not check when the worker can act.
       </p>
       {result.channels.slice(0, limit).map((channel) => (
         <details key={channel.id} className="border-t border-[var(--color-line)] pt-2">
@@ -167,8 +166,15 @@ function PreviewRequest({ url, body, disabled }: PreviewProps) {
     }
   };
 
+  // One live region for the component's lifetime: a region inserted together
+  // with its content is never announced, so the result below carries no role
+  // and only this span's text changes speak. The error path needs no help --
+  // `role="alert"` announces on insertion.
   return (
     <div>
+      <span role="status" className="sr-only">
+        {loading ? 'Previewing ranking impact.' : result ? 'Ranking preview ready.' : ''}
+      </span>
       <button
         type="button"
         className="rounded-lg border border-[var(--color-line)] px-3 py-2 text-sm disabled:opacity-50"

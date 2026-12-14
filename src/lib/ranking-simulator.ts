@@ -31,7 +31,7 @@ export type SimulationScope = { groupId: number } | { pattern: string };
 
 interface EvidenceGap {
   streamId: number;
-  reason: 'missing-verdict' | 'expired' | 'recheck-requested' | 'probe-mode' | 'catalogue';
+  reason: 'missing-verdict' | 'expired' | 'recheck-requested' | 'probe-mode';
   probedAt?: number;
 }
 
@@ -58,6 +58,13 @@ export interface SimulationChannel {
 export interface RankingSimulation {
   catalogueAt: number;
   counts: {
+    /**
+     * Every channel the preview evaluated: the scope's channels, or with no
+     * scope the whole non-hidden catalogue. Unmanaged and measure-only
+     * channels are included and land in `unchanged` unless the proposal
+     * changes them, so the counts read over the same set the operator's
+     * lineup does rather than over the subset that happened to rank.
+     */
     channels: number;
     primaryChanged: number;
     lostFallback: number;
@@ -170,16 +177,13 @@ export function simulateRanking(
     const forcedAt = forcedAtFor(marks, channel.groupId, channel.id);
     const entries: RankEntry[] = [];
     const gaps = new Map<number, EvidenceGap>();
-    for (const id of channel.streams) {
-      const stream = byId.get(id);
-      if (!stream || stream.is_stale) gaps.set(id, { streamId: id, reason: 'catalogue' });
-    }
     for (const [id, stepOrder] of hits) {
       const stream = byId.get(id);
-      if (!stream || stream.is_stale) {
-        gaps.set(id, { streamId: id, reason: 'catalogue' });
-        continue;
-      }
+      // A stale or gone stream is skipped and the rest of the channel ranks,
+      // exactly as the worker does (`if (!stream || stream.is_stale) continue;`).
+      // One stale feed is not a reason the whole channel cannot be measured,
+      // and `protectedFromRemoval` keeps such streams on the channel anyway.
+      if (!stream || stream.is_stale) continue;
       // The worker's login pool shares one cache row. Old per-login rows are
       // not a substitute for a current pooled measurement.
       const cached = verdicts.get(id)?.get(POOLED_VARIANT);
@@ -223,8 +227,14 @@ export function simulateRanking(
     if (entries.length === 0) return { ...base, status: 'no-matches', eligibleFallbacks: [] };
 
     const ranked = ranking.candidates.map((candidate) => candidate.streamId);
+    // `usable` alone would count a known dropper: the comparator treats
+    // `unstable` as separate from eligibility, but a stream past
+    // `maxDropsPerHour` is not a fallback a viewer can be failed over to -- the
+    // same verdict the shared explanation gives when it labels the demotion.
     const eligible = new Set(
-      ranking.candidates.filter((candidate) => candidate.usable).map((c) => c.streamId),
+      ranking.candidates
+        .filter((candidate) => candidate.usable && !candidate.unstable)
+        .map((c) => c.streamId),
     );
     const assign = cfg.PODIUM_AUTO_ASSIGN
       ? rankAssignment(cfg, entries, strategy, audioOnly, store.assignBlocks(channel.id))
@@ -284,7 +294,6 @@ export function simulateRanking(
     const groupName = groupNames.get(channel.groupId ?? -1) ?? '';
     const before = evaluate(channel, groupName, beforeView, beforeRemoval);
     const after = evaluate(channel, groupName, afterView, afterRemoval);
-    if (!scope && !before.ranking && !after.ranking && before.status === after.status) continue;
     report.counts.channels += 1;
     const insufficientEvidence = before.order === null || after.order === null;
     const primaryChanged = Boolean(

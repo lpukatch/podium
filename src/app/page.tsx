@@ -1898,7 +1898,7 @@ export default function Page() {
                       <p className="mt-2.5 text-sm text-[var(--color-muted)]">
                         {MODES.find((m) => m.value === draftGroup.mode)?.hint}
                       </p>
-                      {group.mode === 'always' && group.ruled === 0 && group.channels > 0 && (
+                      {draftGroup.mode === 'always' && group.ruled === 0 && group.channels > 0 && (
                         <p className="mt-2.5 rounded-lg border border-[var(--color-warn)] px-3 py-2 text-sm text-[var(--color-warn)]">
                           Nothing in this group has a rule, so nothing here is being checked. Add an
                           alias to a channel, or set the group to <strong>Assigned</strong> to rank

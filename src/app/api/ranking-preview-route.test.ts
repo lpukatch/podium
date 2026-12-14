@@ -212,4 +212,138 @@ describe('lineup preview routes', () => {
     expect(store.settings().PODIUM_MIN_BITRATE_KBPS).toBe('500');
     expect(readFileSync(join(dir, 'rules.json'), 'utf8')).toBe(rules);
   });
+
+  it('ranks around streams the catalogue flags stale or no longer carries', async () => {
+    // The worker skips a stale or gone stream and keeps ranking the rest of the
+    // channel; the preview must not blank the whole channel over one of them.
+    const channels = [
+      channel(1, 'Affected', [1, 2]),
+      channel(2, 'Unchanged', [3, 4]),
+      channel(3, 'Unmeasured', [5, 6]),
+      channel(4, 'Expired', [7, 8]),
+      channel(5, 'Pattern only', [9, 10], 43),
+      channel(6, 'Stale carrier', [11, 12]),
+      channel(7, 'Gone carrier', [13, 14]),
+    ];
+    writeFileSync(
+      join(dir, 'catalogue.json'),
+      JSON.stringify({
+        fetchedAt: Date.now(),
+        channels,
+        groups: [
+          { id: 42, name: 'Sports A' },
+          { id: 43, name: 'Sports B' },
+        ],
+        streams: [
+          ...channels.slice(0, 5).flatMap((row) => row.streams.map(stream)),
+          stream(11),
+          { ...stream(12), is_stale: true },
+          stream(13),
+          // Stream 14 is on channel 7 but gone from the catalogue.
+        ],
+        providers: [
+          { id: 1, name: 'One' },
+          { id: 2, name: 'Two' },
+        ],
+      }),
+    );
+    for (const id of [11, 12, 13]) store.put(id, `hash-${id}`, probe(1080, 12000));
+    const { POST } = await import('./groups/[groupId]/route');
+    const context = { params: Promise.resolve({ groupId: '42' }) };
+    const response = await POST(request('/api/groups/42', { minResolution: '1080p' }), context);
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RankingSimulation;
+    expect(report.counts).toEqual({
+      channels: 6,
+      primaryChanged: 1,
+      lostFallback: 1,
+      insufficientEvidence: 2,
+      otherChanges: 0,
+      unchanged: 3,
+    });
+    expect(report.channels.find(({ id }) => id === 6)).toBeUndefined();
+    expect(report.channels.find(({ id }) => id === 7)).toBeUndefined();
+    const measure = await POST(request('/api/groups/42', { measureOnly: true }), context);
+    const measured = (await measure.json()) as RankingSimulation;
+    expect(measured.channels.find(({ id }) => id === 6)).toMatchObject({
+      insufficientEvidence: false,
+      before: { status: 'ranked', order: [11, 12], evidence: [] },
+      after: { status: 'measure-only', order: [11, 12], evidence: [] },
+    });
+  });
+
+  it('does not count a known dropper as an eligible fallback', async () => {
+    const db = new Database(join(dir, 'podium.db'));
+    const now = Date.now();
+    // Two failovers in ten minutes of watching: 12 drops an hour, past a
+    // proposed limit of 5. The saved rules doc has no `maxDropsPerHour`, so the
+    // stream is only unstable on the proposed side.
+    const leg = db.prepare(
+      `INSERT INTO stream_legs
+         (stream_id, channel_key, channel_id, started_at, ended_at, watched_ms, stalled_ms, stalls, ended)
+       VALUES (2, 'key', 1, ?, ?, 300000, 0, 0, 'failover')`,
+    );
+    leg.run(now - 600_000, now - 300_000);
+    leg.run(now - 300_000, now);
+    db.close();
+    const { POST } = await import('./ordering/route');
+    const response = await POST(request('/api/ordering', { weights: { maxDropsPerHour: 5 } }));
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RankingSimulation;
+    expect(report.channels.find(({ id }) => id === 1)).toMatchObject({
+      lostFallback: true,
+      before: { order: [1, 2], eligibleFallbacks: [2] },
+      after: {
+        order: [1, 2],
+        eligibleFallbacks: [],
+        ranking: { candidates: [{ streamId: 1 }, { streamId: 2, unstable: true }] },
+      },
+    });
+  });
+
+  it('counts every channel an unscoped preview simulated, managed or not', async () => {
+    // Channel 8's group has no policy and no rule: it is unmanaged on both
+    // sides, and a lineup-wide preview must still count it rather than drop it
+    // from the totals.
+    const channels = [
+      channel(1, 'Affected', [1, 2]),
+      channel(2, 'Unchanged', [3, 4]),
+      channel(3, 'Unmeasured', [5, 6]),
+      channel(4, 'Expired', [7, 8]),
+      channel(5, 'Pattern only', [9, 10], 43),
+      channel(8, 'Unmanaged', [15], 44),
+    ];
+    writeFileSync(
+      join(dir, 'catalogue.json'),
+      JSON.stringify({
+        fetchedAt: Date.now(),
+        channels,
+        groups: [
+          { id: 42, name: 'Sports A' },
+          { id: 43, name: 'Sports B' },
+          { id: 44, name: 'News' },
+        ],
+        streams: channels.flatMap((row) => row.streams.map(stream)),
+        providers: [
+          { id: 1, name: 'One' },
+          { id: 2, name: 'Two' },
+        ],
+      }),
+    );
+    const { POST } = await import('./settings/ranking-preview/route');
+    const response = await POST(
+      request('/api/settings/ranking-preview', { PODIUM_MIN_BITRATE_KBPS: '2000' }),
+    );
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RankingSimulation;
+    expect(report.counts).toEqual({
+      channels: 6,
+      primaryChanged: 0,
+      lostFallback: 3,
+      insufficientEvidence: 2,
+      otherChanges: 0,
+      unchanged: 1,
+    });
+    expect(report.channels.find(({ id }) => id === 8)).toBeUndefined();
+  });
 });
