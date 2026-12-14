@@ -1,9 +1,12 @@
 import { createHash } from 'crypto';
 import { normaliseBaseUrl } from './base-url';
+import type { FailoverMove } from './provider-failover';
 import type { RankingDecision } from './scoring';
 
 export type ReorderCause =
   | { kind: 'ranking'; decision: RankingDecision }
+  | { kind: 'failover'; move: FailoverMove }
+  | { kind: 'failover'; moves: FailoverMove[] }
   | { kind: 'matched-first'; winnerId: number; otherId: number };
 
 export interface ReorderHistoryEntry {

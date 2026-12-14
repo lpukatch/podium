@@ -105,4 +105,22 @@ describe('the ordering PUT', () => {
     expect(ordering.provider_preference).toEqual([]);
     expect(weights.prefer_h265).toBe(false);
   });
+
+  it('saves failover configuration, refuses invalid edits, and resets it when omitted', async () => {
+    const { PUT } = await import('./ordering/route');
+    const failover = { slots: 3, tolerancePercent: 6, failureDomains: { 23: ' Relay ' } };
+    expect((await PUT(put({ failover }))).status).toBe(200);
+    expect((await PUT(put({ failover: { ...failover, tolerancePercent: 101 } }))).status).toBe(400);
+    expect((await PUT(put({ failover: { failureDomains: { provider: 'Relay' } } }))).status).toBe(
+      400,
+    );
+    expect(await savedOrdering()).toMatchObject({
+      failover: { slots: 3, tolerancePercent: 6, failureDomains: { 23: 'Relay' } },
+    });
+    expect((await PUT(put({ mode: 'alias' }))).status).toBe(200);
+    expect(await savedOrdering()).toMatchObject({
+      mode: 'alias',
+      failover: { slots: 0, tolerancePercent: 5, failureDomains: {} },
+    });
+  });
 });

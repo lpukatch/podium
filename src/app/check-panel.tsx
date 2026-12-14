@@ -3,8 +3,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AudioLanguageEvidence } from '@/lib/audio-language';
 import type { ConsensusReport } from '@/lib/consensus';
+import type { FailoverMove } from '@/lib/provider-failover';
 import type { RankingDecision } from '@/lib/scoring';
-import { RankComparison, WhyThisOrder } from './ranking-explanation';
+import { FailoverExplanation, RankComparison, WhyThisOrder } from './ranking-explanation';
 import { ReorderHistory } from './reorder-history';
 
 interface Row {
@@ -132,6 +133,7 @@ interface CheckResult {
   };
   consensus?: ConsensusReport;
   ranking?: RankingDecision;
+  failover?: { worker: FailoverMove[]; drop: FailoverMove[] };
   rows: Row[];
   unclaimed: Row[];
   unprobed?: Row[];
@@ -568,6 +570,9 @@ export function CheckPanel({
   const { dropPending, nothingToChange } = result
     ? pendingChange(result, dropUnclaimed)
     : { dropPending: false, nothingToChange: false };
+  const failoverMoves = (dropUnclaimed ? result?.failover?.drop : result?.failover?.worker) ?? [];
+  const failoverRows = result && [...result.rows, ...result.unclaimed, ...(result.unprobed ?? [])];
+  const failoverLabel = (id: number) => streamLabel(failoverRows ?? undefined, id);
 
   const movement = (row: Row): string => {
     if (row.currentRank === null) return 'new';
@@ -1013,6 +1018,20 @@ export function CheckPanel({
                 immediately rather than starting its clock.
               </span>
             </label>
+          )}
+
+          {result && failoverMoves.length > 0 && (
+            <div className="mt-3 space-y-2 rounded-lg border border-[var(--color-line)] p-3">
+              <h4 className="text-sm font-medium">Provider-diverse backups</h4>
+              <ol className="list-decimal pl-5 text-sm">
+                {orderToApply(result, dropUnclaimed)
+                  .slice(0, 3)
+                  .map((id) => (
+                    <li key={id}>{failoverLabel(id)}</li>
+                  ))}
+              </ol>
+              <FailoverExplanation moves={failoverMoves} label={failoverLabel} />
+            </div>
           )}
 
           {!nothingToChange && (

@@ -9,6 +9,7 @@
  * the one object the comparator needs, once per pass.
  */
 
+import type { FailoverConfig } from './provider-failover';
 import type { MaxResolution, MinResolution } from './resolution';
 import { DEFAULT_WEIGHTS, type RankStrategy, type Weights } from './scoring';
 
@@ -24,6 +25,7 @@ export interface OrderingConfig {
   providerPreference: string[];
   /** camelCase weight overrides; anything unset falls back to the built-in defaults. */
   weights: WeightOverrides;
+  failover?: FailoverConfig;
 }
 
 /** Quality-first, no overrides -- the out-of-the-box behaviour. */
@@ -65,7 +67,7 @@ export function resolveOrdering(
     }
   }
 
-  return { mode: cfg.mode, weights, providerRank };
+  return { mode: cfg.mode, weights, providerRank, failover: cfg.failover };
 }
 
 /**

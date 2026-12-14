@@ -28,6 +28,7 @@ import {
 } from './eligibility';
 import { type Activity, Pacer, viewersByProvider } from './pacer';
 import type { ProbeResult } from './probe';
+import { DEFAULT_FAILOVER } from './provider-failover';
 import { RulesSource } from './rules-source';
 import { composeOrder, prunedByProvider, Runner, type RunSummary, sameOrder } from './runner';
 import { DEFAULT_STRATEGY, type RankEntry, type RankStrategy } from './scoring';
@@ -2208,6 +2209,52 @@ describe('reorder live re-fetch', () => {
     const { written } = await reorder([1, 2], [1, 2], entries, dry);
     expect(written).toEqual([]);
     expect(store.reorderHistory(1)).toEqual([]);
+  });
+
+  it('diversifies the live assigned backups and records both promotions', async () => {
+    const feeds: RankEntry[] = [
+      { ...entries[0]!, result: result({ height: 1080, bitrateKbps: 6200 }) },
+      { ...entries[1]!, result: result({ height: 1080, bitrateKbps: 6000 }) },
+      {
+        streamId: 801,
+        stepOrder: 0,
+        providerId: 6,
+        result: result({ height: 1080, bitrateKbps: 5900 }),
+      },
+      {
+        streamId: 3,
+        stepOrder: 0,
+        providerId: 7,
+        result: result({ height: 1080, bitrateKbps: 5800 }),
+      },
+    ];
+    const policy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      failover: { ...DEFAULT_FAILOVER, slots: 3 },
+    };
+    const assignedOnly = new Runner({
+      config: () => loadConfig({ PODIUM_DRY_RUN: 'false', PODIUM_AUTO_ASSIGN: 'false' }),
+      store,
+      rules: new RulesSource(join(dir, 'rules.json')),
+    });
+    const unchanged = await reorder([1, 2], [1, 2], feeds, assignedOnly, undefined, policy);
+    expect(unchanged.written).toEqual([]);
+    const live = [1, 2, 801, 3];
+    const changed = await reorder(live, live, feeds, assignedOnly, undefined, policy);
+    expect(changed.written).toEqual([[1, 801, 3, 2]]);
+    expect(store.reorderHistory(1)).toMatchObject([
+      {
+        before: live,
+        after: [1, 801, 3, 2],
+        cause: {
+          kind: 'failover',
+          moves: [
+            { promotedId: 801, displacedId: 2, toSlot: 2 },
+            { promotedId: 3, displacedId: 2, toSlot: 3 },
+          ],
+        },
+      },
+    ]);
   });
 
   describe('with PODIUM_AUTO_ASSIGN on', () => {
