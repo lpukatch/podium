@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Channel, Stream } from '@/lib/dispatcharr';
 import { DEAD, type ProbeResult } from '@/lib/probe';
 import type { RankingSimulation } from '@/lib/ranking-simulator';
+import { DEFAULT_WEIGHTS } from '@/lib/scoring';
 import { Store } from '@/lib/store';
 
 let dir: string;
@@ -103,6 +104,50 @@ afterEach(() => {
 });
 
 describe('lineup preview routes', () => {
+  it('reports provider diversity as a backup-only change and explains the promotion', async () => {
+    writeFileSync(
+      join(dir, 'catalogue.json'),
+      JSON.stringify({
+        fetchedAt: Date.now(),
+        channels: [channel(1, 'Diverse backups', [1, 3, 2])],
+        streams: [1, 3, 2].map(stream),
+        groups: [{ id: 42, name: 'Sports A' }],
+        providers: [
+          { id: 1, name: 'One' },
+          { id: 2, name: 'Two' },
+        ],
+      }),
+    );
+    store.put(1, 'hash-1', probe(1080, 6200));
+    store.put(3, 'hash-3', probe(1080, 6000));
+    store.put(2, 'hash-2', probe(1080, 5800));
+    const { POST } = await import('./ordering/route');
+    const proposed = { mode: 'quality', weights: DEFAULT_WEIGHTS, failover: { slots: 2 } };
+    const response = await POST(request('/api/ordering', proposed));
+    expect(response.status).toBe(200);
+    const report = (await response.json()) as RankingSimulation;
+    expect(report.counts).toMatchObject({ primaryChanged: 0, lostFallback: 0, otherChanges: 1 });
+    expect(report.channels).toMatchObject([
+      {
+        before: { order: [1, 3, 2] },
+        after: { order: [1, 2, 3], failover: [{ promotedId: 2, displacedId: 3, toSlot: 2 }] },
+      },
+    ]);
+
+    const shared = await POST(
+      request('/api/ordering', {
+        ...proposed,
+        failover: { slots: 2, failureDomains: { 1: 'Relay', 2: ' relay ' } },
+      }),
+    );
+    expect(shared.status).toBe(200);
+    expect(((await shared.json()) as RankingSimulation).counts).toMatchObject({
+      otherChanges: 0,
+      unchanged: 1,
+    });
+    expect(readFileSync(join(dir, 'rules.json'), 'utf8')).toBe(rules);
+  });
+
   it('compares saved and proposed rules over a mixed group without any writes or upstream calls', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
     const catalogue = readFileSync(join(dir, 'catalogue.json'), 'utf8');

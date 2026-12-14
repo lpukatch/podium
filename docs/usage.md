@@ -719,6 +719,24 @@ declares one. Podium reads a few seconds of the stream, which also gives it the
 black-screen check from the same read, so it costs one provider connection
 rather than two.
 
+### Provider-diverse backups
+
+In **Settings → Ranking**, set **Provider-diverse backups** to **First backup**
+or **First two backups**. The feature is off by default.
+
+The first stream stays in place. Podium can move a backup forward if its
+provider is independent of the providers above it. At the default 5% tolerance,
+its quality score must be at least 95% of the score for that slot. Podium
+respects provider order, alias steps, and audio language preference. It does
+not add or remove streams to diversify the lineup.
+
+If providers share an upstream, give them the same name under **Shared
+upstreams**. An upstream is a source that supplies streams to the providers.
+These names describe which providers can fail together. They do not change
+connection limits.
+
+Select **Preview ranking impact** to see which channel orders change.
+
 ### Stability: the failure a check cannot see
 
 Every measurement above is a snapshot. ffprobe resolves codec, resolution and

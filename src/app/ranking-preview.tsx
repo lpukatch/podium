@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { RankingSimulation, SimulationSide } from '@/lib/ranking-simulator';
-import { eligibilityProblems, WhyThisOrder } from './ranking-explanation';
+import { eligibilityProblems, FailoverExplanation, WhyThisOrder } from './ranking-explanation';
 
 const gapLabels = {
   'missing-verdict': 'No cached verdict for the current stream',
@@ -79,6 +79,7 @@ function OrderDetails({
           ))}
         </ul>
       )}
+      {side.failover && <FailoverExplanation moves={side.failover} label={label} />}
       {ranking && <WhyThisOrder ranking={ranking} label={label} />}
     </div>
   );

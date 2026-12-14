@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import { DEFAULT_FAILOVER, type FailoverConfig } from '@/lib/provider-failover';
 import { RankingPreview } from './ranking-preview';
 
 type Mode = 'quality' | 'provider' | 'alias';
@@ -36,11 +37,15 @@ interface OrderingState {
   mode: Mode;
   preference: string[];
   weights: Weights;
+  failover: FailoverDraft;
 }
+
+type FailoverDraft = Omit<FailoverConfig, 'tolerancePercent'> & { tolerancePercent: string };
 
 interface Response {
   mode: Mode;
   providerPreference: string[];
+  failover: FailoverConfig;
   weights: {
     resolution: number;
     bitrate: number;
@@ -129,7 +134,12 @@ const toWeights = (w: Response['weights']): Weights => ({
 const same = (a: OrderingState, b: OrderingState): boolean =>
   a.mode === b.mode &&
   a.preference.join('\n') === b.preference.join('\n') &&
-  JSON.stringify(a.weights) === JSON.stringify(b.weights);
+  JSON.stringify(a.weights) === JSON.stringify(b.weights) &&
+  JSON.stringify(a.failover) === JSON.stringify(b.failover);
+
+function failoverDraft(config: FailoverConfig): FailoverDraft {
+  return { ...config, tolerancePercent: String(config.tolerancePercent) };
+}
 
 /**
  * How channels are ranked and the order written back to Dispatcharr.
@@ -158,8 +168,9 @@ export function OrderingView() {
   });
   const [defaults, setDefaults] = useState<Weights>(weights);
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [failover, setFailover] = useState<FailoverDraft>(() => failoverDraft(DEFAULT_FAILOVER));
 
-  const [saved, setSaved] = useState<OrderingState>({ mode, preference, weights });
+  const [saved, setSaved] = useState<OrderingState>({ mode, preference, weights, failover });
   const [advanced, setAdvanced] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -176,7 +187,14 @@ export function OrderingView() {
     setWeights(w);
     setDefaults(toWeights(body.defaults));
     setProviders(body.providers);
-    setSaved({ mode: body.mode, preference: body.providerPreference, weights: w });
+    const nextFailover = failoverDraft(body.failover ?? DEFAULT_FAILOVER);
+    setFailover(nextFailover);
+    setSaved({
+      mode: body.mode,
+      preference: body.providerPreference,
+      weights: w,
+      failover: nextFailover,
+    });
   }, []);
 
   const load = useCallback(async () => {
@@ -201,7 +219,7 @@ export function OrderingView() {
     void load();
   }, [load]);
 
-  const current: OrderingState = { mode, preference, weights };
+  const current: OrderingState = { mode, preference, weights, failover };
   const dirty = !same(current, saved);
 
   // The "Saved." confirmation is dismissed by the first edit after it, not
@@ -219,6 +237,10 @@ export function OrderingView() {
   const draft = JSON.stringify({
     mode,
     providerPreference: preference,
+    failover: {
+      ...failover,
+      tolerancePercent: Number(failover.tolerancePercent),
+    },
     weights: {
       resolution: num(weights.resolution),
       bitrate: num(weights.bitrate),
@@ -250,7 +272,7 @@ export function OrderingView() {
       }
       setError('');
       // Reflect exactly what we sent as the new saved baseline.
-      setSaved({ mode, preference, weights });
+      setSaved(current);
       setJustSaved(true);
     } catch (e) {
       setError(String(e));
@@ -270,6 +292,18 @@ export function OrderingView() {
   const remaining = providers.filter((p) => !preference.includes(p.name));
   const providerLocked = mode !== 'provider';
   const activeHelp = MODES.find((m) => m.value === mode)?.help ?? '';
+  const domainProviders = [
+    ...providers,
+    ...Object.keys(failover.failureDomains)
+      .filter((id) => !providers.some((provider) => String(provider.id) === id))
+      .map((id) => ({ id: Number(id), name: `Provider #${id} (not in catalogue)` })),
+  ];
+  const tolerance = Number(failover.tolerancePercent);
+  const toleranceValid =
+    failover.tolerancePercent.trim() !== '' &&
+    Number.isInteger(tolerance) &&
+    tolerance >= 0 &&
+    tolerance <= 100;
 
   return (
     <div className={`${card} p-5`}>
@@ -379,6 +413,93 @@ export function OrderingView() {
           <p className="mt-2 text-sm text-[var(--color-muted)]">No providers found.</p>
         )}
       </div>
+
+      <fieldset
+        className="mt-4 border-t border-[var(--color-line)] pt-3"
+        disabled={loading || saving}
+      >
+        <label htmlFor="failover-slots" className="block text-sm font-semibold">
+          Provider-diverse backups
+        </label>
+        <p className="mt-1 text-sm text-[var(--color-muted)]">
+          Prefer backups from different upstreams. The first stream and explicit ordering rules stay
+          in place.
+        </p>
+        <select
+          id="failover-slots"
+          value={failover.slots}
+          onChange={(event) => {
+            const slots = Number(event.target.value) as FailoverConfig['slots'];
+            setFailover({
+              ...failover,
+              slots,
+              tolerancePercent:
+                slots === 0 && !toleranceValid
+                  ? String(DEFAULT_FAILOVER.tolerancePercent)
+                  : failover.tolerancePercent,
+            });
+          }}
+          className={`${input} mt-1`}
+        >
+          <option value={0}>Off</option>
+          <option value={2}>First backup</option>
+          <option value={3}>First two backups</option>
+        </select>
+        {failover.slots !== 0 && (
+          <div className="mt-3 space-y-3">
+            <label className="block text-sm">
+              Maximum quality score drop (%)
+              <input
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                value={failover.tolerancePercent}
+                aria-invalid={!toleranceValid}
+                onChange={(event) =>
+                  setFailover({ ...failover, tolerancePercent: event.target.value })
+                }
+                className={`${input} mt-1`}
+              />
+              <span className="mt-1 block text-xs text-[var(--color-muted)]">
+                Relative to the stream that would normally fill the slot. At 0%, only equal or
+                higher scores qualify.
+              </span>
+            </label>
+            <details>
+              <summary className="cursor-pointer text-sm font-medium">Shared upstreams</summary>
+              <p className="mt-1 text-xs text-[var(--color-muted)]">
+                Give providers the same name here if one outage can affect them together. Leave a
+                field blank to treat that provider separately. These names do not set connection
+                limits.
+              </p>
+              <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                {domainProviders.map((provider) => (
+                  <label key={provider.id} className="block text-sm">
+                    {provider.name}
+                    <input
+                      value={failover.failureDomains[provider.id] ?? ''}
+                      onChange={(event) => {
+                        const failureDomains = { ...failover.failureDomains };
+                        if (event.target.value) failureDomains[provider.id] = event.target.value;
+                        else delete failureDomains[provider.id];
+                        setFailover({ ...failover, failureDomains });
+                      }}
+                      placeholder="Independent provider"
+                      className={`${input} mt-1`}
+                    />
+                  </label>
+                ))}
+              </div>
+            </details>
+          </div>
+        )}
+        {!toleranceValid && (
+          <p role="alert" className="mt-1 text-sm text-[var(--color-bad)]">
+            Enter a whole percentage from 0 to 100.
+          </p>
+        )}
+      </fieldset>
 
       {/* Advanced: quality weights. */}
       <div className="mt-4">
@@ -506,11 +627,16 @@ export function OrderingView() {
 
       {!loading && dirty && (
         <div className="mt-4">
-          <RankingPreview url="/api/ordering" body={draft} disabled={saving} />
+          <RankingPreview url="/api/ordering" body={draft} disabled={saving || !toleranceValid} />
         </div>
       )}
       <div className="mt-4 flex items-center gap-3">
-        <button type="button" className={btn} disabled={loading || saving || !dirty} onClick={save}>
+        <button
+          type="button"
+          className={btn}
+          disabled={loading || saving || !dirty || !toleranceValid}
+          onClick={save}
+        >
           {saving ? 'Saving…' : 'Save ranking'}
         </button>
         {/* Saying it beats implying it. The button going grey was the only

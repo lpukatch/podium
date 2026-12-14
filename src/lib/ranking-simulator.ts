@@ -11,6 +11,7 @@ import {
   parsePolicies,
 } from './eligibility';
 import { resolveOrdering, withChannelRanking } from './ordering';
+import { diversifyBackups, type FailoverMove } from './provider-failover';
 import { channelResolutionCeiling, channelResolutionFloor } from './resolution';
 import { loadRules } from './rules';
 import {
@@ -42,6 +43,7 @@ export interface SimulationSide {
   evidence: EvidenceGap[];
   status: 'ranked' | 'excluded' | 'unmanaged' | 'measure-only' | 'no-matches';
   afterKickoff: boolean;
+  failover?: FailoverMove[];
 }
 
 export interface SimulationChannel {
@@ -259,14 +261,16 @@ export function simulateRanking(
             .map((entry) => entry.streamId),
         )
       : undefined;
-    const { order } = removal
+    const ordered = removal
       ? dropDeadStreams(composed, byId, removal, store.deadStreaks(composed), alive)
       : { order: composed };
+    const { order, moves } = diversifyBackups(ordered.order, ranking, strategy, audioOnly);
     return {
       ...base,
       status: 'ranked',
       order,
       ranking,
+      ...(moves.length > 0 ? { failover: moves } : {}),
       eligibleFallbacks: order.slice(1).filter((id) => eligible.has(id)),
     };
   }

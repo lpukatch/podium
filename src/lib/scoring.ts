@@ -8,6 +8,7 @@
 
 import { type AudioLanguageEvidence, audioLanguageEvidence } from './audio-language';
 import { isInterlaced, type ProbeResult } from './probe';
+import type { FailoverConfig } from './provider-failover';
 import {
   MAX_RESOLUTIONS,
   type MaxResolution,
@@ -19,6 +20,7 @@ import {
   observedPlaying,
   type StabilityRecord,
   stabilityScore,
+  TOLERATED_DROPS_PER_HOUR,
   tooUnstable,
 } from './stability';
 
@@ -730,6 +732,7 @@ export interface RankStrategy {
   providerRank: Map<number, number>;
   /** Canonical base language from the channel group's policy. */
   preferredAudioLanguage?: string;
+  failover?: FailoverConfig;
 }
 
 /** A match can make up at most 0.05 on the 0–1 quality scale. */
@@ -773,6 +776,8 @@ interface RankingCandidate {
   observedPlayback: boolean;
   dropsPerHour: number | null;
   unstable: boolean;
+  /** Failover uses the stability ledger's default limit if ranking has no limit. */
+  failoverUnstable?: boolean;
 }
 
 export interface RankingDecision {
@@ -826,6 +831,14 @@ function rankingCandidates(entries: RankEntry[], strategy: RankStrategy, audioOn
       observedPlayback: observed,
       dropsPerHour: observed ? dropsPerHour(stability) : null,
       unstable,
+      ...(strategy.failover?.slots
+        ? {
+            failoverUnstable: tooUnstable(
+              stability,
+              weights.maxDropsPerHour > 0 ? weights.maxDropsPerHour : TOLERATED_DROPS_PER_HOUR,
+            ),
+          }
+        : {}),
     };
   });
   return candidates.sort((a, b) => compareCandidates(a, b, strategy)[0]);

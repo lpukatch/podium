@@ -1,7 +1,29 @@
+import type { FailoverMove } from '@/lib/provider-failover';
 import type { RankingDecision, RankingReason } from '@/lib/scoring';
 
 type Candidate = RankingDecision['candidates'][number];
 type Policy = RankingDecision['policy'];
+
+export function FailoverExplanation({
+  moves,
+  label,
+}: {
+  moves: FailoverMove[];
+  label: (id: number) => string;
+}) {
+  return (
+    <ul className="space-y-1 text-sm">
+      {moves.map((move) => (
+        <li key={move.promotedId}>
+          {label(move.promotedId)} moved from #{move.fromSlot} to #{move.toSlot} because its
+          provider does not share an upstream with the earlier streams. Its quality score (
+          {move.promotedScore.toFixed(4)}) was within the {move.tolerancePercent}% tolerance of{' '}
+          {label(move.displacedId)} ({move.displacedScore.toFixed(4)}).
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function playbackProblem(candidate: Candidate, policy: Policy): string | null {
   switch (candidate.playbackProblem) {
@@ -90,7 +112,7 @@ export function WhyThisOrder({
       <summary className="cursor-pointer font-medium">Why this order</summary>
       <p className="mt-2 text-[var(--color-muted)]">
         This explains the rank of checked candidates. The order written to Dispatcharr can differ
-        because of assignment and removal rules.
+        because of assignment, removal, and backup rules.
         {totalHits !== undefined && totalHits > candidates.length
           ? ` Only ${candidates.length} of ${totalHits} candidates were ranked.`
           : ''}

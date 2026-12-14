@@ -15,20 +15,21 @@ import { Mutex } from '@/lib/mutex';
 import { resolveOrdering, withChannelRanking } from '@/lib/ordering';
 import { isInterlaced, type ProbeResult, probe } from '@/lib/probe';
 import { activityOptions, probeProxyBase, probeUserAgent } from '@/lib/probe-routing';
+import { diversifyBackups } from '@/lib/provider-failover';
 import { channelResolutionCeiling, channelResolutionFloor } from '@/lib/resolution';
 import {
-  type AssignOptions,
   assignedCandidates,
   composeOrder,
   deadRemovalPlan,
   dropDeadStreams,
   protectedFromRemoval,
   prunedByProvider,
+  rankAssignment,
   splitAssigned,
   statsPayload,
 } from '@/lib/runner';
 import { laneKey, type ProbeJob, runLanes } from '@/lib/scheduler';
-import { explainRanking, frameRate, type RankEntry, rank } from '@/lib/scoring';
+import { explainRanking, frameRate, type RankEntry } from '@/lib/scoring';
 import {
   channelCeilings,
   channelFloors,
@@ -565,32 +566,9 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // the same bargain the worker strikes when it refuses to reorder a channel
     // it has not got a verdict for every stream on.
     const removeUnmatched = config.PODIUM_REMOVE_UNMATCHED && unprobedIds.length === 0;
-    let assign: AssignOptions | undefined;
-    if (config.PODIUM_AUTO_ASSIGN) {
-      assign = {
-        eligible: new Set(
-          ranking.candidates
-            .filter((candidate) => candidate.usable && !blocked?.has(candidate.streamId))
-            .map((candidate) => candidate.streamId),
-        ),
-        max: config.PODIUM_AUTO_ASSIGN_MAX,
-      };
-      // Mirrored from the runner's reorder so this preview says what a pass
-      // would actually write, per-provider ceiling and prune included: the
-      // drop composition below shares this object and inherits both.
-      if (config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER > 0) {
-        assign.providerOf = new Map(entries.map((entry) => [entry.streamId, entry.providerId]));
-        assign.maxPerProvider = config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER;
-        assign.prunePerProvider = config.PODIUM_AUTO_ASSIGN_PRUNE_PER_PROVIDER;
-        if (assign.prunePerProvider && strategy.preferredAudioLanguage) {
-          assign.pruneOrder = rank(
-            entries,
-            { ...strategy, preferredAudioLanguage: undefined },
-            audioOnly,
-          );
-        }
-      }
-    }
+    const assign = config.PODIUM_AUTO_ASSIGN
+      ? rankAssignment(config, entries, strategy, audioOnly, blocked ?? new Set())
+      : undefined;
     // Read, never advanced: previewing a channel must not start anybody's
     // grace period. See `Store.unmatchedSince`.
     const graceMs = Math.max(0, config.PODIUM_REMOVE_UNMATCHED_AFTER_MS);
@@ -625,18 +603,25 @@ export async function POST(request: Request, context: { params: Promise<{ channe
           )
         : undefined;
     const workerComposed = composeOrder(ranked, current, removeUnmatched, assign, heldFromWorker);
-    const workerOrder = dropDeadStreams(
+    const workerDropped = dropDeadStreams(
       workerComposed,
       streamById,
       deadRemoval,
       deadRemoval ? store.deadStreaks(workerComposed) : new Map(),
     ).order;
+    const workerFailover = diversifyBackups(workerDropped, ranking, strategy, audioOnly);
+    const workerOrder = workerFailover.order;
     // What the worker composition pruned, so the panel can hand it to the
     // apply: the apply restores the tail of everything its order leaves out,
     // and without this list it cannot tell a prune from a stream somebody
     // added since the check, so it would restore both.
     const pruned = prunedByProvider(current, workerOrder, ranked, assign?.eligible);
-    const kept = composeOrder(ranked, current, false, assign);
+    const kept = diversifyBackups(
+      composeOrder(ranked, current, false, assign),
+      ranking,
+      strategy,
+      audioOnly,
+    ).order;
     // What the panel's drop tick asks for, composed here rather than left to
     // the apply. `proposed` below is the raw ranking -- every stream the rule
     // claims, dead ones included, because the table has to show them to explain
@@ -649,13 +634,15 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // and making them wait a day for it would be answering a question nobody
     // asked. Streams the catalogue cannot rank are still held back, because
     // "this provider is down right now" is not a reason anyone ticked it.
-    const dropOrder = composeOrder(
+    const dropComposed = composeOrder(
       ranked,
       current,
       true,
       assign,
       protectedFromRemoval(current, ranked, streamById, new Map(), Date.now(), 0),
     );
+    const dropFailover = diversifyBackups(dropComposed, ranking, strategy, audioOnly);
+    const dropOrder = dropFailover.order;
     const proposed = ranked;
 
     const describe = (streamId: number) => {
@@ -741,6 +728,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       current,
       proposed,
       ranking,
+      failover: { worker: workerFailover.moves, drop: dropFailover.moves },
       kept,
       workerOrder,
       // Sent so an apply skips these when restoring its tail; empty whenever

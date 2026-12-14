@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { ReorderCause, ReorderHistoryEntry } from '@/lib/reorder-history';
-import { WhyThisOrder } from './ranking-explanation';
+import { FailoverExplanation, WhyThisOrder } from './ranking-explanation';
 
 interface RestorePreview {
   entryId: number;
@@ -41,6 +41,7 @@ function HistoryOrder({
 }
 
 function HistoryReason({ cause, label }: { cause: ReorderCause; label: (id: number) => string }) {
+  if (cause.kind === 'failover') return <FailoverExplanation moves={[cause.move]} label={label} />;
   return cause.kind === 'ranking' ? (
     <WhyThisOrder ranking={cause.decision} label={label} />
   ) : (

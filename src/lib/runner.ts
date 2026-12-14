@@ -52,6 +52,7 @@ import {
   soakProxyBase,
   soakUserAgent,
 } from './probe-routing';
+import { diversifyBackups } from './provider-failover';
 import { groupAllowed, type ProviderGroupFilter } from './provider-groups';
 import { tierOf } from './quality';
 import { isReorderOnly, type ReorderCause, reorderChannelKey } from './reorder-history';
@@ -4106,7 +4107,12 @@ export class Runner {
   ): Promise<void> {
     if (entries.length === 0) return;
     const config = this.deps.config();
-    const ranked = rank(entries, strategy, snapshot.audioOnly);
+    const ranking = strategy.failover?.slots
+      ? explainRanking(entries, strategy, snapshot.audioOnly)
+      : undefined;
+    const ranked = ranking
+      ? ranking.candidates.map((candidate) => candidate.streamId)
+      : rank(entries, strategy, snapshot.audioOnly);
     // What this pass would be willing to put on the channel: matched, probed,
     // and good enough to watch. A dead or black candidate is still ranked --
     // it has to be, or it could never sink past the streams above it -- but
@@ -4173,7 +4179,8 @@ export class Runner {
       streaksFor(composed),
       aliveNow,
     );
-    const ordered = dropped.order;
+    let failover = diversifyBackups(dropped.order, ranking, strategy, snapshot.audioOnly);
+    const ordered = failover.order;
     let deadDropped = dropped.dropped;
 
     // Dispatcharr already serves exactly this order, so the PATCH would write
@@ -4267,7 +4274,8 @@ export class Runner {
           streaksFor(freshComposed),
           aliveNow,
         );
-        const fresh = freshDropped.order;
+        failover = diversifyBackups(freshDropped.order, ranking, strategy, snapshot.audioOnly);
+        const fresh = failover.order;
         deadDropped = freshDropped.dropped;
         if (sameOrder(fresh, live.streams)) {
           counters.unchanged += 1;
@@ -4309,11 +4317,13 @@ export class Runner {
           const changedAt = baseline.findIndex((id, index) => id !== writeOrder[index]);
           const winnerId = writeOrder[changedAt]!;
           const otherId = baseline[changedAt]!;
+          const promotion = failover.moves.find((move) => move.promotedId === winnerId);
           const pair = entries.filter(
             (entry) => entry.streamId === winnerId || entry.streamId === otherId,
           );
-          const cause: ReorderCause =
-            pair.length === 2
+          const cause: ReorderCause = promotion
+            ? { kind: 'failover', move: promotion }
+            : pair.length === 2
               ? { kind: 'ranking', decision: explainRanking(pair, strategy, snapshot.audioOnly) }
               : { kind: 'matched-first', winnerId, otherId };
           this.deps.store.rememberReorder(

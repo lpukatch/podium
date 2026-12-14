@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
+import { DEFAULT_FAILOVER, type FailoverConfig, parseFailover } from '@/lib/provider-failover';
 import {
   DEFAULT_WEIGHTS,
   type HdrPreference,
@@ -48,6 +49,7 @@ interface ScaleKnobs {
 export interface OrderingResponse {
   mode: 'quality' | 'provider' | 'alias';
   providerPreference: string[];
+  failover: FailoverConfig;
   weights: Record<WeightKey, number> & ScaleKnobs;
   defaults: Record<WeightKey, number> & ScaleKnobs;
   providers: { id: number; name: string }[];
@@ -105,6 +107,7 @@ export async function GET() {
     return NextResponse.json({
       mode: cfg.mode,
       providerPreference: cfg.providerPreference,
+      failover: cfg.failover ?? DEFAULT_FAILOVER,
       weights,
       defaults,
       providers: snap.providers.map((p) => ({ id: p.id, name: p.name })),
@@ -139,6 +142,7 @@ async function updateOrdering(request: Request, preview: boolean) {
     const parsed = await readJson<{
       mode?: string;
       providerPreference?: string[];
+      failover?: unknown;
       weights?: Record<string, unknown>;
     }>(request);
     if (!parsed.ok) {
@@ -177,6 +181,8 @@ async function updateOrdering(request: Request, preview: boolean) {
     const providerPreference = [
       ...new Set((body.providerPreference ?? []).map((n) => String(n).trim()).filter(Boolean)),
     ];
+    const failover = parseFailover(body.failover);
+    if (failover.error) return NextResponse.json({ error: failover.error }, { status: 400 });
 
     const w = body.weights ?? {};
     const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
@@ -208,9 +214,24 @@ async function updateOrdering(request: Request, preview: boolean) {
     };
 
     const doc = preview ? rankingPreviewRules() : readRulesDoc();
+    const existing = doc.ordering as
+      | {
+          failover?: unknown;
+          weights?: { min_bitrate_kbps?: unknown };
+        }
+      | undefined;
     const proposed = {
       ...doc,
-      ordering: { mode, provider_preference: providerPreference, weights },
+      ordering: {
+        mode,
+        provider_preference: providerPreference,
+        failover: body.failover === undefined ? existing?.failover : failover.config,
+        weights: {
+          // This explicit rules-file override is not editable from this form.
+          ...weights,
+          min_bitrate_kbps: existing?.weights?.min_bitrate_kbps,
+        },
+      },
     };
     if (preview) return rankingPreview(doc, proposed);
     writeRulesDoc(proposed);

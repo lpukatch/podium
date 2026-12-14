@@ -17,6 +17,7 @@ import {
   Matcher,
 } from './matcher';
 import { DEFAULT_ORDERING, type OrderingConfig } from './ordering';
+import { parseFailover } from './provider-failover';
 import { groupFilter } from './provider-groups';
 import {
   invalidMaxResolution,
@@ -109,6 +110,7 @@ const orderingSchema = z
   .object({
     mode: z.string().optional(),
     provider_preference: z.array(z.string()).optional(),
+    failover: z.unknown().optional(),
     weights: orderingWeightsSchema,
   })
   .optional();
@@ -232,6 +234,7 @@ function parseOrdering(doc: RulesDoc): OrderingConfig {
   return {
     mode,
     providerPreference: o.provider_preference ?? [],
+    failover: parseFailover(o.failover).config,
     weights: {
       ...(w.resolution !== undefined ? { resolution: w.resolution } : {}),
       ...(w.bitrate !== undefined ? { bitrate: w.bitrate } : {}),
