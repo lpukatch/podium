@@ -225,6 +225,24 @@ export function probeableChannelsForGroup(group: Pick<GroupRow, 'mode' | 'rows'>
   );
 }
 
+export function resolveChannelSelection(
+  groups: GroupRow[],
+  ungrouped: ChannelRow[],
+  groupId: number | null,
+  channelId: number | null,
+): { group: GroupRow | null; channel: ChannelRow | null } {
+  const group = groups.find((row) => row.id === groupId) ?? null;
+  if (channelId === null) return { group, channel: null };
+  const channel = (groupId === null ? ungrouped : group?.rows)?.find((row) => row.id === channelId);
+  if (channel) return { group, channel };
+  for (const owner of groups) {
+    if (owner === group) continue;
+    const row = owner.rows.find((row) => row.id === channelId);
+    if (row) return { group: owner, channel: row };
+  }
+  return { group, channel: null };
+}
+
 /**
  * How much of a group podium is actually working on.
  *
@@ -567,11 +585,23 @@ export default function Page() {
     }
   }, [tab, section]);
 
-  const group = useMemo(() => groups.find((g) => g.id === groupId) ?? null, [groups, groupId]);
-  const channel = useMemo(
-    () => (group?.rows ?? ungrouped).find((c) => c.id === channelId) ?? null,
-    [group, ungrouped, channelId],
+  const { group, channel } = useMemo(
+    () => resolveChannelSelection(groups, ungrouped, groupId, channelId),
+    [groups, ungrouped, groupId, channelId],
   );
+
+  const resolvedGroupId = group?.id ?? null;
+  const visibleChannelId = channel?.id;
+  useEffect(() => {
+    if (visibleChannelId === undefined || resolvedGroupId === groupId) return;
+    // A channel can move since a link was copied or a palette result arrived.
+    // Keep Back and any action/search parameters while correcting its group.
+    const url = new URL(window.location.href);
+    if (resolvedGroupId === null) url.searchParams.delete('group');
+    else url.searchParams.set('group', String(resolvedGroupId));
+    window.history.replaceState(window.history.state, '', url);
+    setGroupId(resolvedGroupId);
+  }, [visibleChannelId, resolvedGroupId, groupId]);
 
   const updatePalette = useCallback((query: string | null, opening = false) => {
     const url = new URL(window.location.href);
@@ -582,7 +612,6 @@ export default function Page() {
     setPaletteQuery(query);
   }, []);
 
-  const visibleChannelId = channel?.id;
   useEffect(() => {
     if (visibleChannelId === undefined || !channelAction) return;
     const target = document.getElementById(`channel-action-${channelAction.target}`);
@@ -1269,7 +1298,7 @@ export default function Page() {
                 ? {
                     id: channel.id,
                     name: channel.name,
-                    groupId,
+                    groupId: resolvedGroupId,
                     group: group?.name ?? '',
                     backups: Math.max(0, channel.assigned - 1),
                   }
@@ -1280,7 +1309,13 @@ export default function Page() {
             onQuery={updatePalette}
             onChannel={(target, action) => {
               probeAbortRef.current?.abort();
-              navigate({ tab: 'groups', group: target.groupId, channel: target.id, action });
+              const loaded = resolveChannelSelection(groups, ungrouped, null, target.id);
+              navigate({
+                tab: 'groups',
+                group: loaded.channel ? (loaded.group?.id ?? null) : target.groupId,
+                channel: target.id,
+                action,
+              });
             }}
           />
           <ThemeToggle />
