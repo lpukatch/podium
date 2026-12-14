@@ -214,18 +214,13 @@ async function updateOrdering(request: Request, preview: boolean) {
     };
 
     const doc = preview ? rankingPreviewRules() : readRulesDoc();
-    const existing = doc.ordering as
-      | {
-          failover?: unknown;
-          weights?: { min_bitrate_kbps?: unknown };
-        }
-      | undefined;
+    const existing = doc.ordering as { weights?: { min_bitrate_kbps?: unknown } } | undefined;
     const proposed = {
       ...doc,
       ordering: {
         mode,
         provider_preference: providerPreference,
-        failover: body.failover === undefined ? existing?.failover : failover.config,
+        failover: failover.config,
         weights: {
           // This explicit rules-file override is not editable from this form.
           ...weights,

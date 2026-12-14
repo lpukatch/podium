@@ -187,7 +187,7 @@ export function OrderingView() {
     setWeights(w);
     setDefaults(toWeights(body.defaults));
     setProviders(body.providers);
-    const nextFailover = failoverDraft(body.failover ?? DEFAULT_FAILOVER);
+    const nextFailover = failoverDraft(body.failover);
     setFailover(nextFailover);
     setSaved({
       mode: body.mode,
@@ -469,9 +469,9 @@ export function OrderingView() {
             <details>
               <summary className="cursor-pointer text-sm font-medium">Shared upstreams</summary>
               <p className="mt-1 text-xs text-[var(--color-muted)]">
-                Give providers the same name here if one outage can affect them together. Leave a
-                field blank to treat that provider separately. These names do not set connection
-                limits.
+                Give providers the same name if one outage can affect them together. Podium ignores
+                case when it compares names. Leave a field blank to treat that provider separately.
+                These names do not set connection limits.
               </p>
               <div className="mt-2 grid gap-2 sm:grid-cols-2">
                 {domainProviders.map((provider) => (
@@ -482,6 +482,14 @@ export function OrderingView() {
                       onChange={(event) => {
                         const failureDomains = { ...failover.failureDomains };
                         if (event.target.value) failureDomains[provider.id] = event.target.value;
+                        else delete failureDomains[provider.id];
+                        setFailover({ ...failover, failureDomains });
+                      }}
+                      onBlur={(event) => {
+                        const name = event.target.value.trim();
+                        if (name === event.target.value) return;
+                        const failureDomains = { ...failover.failureDomains };
+                        if (name) failureDomains[provider.id] = name;
                         else delete failureDomains[provider.id];
                         setFailover({ ...failover, failureDomains });
                       }}

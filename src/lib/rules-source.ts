@@ -106,6 +106,7 @@ export class RulesSource {
     for (const problem of report.invalidFloors.slice(0, 10)) {
       this.log(`  ignored, not a resolution Podium offers: ${problem}`);
     }
+    for (const problem of report.invalidOrdering) this.log(`  ignored: ${problem}`);
 
     this.cached = {
       matcher: report.matcher,

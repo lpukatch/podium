@@ -41,7 +41,11 @@ function HistoryOrder({
 }
 
 function HistoryReason({ cause, label }: { cause: ReorderCause; label: (id: number) => string }) {
-  if (cause.kind === 'failover') return <FailoverExplanation moves={[cause.move]} label={label} />;
+  if (cause.kind === 'failover') {
+    return (
+      <FailoverExplanation moves={'moves' in cause ? cause.moves : [cause.move]} label={label} />
+    );
+  }
   return cause.kind === 'ranking' ? (
     <WhyThisOrder ranking={cause.decision} label={label} />
   ) : (

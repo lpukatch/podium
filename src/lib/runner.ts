@@ -4317,15 +4317,18 @@ export class Runner {
           const changedAt = baseline.findIndex((id, index) => id !== writeOrder[index]);
           const winnerId = writeOrder[changedAt]!;
           const otherId = baseline[changedAt]!;
-          const promotion = failover.moves.find((move) => move.promotedId === winnerId);
+          const promotions = failover.moves.filter(
+            (move) => baseline[move.toSlot - 1] !== move.promotedId,
+          );
           const pair = entries.filter(
             (entry) => entry.streamId === winnerId || entry.streamId === otherId,
           );
-          const cause: ReorderCause = promotion
-            ? { kind: 'failover', move: promotion }
-            : pair.length === 2
-              ? { kind: 'ranking', decision: explainRanking(pair, strategy, snapshot.audioOnly) }
-              : { kind: 'matched-first', winnerId, otherId };
+          const cause: ReorderCause =
+            promotions.length > 0
+              ? { kind: 'failover', moves: promotions }
+              : pair.length === 2
+                ? { kind: 'ranking', decision: explainRanking(pair, strategy, snapshot.audioOnly) }
+                : { kind: 'matched-first', winnerId, otherId };
           this.deps.store.rememberReorder(
             channelId,
             reorderChannelKey(config.DISPATCHARR_URL, live.uuid),

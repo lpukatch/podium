@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { DEAD, type ProbeResult } from './probe';
 import { DEFAULT_FAILOVER, diversifyBackups } from './provider-failover';
+import { loadRules } from './rules';
 import { DEFAULT_STRATEGY, explainRanking, type RankEntry, type RankStrategy } from './scoring';
 
 function feed(
@@ -71,6 +72,7 @@ describe('provider-diverse failover', () => {
           toSlot: 3,
           promotedScore: 0.5,
           displacedScore: 0.5,
+          reference: { streamId: 3, score: 0.5 },
           tolerancePercent: 5,
         },
       ],
@@ -89,9 +91,34 @@ describe('provider-diverse failover', () => {
 
   it('accepts an exact relative score limit and rejects the next lower score', () => {
     const primary = feed(1, 1, 8000);
-    const backup = feed(2, 1, 6000);
-    expect(plan([primary, backup, feed(3, 2, 5700)]).order).toEqual([1, 3, 2]);
-    expect(plan([primary, backup, feed(3, 2, 5698)]).moves).toEqual([]);
+    const backup = feed(2, 1, 1800);
+    // 0.1425 * 100 rounds below 0.1500 * 95 in floating point.
+    expect(plan([primary, backup, feed(3, 2, 1710)]).order).toEqual([1, 3, 2]);
+    expect(plan([primary, backup, feed(3, 2, 1709)]).moves).toEqual([]);
+  });
+
+  it('checks slot three against the original occupant after a slot-two promotion', () => {
+    const feeds = [
+      feed(1, 1, 8000),
+      feed(2, 1, 6000),
+      feed(3, 1, 5900),
+      feed(4, 2, 5800),
+      feed(5, 3, 5650),
+    ];
+    const planned = plan(feeds, { ...strategy, failover: { ...DEFAULT_FAILOVER, slots: 3 } });
+    expect(planned.order).toEqual([1, 4, 5, 2, 3]);
+    expect(planned.moves[1]).toMatchObject({
+      displacedId: 2,
+      reference: { streamId: 3, score: 0.4917 },
+    });
+  });
+
+  it('reports malformed failover configuration and falls back to off', () => {
+    const report = loadRules({ schema: 2, channels: [], ordering: { failover: { slots: 4 } } });
+    expect(report.invalidOrdering).toEqual([
+      'ordering.failover: Failover positions must be off, two, or three.',
+    ]);
+    expect(report.ordering.failover).toEqual(DEFAULT_FAILOVER);
   });
 
   it('counts accounts with a shared upstream only once', () => {

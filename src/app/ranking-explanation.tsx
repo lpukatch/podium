@@ -18,7 +18,8 @@ export function FailoverExplanation({
           {label(move.promotedId)} moved from #{move.fromSlot} to #{move.toSlot} because its
           provider does not share an upstream with the earlier streams. Its quality score (
           {move.promotedScore.toFixed(4)}) was within the {move.tolerancePercent}% tolerance of{' '}
-          {label(move.displacedId)} ({move.displacedScore.toFixed(4)}).
+          {label(move.reference?.streamId ?? move.displacedId)} (
+          {(move.reference?.score ?? move.displacedScore).toFixed(4)}).
         </li>
       ))}
     </ul>

@@ -2211,7 +2211,7 @@ describe('reorder live re-fetch', () => {
     expect(store.reorderHistory(1)).toEqual([]);
   });
 
-  it('diversifies the live assigned backups and records the actual reason for the promotion', async () => {
+  it('diversifies the live assigned backups and records both promotions', async () => {
     const feeds: RankEntry[] = [
       { ...entries[0]!, result: result({ height: 1080, bitrateKbps: 6200 }) },
       { ...entries[1]!, result: result({ height: 1080, bitrateKbps: 6000 }) },
@@ -2221,10 +2221,16 @@ describe('reorder live re-fetch', () => {
         providerId: 6,
         result: result({ height: 1080, bitrateKbps: 5900 }),
       },
+      {
+        streamId: 3,
+        stepOrder: 0,
+        providerId: 7,
+        result: result({ height: 1080, bitrateKbps: 5800 }),
+      },
     ];
     const policy: RankStrategy = {
       ...DEFAULT_STRATEGY,
-      failover: { ...DEFAULT_FAILOVER, slots: 2 },
+      failover: { ...DEFAULT_FAILOVER, slots: 3 },
     };
     const assignedOnly = new Runner({
       config: () => loadConfig({ PODIUM_DRY_RUN: 'false', PODIUM_AUTO_ASSIGN: 'false' }),
@@ -2233,13 +2239,20 @@ describe('reorder live re-fetch', () => {
     });
     const unchanged = await reorder([1, 2], [1, 2], feeds, assignedOnly, undefined, policy);
     expect(unchanged.written).toEqual([]);
-    const changed = await reorder([1, 2, 801], [1, 2, 801], feeds, assignedOnly, undefined, policy);
-    expect(changed.written).toEqual([[1, 801, 2]]);
+    const live = [1, 2, 801, 3];
+    const changed = await reorder(live, live, feeds, assignedOnly, undefined, policy);
+    expect(changed.written).toEqual([[1, 801, 3, 2]]);
     expect(store.reorderHistory(1)).toMatchObject([
       {
-        before: [1, 2, 801],
-        after: [1, 801, 2],
-        cause: { kind: 'failover', move: { promotedId: 801, displacedId: 2, toSlot: 2 } },
+        before: live,
+        after: [1, 801, 3, 2],
+        cause: {
+          kind: 'failover',
+          moves: [
+            { promotedId: 801, displacedId: 2, toSlot: 2 },
+            { promotedId: 3, displacedId: 2, toSlot: 3 },
+          ],
+        },
       },
     ]);
   });

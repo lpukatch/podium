@@ -17,7 +17,7 @@ import {
   Matcher,
 } from './matcher';
 import { DEFAULT_ORDERING, type OrderingConfig } from './ordering';
-import { parseFailover } from './provider-failover';
+import { DEFAULT_FAILOVER, parseFailover } from './provider-failover';
 import { groupFilter } from './provider-groups';
 import {
   invalidMaxResolution,
@@ -154,6 +154,7 @@ export interface LoadReport {
    * Reported like `skippedPatterns`, and for the same reason.
    */
   invalidFloors: string[];
+  invalidOrdering: string[];
 }
 
 /**
@@ -225,16 +226,18 @@ function globalSettings(doc: RulesDoc): Record<string, unknown> {
  * code uses; an unrecognised `mode` falls back to `quality` so a typo degrades
  * to the default rather than failing the load.
  */
-function parseOrdering(doc: RulesDoc): OrderingConfig {
+function parseOrdering(doc: RulesDoc, invalidOrdering: string[]): OrderingConfig {
   const o = doc.ordering;
   if (!o) return DEFAULT_ORDERING;
   const w = o.weights ?? {};
+  const failover = parseFailover(o.failover);
+  if (failover.error) invalidOrdering.push(`ordering.failover: ${failover.error}`);
   const mode: OrderingConfig['mode'] =
     o.mode === 'provider' || o.mode === 'alias' ? o.mode : 'quality';
   return {
     mode,
     providerPreference: o.provider_preference ?? [],
-    failover: parseFailover(o.failover).config,
+    failover: failover.config ?? DEFAULT_FAILOVER,
     weights: {
       ...(w.resolution !== undefined ? { resolution: w.resolution } : {}),
       ...(w.bitrate !== undefined ? { bitrate: w.bitrate } : {}),
@@ -325,7 +328,8 @@ export function ensureRulesFile(path: string): boolean {
 
 export function loadRules(raw: unknown): LoadReport {
   const doc = rulesDocSchema.parse(raw);
-  const ordering = parseOrdering(doc);
+  const invalidOrdering: string[] = [];
+  const ordering = parseOrdering(doc, invalidOrdering);
   const settings = globalSettings(doc);
   const caseSensitive = Boolean(settings.case_sensitive ?? false);
   const requireExactMatch = Boolean(settings.require_exact_match ?? false);
@@ -472,5 +476,6 @@ export function loadRules(raw: unknown): LoadReport {
     channelFloors,
     channelCeilings,
     invalidFloors,
+    invalidOrdering,
   };
 }

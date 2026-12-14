@@ -571,6 +571,8 @@ export function CheckPanel({
     ? pendingChange(result, dropUnclaimed)
     : { dropPending: false, nothingToChange: false };
   const failoverMoves = (dropUnclaimed ? result?.failover?.drop : result?.failover?.worker) ?? [];
+  const failoverRows = result && [...result.rows, ...result.unclaimed, ...(result.unprobed ?? [])];
+  const failoverLabel = (id: number) => streamLabel(failoverRows ?? undefined, id);
 
   const movement = (row: Row): string => {
     if (row.currentRank === null) return 'new';
@@ -1025,13 +1027,10 @@ export function CheckPanel({
                 {orderToApply(result, dropUnclaimed)
                   .slice(0, 3)
                   .map((id) => (
-                    <li key={id}>{streamLabel(result.rows, id)}</li>
+                    <li key={id}>{failoverLabel(id)}</li>
                   ))}
               </ol>
-              <FailoverExplanation
-                moves={failoverMoves}
-                label={(id) => streamLabel(result.rows, id)}
-              />
+              <FailoverExplanation moves={failoverMoves} label={failoverLabel} />
             </div>
           )}
 
