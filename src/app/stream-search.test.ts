@@ -10,6 +10,7 @@ function searchResponse(
   owners: number[] = [],
   claimedBy: string | null = null,
   containsFragment = false,
+  sections = containsFragment ? [{ name: 'US East', count: 1 }] : [],
 ) {
   return Response.json({
     total: 1,
@@ -27,7 +28,7 @@ function searchResponse(
           { name: 'CA', count: 1 },
         ],
         containsFragment,
-        sections: containsFragment ? [{ name: 'US East', count: 1 }] : [],
+        sections,
       },
     ],
   });
@@ -190,6 +191,22 @@ describe('stream search', () => {
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-expanded]')?.click());
     expect(container.textContent).toContain('Alias for one region');
     expect(container.textContent).not.toContain('Contains “NBC News”');
+  });
+
+  it('still offers an anywhere rule when no section can scope the fragment', async () => {
+    fetchStreams.mockResolvedValueOnce(searchResponse('NBC News Boston', [71795], null, true, []));
+    await enter('NBC News');
+    await waitForSearch();
+
+    const disclosure = container.querySelector<HTMLButtonElement>('[aria-expanded]');
+    expect(disclosure?.textContent).toContain('Show contains rule');
+    await act(async () => disclosure?.click());
+    expect(container.textContent).not.toContain('only in:');
+    const anywhere = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'anywhere',
+    );
+    await act(async () => anywhere?.click());
+    expect(addContains).toHaveBeenCalledWith('NBC News');
   });
 
   it.each([
