@@ -54,6 +54,7 @@ import {
 } from './probe-routing';
 import { groupAllowed, type ProviderGroupFilter } from './provider-groups';
 import { tierOf } from './quality';
+import { isReorderOnly, type ReorderCause, reorderChannelKey } from './reorder-history';
 import {
   channelResolutionCeiling,
   channelResolutionFloor,
@@ -80,6 +81,7 @@ import {
 export { statsPayload } from './stats';
 
 import {
+  explainRanking,
   frameRate,
   isUsable,
   type RankEntry,
@@ -4110,7 +4112,7 @@ export class Runner {
     // it has to be, or it could never sink past the streams above it -- but
     // assigning one would add a source nobody can play, so eligibility is
     // decided here, on the verdicts, rather than inside composeOrder.
-    const assign = config.PODIUM_AUTO_ASSIGN
+    let assign = config.PODIUM_AUTO_ASSIGN
       ? rankAssignment(
           config,
           entries,
@@ -4221,7 +4223,10 @@ export class Runner {
       );
       return;
     }
+    let orderLock: ReturnType<Store['tryChannelOrderLock']> = null;
     try {
+      orderLock = this.deps.store.tryChannelOrderLock(channelId);
+      if (!orderLock) return;
       // `ordered` was computed from the channel snapshot taken at pass start. A
       // long pass -- a provider lane pinned at its limit can run for hours --
       // means `assigned` may be stale by the time we write, and writing a stale
@@ -4232,6 +4237,17 @@ export class Runner {
       // that writes nothing fetches nothing; a transient fetch failure falls
       // back to the pass-start order rather than blocking the write.
       const live = await client.channel(channelId).catch(() => null);
+      // A manual removal can block an assignment between planning and taking
+      // the order lock. Re-read the blocks inside the lock before composing.
+      if (assign) {
+        assign = rankAssignment(
+          config,
+          entries,
+          strategy,
+          snapshot.audioOnly,
+          this.deps.store.assignBlocks(channelId),
+        );
+      }
       let writeOrder = ordered;
       // What the write is actually measured against: the live array when we
       // managed to re-read it, the pass-start one when we did not.
@@ -4286,7 +4302,32 @@ export class Runner {
             `over the per-provider cap of ${config.PODIUM_AUTO_ASSIGN_MAX_PER_PROVIDER} ${describe(removedPruned)}`,
         );
       }
+      if (!orderLock.renew()) throw new Error('channel order lock expired');
       await client.setStreamOrder(channelId, writeOrder);
+      if (live && isReorderOnly(baseline, writeOrder)) {
+        try {
+          const changedAt = baseline.findIndex((id, index) => id !== writeOrder[index]);
+          const winnerId = writeOrder[changedAt]!;
+          const otherId = baseline[changedAt]!;
+          const pair = entries.filter(
+            (entry) => entry.streamId === winnerId || entry.streamId === otherId,
+          );
+          const cause: ReorderCause =
+            pair.length === 2
+              ? { kind: 'ranking', decision: explainRanking(pair, strategy, snapshot.audioOnly) }
+              : { kind: 'matched-first', winnerId, otherId };
+          this.deps.store.rememberReorder(
+            channelId,
+            reorderChannelKey(config.DISPATCHARR_URL, live.uuid),
+            'worker',
+            baseline,
+            writeOrder,
+            cause,
+          );
+        } catch {
+          log(`could not save reorder history for channel ${channelId}`);
+        }
+      }
       try {
         this.deps.store.recordCatalogueOrder(channelId, writeOrder);
         this.catalogueOrdersPending = true;
@@ -4354,6 +4395,8 @@ export class Runner {
       );
     } catch (error) {
       log(`reorder failed for channel ${channelId}: ${errorText(error)}`);
+    } finally {
+      orderLock?.release();
     }
   }
 

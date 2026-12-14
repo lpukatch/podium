@@ -2736,6 +2736,7 @@ export default function Page() {
 
             <CheckPanel
               channelId={channel.id}
+              streamNames={unifiedRows.map(({ id, raw }) => ({ id, name: raw }))}
               onApplied={() => {
                 setDeadSummary(null);
                 void resync();

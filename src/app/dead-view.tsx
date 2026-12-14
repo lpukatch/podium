@@ -375,18 +375,15 @@ export function DeadView({
                       /* One click was one click too few for this button. With
                          "Apply reorders" ticked -- the default -- Check all both
                          checks every channel and writes each verdict's order to
-                         Dispatcharr, and the apply API's own documentation reads
-                         "overwrites the channel's stream array with no undo". So
-                         it gets the same inline two-step the Danger Zone, the
+                         Dispatcharr. So it gets the same inline two-step the Danger Zone, the
                          soak card and the Teamarr push use, naming what it
                          writes. Untick the box and checking is safe and
                          repeatable, which is what the button says it is again. */
                       <>
                         <span className="max-w-[60ch] text-sm text-[var(--color-muted)]">
                           Check all {totals.channelsAffected} channel(s) and write each verdict's
-                          order to Dispatcharr? Applying overwrites the channel's stream order and
-                          there is no undo. Untick <b>Apply reorders</b> to check without writing
-                          anything.
+                          order to Dispatcharr? Reorder history cannot undo changes to stream
+                          membership. Untick <b>Apply reorders</b> to check without writing.
                         </span>
                         <button
                           type="button"

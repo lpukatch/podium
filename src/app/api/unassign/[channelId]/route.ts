@@ -60,6 +60,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
   }
 
   let store: Store | null = null;
+  let orderLock: ReturnType<Store['tryChannelOrderLock']> = null;
   try {
     const parsed = await readJson<{ streamId?: number; blockIfAbsent?: boolean }>(request);
     if (!parsed.ok) {
@@ -86,6 +87,14 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       password: config.DISPATCHARR_PASSWORD,
     });
     await client.login();
+    store = new Store(config.dbPath);
+    orderLock = store.tryChannelOrderLock(id);
+    if (!orderLock) {
+      return NextResponse.json(
+        { error: 'Another order change is in progress for this channel. Try again.' },
+        { status: 409 },
+      );
+    }
     const channel = await client.channel(id);
     if (!channel) {
       return NextResponse.json({ error: 'unknown channel' }, { status: 404 });
@@ -98,16 +107,20 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     // success with nothing to write.
     if (order.length === previous.length) {
       if (body.blockIfAbsent === true) {
-        store = new Store(config.dbPath);
         store.blockAssignment(id, streamId);
       }
       noteStreamOrder(id, previous, config.cataloguePath);
       return NextResponse.json({ status: 'unchanged', channelId: id, streamId, order: previous });
     }
 
+    if (!orderLock.renew()) {
+      return NextResponse.json(
+        { error: 'The order change timed out. Try again.' },
+        { status: 409 },
+      );
+    }
     await client.setStreamOrder(id, order);
     noteStreamOrder(id, order, config.cataloguePath);
-    store = new Store(config.dbPath);
     // Taking a stream off a channel is an instruction, not a ranking outcome:
     // record it so a later pass with PODIUM_AUTO_ASSIGN on does not assign the
     // very stream that was just removed. Written before the catalogue patch so
@@ -138,6 +151,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
   } catch (error) {
     return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
   } finally {
+    orderLock?.release();
     store?.close();
   }
 }

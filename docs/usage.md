@@ -616,6 +616,17 @@ waits for the worker, and the new verdicts rank the channel in the ordinary
 pass. To probe all channels in a group immediately on demand, use
 the **Check all** button on the group view.
 
+## Restoring a previous stream order
+
+Open **Reorder history** in the channel’s **Actions** panel. Select an entry,
+then choose **Preview restore**. Compare the live order with the order to
+restore. To put that order back, choose **Restore previous order**.
+
+Podium keeps up to 20 successful reorders per channel for 30 days. It records
+worker reorders and orders applied from the UI. If the live stream IDs or their
+order differ from the saved result, Podium refuses the restore.
+The worker can rank the channel again on a later pass.
+
 ## Ranking
 
 Step order first (an alias you put first wins), then a weighted score:
