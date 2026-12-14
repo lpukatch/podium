@@ -314,16 +314,25 @@ function startRevalidate(): void {
  * that the catalogue may have been rebuilt wholesale, and silently ranking
  * against channels that no longer exist is worse than the crawl.
  */
-function loadPersistedSnapshot(): Snapshot | null {
+function loadPersistedSnapshot(path = config().cataloguePath): Snapshot | null {
   try {
-    const snap = JSON.parse(readFileSync(config().cataloguePath, 'utf8')) as Snapshot;
+    const snap = JSON.parse(readFileSync(path, 'utf8')) as Snapshot;
     if (!Array.isArray(snap.channels) || !Array.isArray(snap.streams)) return null;
+    if (!Array.isArray(snap.providers) || !Array.isArray(snap.groups)) return null;
     if (typeof snap.fetchedAt !== 'number') return null;
     if (Date.now() - snap.fetchedAt > PERSIST_MAX_AGE_MS) return null;
     return snap;
   } catch {
     return null;
   }
+}
+
+/** The newest available catalogue, without fetching or publishing anything. */
+export function cachedCatalogue(path: string): Snapshot | null {
+  const persisted = loadPersistedSnapshot(path);
+  const inMemory = cache.snapshot;
+  if (!inMemory || Date.now() - inMemory.fetchedAt > PERSIST_MAX_AGE_MS) return persisted;
+  return persisted && persisted.fetchedAt >= inMemory.fetchedAt ? persisted : inMemory;
 }
 
 /**

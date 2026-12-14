@@ -15,6 +15,7 @@ import { type ProbeProgress, probeChannels, probeNote } from './probe-loop';
 import { ProgressView } from './progress-view';
 import { ProviderGroupFilterEditor } from './provider-group-filter';
 import { QualityView } from './quality-view';
+import { RankingPreview } from './ranking-preview';
 import { SettingsView } from './settings-view';
 import { StatsView } from './stats-view';
 import { StreamGroupsView } from './stream-groups-view';
@@ -26,6 +27,25 @@ type Tab = 'groups' | 'all' | 'dead' | 'rules' | 'progress' | 'stats' | 'quality
 type Area = 'channels' | 'monitoring' | 'quality' | 'settings';
 type SettingsSection = 'general' | 'ordering' | 'stream-groups' | 'name-noise' | 'backup';
 type ChanFilter = 'all' | 'regex' | 'nomatch' | 'dead';
+
+interface PolicyPatch {
+  pattern?: string;
+  mode?: Mode;
+  audioOnly?: boolean;
+  measureOnly?: boolean;
+  groupFilter?: ProviderGroupFilter | null;
+  minResolution?: string;
+  maxResolution?: string;
+  preferredAudioLanguage?: string;
+  graceMinutes?: number;
+}
+
+interface PolicyDraft {
+  url: string;
+  label: string;
+  patch?: PolicyPatch;
+  createdPattern?: string;
+}
 
 interface ChannelRow {
   id: number;
@@ -387,6 +407,8 @@ export default function Page() {
   const [sourceSearch, setSourceSearch] = useState('');
   const [containsSourceSearch, setContainsSourceSearch] = useState('');
   const [policyError, setPolicyError] = useState('');
+  const [policyDraft, setPolicyDraft] = useState<PolicyDraft | null>(null);
+  const [savingPolicy, setSavingPolicy] = useState(false);
   const [showAllChannels, setShowAllChannels] = useState(false);
   const [aliases, setAliases] = useState('');
   const [draftAlias, setDraftAlias] = useState('');
@@ -907,213 +929,95 @@ export default function Page() {
     }
   };
 
-  const mutatePolicy = async (url: string, init: RequestInit): Promise<boolean> => {
+  const stagePolicy = (next: PolicyDraft) => {
+    if (savingPolicy) return;
+    if (
+      policyDraft &&
+      (policyDraft.url !== next.url || policyDraft.patch?.pattern !== next.patch?.pattern)
+    ) {
+      setPolicyError(`Save or discard the pending change for ${policyDraft.label} first.`);
+      return;
+    }
+    setPolicyError('');
+    setPolicyDraft({
+      ...next,
+      patch: next.patch ? { ...policyDraft?.patch, ...next.patch } : undefined,
+    });
+  };
+
+  const groupPatch = (id: number, patch: PolicyPatch) => {
+    stagePolicy({ url: `/api/groups/${id}`, label: group?.name ?? `Group ${id}`, patch });
+  };
+
+  const patternPatch = (pattern: string, mode: Mode, patch: PolicyPatch = {}) => {
+    stagePolicy({ url: '/api/group-patterns', label: pattern, patch: { pattern, mode, ...patch } });
+  };
+
+  const savePolicy = async () => {
+    if (!policyDraft || savingPolicy) return;
+    setSavingPolicy(true);
     setPolicyError('');
     try {
-      const response = await fetch(url, init);
+      const response = await fetch(policyDraft.url, {
+        method: policyDraft.patch ? 'PUT' : 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: policyDraft.patch ? JSON.stringify(policyDraft.patch) : undefined,
+      });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         setPolicyError(body.error || `Save failed (HTTP ${response.status})`);
-        return false;
+        return;
       }
-      return true;
+      if (policyDraft.createdPattern) {
+        setPatternText((text) => (text.trim() === policyDraft.createdPattern ? '' : text));
+      }
+      setPolicyDraft(null);
+      await load();
     } catch (error) {
       setPolicyError(String(error));
-      return false;
+    } finally {
+      setSavingPolicy(false);
     }
   };
 
-  const setMode = async (id: number, mode: Mode) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode }),
-      }))
-    )
-      return;
-    await load();
-  };
-  const setGroupStreamFilter = async (
-    id: number,
-    mode: Mode,
-    groupFilter: ProviderGroupFilter | null,
-  ) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, groupFilter }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const toggleAudioOnly = async (id: number, mode: Mode, currentAudioOnly: boolean) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, audioOnly: !currentAudioOnly }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const toggleMeasureOnly = async (id: number, mode: Mode, current: boolean) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, measureOnly: !current }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  /**
-   * Flip measure-only on a pattern that already exists.
-   *
-   * Only reachable from a saved row, because the flag is meaningless without a
-   * mode to carry it -- and the mode is what the buttons below set.
-   */
-  const togglePatternMeasureOnly = async (pattern: string, mode: Mode, current: boolean) => {
-    if (
-      !(await mutatePolicy('/api/group-patterns', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pattern, mode, measureOnly: !current }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  /** Set a group's resolution floor; an empty choice clears it. */
-  const setGroupFloor = async (id: number, mode: Mode, floor: string) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, minResolution: floor || 'none' }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  /** Set a group's resolution ceiling; an empty choice clears it. */
-  const setGroupCap = async (id: number, mode: Mode, cap: string) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, maxResolution: cap || 'none' }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const setGroupAudioLanguage = async (id: number, preferredAudioLanguage: string) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ preferredAudioLanguage }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const setGroupGrace = async (id: number, mode: Mode, minutes: number) => {
-    if (
-      !(await mutatePolicy(`/api/groups/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, graceMinutes: minutes }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const setPatternGrace = async (pattern: string, mode: Mode, minutes: number) => {
-    if (
-      !(await mutatePolicy('/api/group-patterns', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pattern, mode, graceMinutes: minutes }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const setPatternFloor = async (pattern: string, mode: Mode, floor: string) => {
-    if (
-      !(await mutatePolicy('/api/group-patterns', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pattern, mode, minResolution: floor || 'none' }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const setPatternCap = async (pattern: string, mode: Mode, cap: string) => {
-    if (
-      !(await mutatePolicy('/api/group-patterns', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pattern, mode, maxResolution: cap || 'none' }),
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const savePattern = async (mode: Mode) => {
-    const pattern = patternText.trim();
-    if (!pattern) return;
-    if (
-      !(await mutatePolicy('/api/group-patterns', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pattern, mode }),
-      }))
-    )
-      return;
-    setPatternText('');
-    await load();
-  };
-
-  const dropPattern = async (pattern: string) => {
-    if (
-      !(await mutatePolicy(`/api/group-patterns?pattern=${encodeURIComponent(pattern)}`, {
-        method: 'DELETE',
-      }))
-    )
-      return;
-    await load();
-  };
-
-  const togglePatternAudioOnly = async (pattern: string, mode: Mode, current: boolean) => {
-    if (
-      !(await mutatePolicy('/api/group-patterns', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pattern, mode, audioOnly: !current }),
-      }))
-    )
-      return;
-    await load();
-  };
+  const policyControls = policyDraft && (
+    <div className="sticky top-0 z-10 space-y-2 border-b border-[var(--color-line)] bg-[var(--color-panel)] p-4">
+      <p className="text-sm font-medium">
+        {policyDraft.patch ? 'Unsaved policy for' : 'Proposed removal of'} {policyDraft.label}
+      </p>
+      <RankingPreview
+        url={policyDraft.url}
+        body={policyDraft.patch ? JSON.stringify(policyDraft.patch) : undefined}
+        disabled={savingPolicy}
+      />
+      <div className="flex gap-2">
+        <button
+          type="button"
+          className={btn}
+          disabled={savingPolicy}
+          onClick={() => void savePolicy()}
+        >
+          {savingPolicy ? 'Saving…' : policyDraft.patch ? 'Save policy' : 'Remove rule'}
+        </button>
+        <button
+          type="button"
+          className={btn}
+          disabled={savingPolicy}
+          onClick={() => {
+            setPolicyDraft(null);
+            setPolicyError('');
+          }}
+        >
+          Discard
+        </button>
+      </div>
+      {policyError && (
+        <p role="alert" className="text-sm text-[var(--color-bad)]">
+          {policyError}
+        </p>
+      )}
+    </div>
+  );
 
   /** One click from "this stream is unclaimed" to "this stream is an alias". */
   const addAlias = (name: string) => {
@@ -1474,14 +1378,7 @@ export default function Page() {
 
             {tab === 'groups' && (
               <>
-                {policyError && (
-                  <p
-                    role="alert"
-                    className="sticky top-0 z-10 bg-[var(--color-panel)] p-4 text-[var(--color-bad)]"
-                  >
-                    {policyError}
-                  </p>
-                )}
+                {policyControls}
                 <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)] p-4">
                   <div className="flex flex-wrap items-center gap-3">
                     <input
@@ -1566,6 +1463,7 @@ export default function Page() {
 
             {tab === 'rules' && (
               <div className="p-5">
+                {policyControls}
                 <div className={`${card} p-5`}>
                   <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
                     Name rules
@@ -1582,122 +1480,124 @@ export default function Page() {
                     </p>
                   ) : (
                     <div className="mt-4 space-y-3">
-                      {patterns.map((p) => (
-                        <div
-                          key={p.pattern}
-                          className="rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3.5"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex min-w-0 flex-wrap items-center gap-2">
-                              <code className="mono truncate text-[15px] font-medium">
-                                {p.pattern}
-                              </code>
-                              <span
-                                className={`${pill} ${
-                                  p.mode === 'never'
-                                    ? 'bg-[var(--color-line)] text-[var(--color-muted)]'
-                                    : 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'
-                                }`}
+                      {patterns.map((savedPattern) => {
+                        const p =
+                          policyDraft?.patch?.pattern === savedPattern.pattern
+                            ? { ...savedPattern, ...policyDraft.patch }
+                            : savedPattern;
+                        return (
+                          <div
+                            key={p.pattern}
+                            className="rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-3.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                                <code className="mono truncate text-[15px] font-medium">
+                                  {p.pattern}
+                                </code>
+                                <span
+                                  className={`${pill} ${
+                                    p.mode === 'never'
+                                      ? 'bg-[var(--color-line)] text-[var(--color-muted)]'
+                                      : 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'
+                                  }`}
+                                >
+                                  {MODE_CHIP[p.mode]}
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                className={`${btn} px-3 py-1.5 text-sm`}
+                                onClick={() =>
+                                  stagePolicy({
+                                    url: `/api/group-patterns?pattern=${encodeURIComponent(p.pattern)}`,
+                                    label: p.pattern,
+                                  })
+                                }
                               >
-                                {MODE_CHIP[p.mode]}
-                              </span>
+                                Remove
+                              </button>
                             </div>
-                            <button
-                              type="button"
-                              className={`${btn} px-3 py-1.5 text-sm`}
-                              onClick={() => void dropPattern(p.pattern)}
-                            >
-                              Remove
-                            </button>
-                          </div>
-                          <div className="mt-3 flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              className={chip(Boolean(p.audioOnly))}
-                              aria-pressed={Boolean(p.audioOnly)}
-                              onClick={() =>
-                                void togglePatternAudioOnly(
-                                  p.pattern,
-                                  p.mode as Mode,
-                                  Boolean(p.audioOnly),
-                                )
-                              }
-                            >
-                              {p.audioOnly ? '✓ Audio only' : 'Audio only'}
-                            </button>
-                            <button
-                              type="button"
-                              className={chip(Boolean(p.measureOnly))}
-                              onClick={() =>
-                                void togglePatternMeasureOnly(
-                                  p.pattern,
-                                  p.mode as Mode,
-                                  Boolean(p.measureOnly),
-                                )
-                              }
-                              title="Check these groups and record what is learned, but never write an order or assign a stream. For groups another app owns and rewrites — a Teamarr fixture group — where a write from here is overwritten anyway."
-                            >
-                              {p.measureOnly ? '✓ Check only' : 'Check only'}
-                            </button>
-                            {p.mode === 'after_epg_start' && (
+                            <div className="mt-3 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                className={chip(Boolean(p.audioOnly))}
+                                aria-pressed={Boolean(p.audioOnly)}
+                                onClick={() =>
+                                  patternPatch(p.pattern, p.mode, { audioOnly: !p.audioOnly })
+                                }
+                              >
+                                {p.audioOnly ? '✓ Audio only' : 'Audio only'}
+                              </button>
+                              <button
+                                type="button"
+                                className={chip(Boolean(p.measureOnly))}
+                                onClick={() =>
+                                  patternPatch(p.pattern, p.mode, { measureOnly: !p.measureOnly })
+                                }
+                                title="Check these groups and record what is learned, but never write an order or assign a stream. For groups another app owns and rewrites — a Teamarr fixture group — where a write from here is overwritten anyway."
+                              >
+                                {p.measureOnly ? '✓ Check only' : 'Check only'}
+                              </button>
+                              {p.mode === 'after_epg_start' && (
+                                <select
+                                  aria-label={`Minutes after kickoff for ${p.pattern}`}
+                                  title={GRACE_TITLE}
+                                  value={p.graceMinutes ?? 5}
+                                  onChange={(e) =>
+                                    patternPatch(p.pattern, p.mode, {
+                                      graceMinutes: Number(e.target.value),
+                                    })
+                                  }
+                                  className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
+                                >
+                                  {graceChoices(p.graceMinutes ?? 5).map((n) => (
+                                    <option key={n} value={n}>
+                                      {n === 0 ? 'At kickoff' : `${n} min after kickoff`}
+                                    </option>
+                                  ))}
+                                </select>
+                              )}
                               <select
-                                aria-label={`Minutes after kickoff for ${p.pattern}`}
-                                title={GRACE_TITLE}
-                                value={p.graceMinutes ?? 5}
+                                aria-label={`Minimum resolution for ${p.pattern}`}
+                                value={p.minResolution === 'none' ? '' : (p.minResolution ?? '')}
                                 onChange={(e) =>
-                                  void setPatternGrace(
-                                    p.pattern,
-                                    p.mode as Mode,
-                                    Number(e.target.value),
-                                  )
+                                  patternPatch(p.pattern, p.mode, {
+                                    minResolution: e.target.value || 'none',
+                                  })
                                 }
                                 className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
                               >
-                                {graceChoices(p.graceMinutes ?? 5).map((n) => (
-                                  <option key={n} value={n}>
-                                    {n === 0 ? 'At kickoff' : `${n} min after kickoff`}
+                                <option value="">Any min res</option>
+                                {RESOLUTION_CHOICES.map((r) => (
+                                  <option key={r} value={r}>
+                                    {r} and up
                                   </option>
                                 ))}
                               </select>
-                            )}
-                            <select
-                              aria-label={`Minimum resolution for ${p.pattern}`}
-                              value={p.minResolution ?? ''}
-                              onChange={(e) =>
-                                void setPatternFloor(p.pattern, p.mode as Mode, e.target.value)
-                              }
-                              className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
-                            >
-                              <option value="">Any min res</option>
-                              {RESOLUTION_CHOICES.map((r) => (
-                                <option key={r} value={r}>
-                                  {r} and up
-                                </option>
-                              ))}
-                            </select>
-                            <select
-                              aria-label={`Maximum resolution for ${p.pattern}`}
-                              value={p.maxResolution ?? ''}
-                              onChange={(e) =>
-                                void setPatternCap(p.pattern, p.mode as Mode, e.target.value)
-                              }
-                              className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
-                            >
-                              <option value="">No max res</option>
-                              {RESOLUTION_CHOICES.map((r) => (
-                                <option key={r} value={r}>
-                                  {r} and under
-                                </option>
-                              ))}
-                            </select>
+                              <select
+                                aria-label={`Maximum resolution for ${p.pattern}`}
+                                value={p.maxResolution === 'none' ? '' : (p.maxResolution ?? '')}
+                                onChange={(e) =>
+                                  patternPatch(p.pattern, p.mode, {
+                                    maxResolution: e.target.value || 'none',
+                                  })
+                                }
+                                className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm"
+                              >
+                                <option value="">No max res</option>
+                                {RESOLUTION_CHOICES.map((r) => (
+                                  <option key={r} value={r}>
+                                    {r} and under
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
-                  {/* The mode buttons are the submit, so they say so. Bare
-                      "Never" / "After kickoff" beside an input read as a
-                      setting, and a click saved the rule without a word. */}
                   <div className="mt-5 border-t border-[var(--color-line)] pt-4">
                     <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
                       Add a name rule
@@ -1711,7 +1611,7 @@ export default function Page() {
                         className="mono min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
                       />
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm text-[var(--color-muted)]">Add as</span>
+                        <span className="text-sm text-[var(--color-muted)]">Draft as</span>
                         {(
                           [
                             ['never', 'Never'],
@@ -1725,7 +1625,16 @@ export default function Page() {
                             className={btn}
                             disabled={!patternText.trim()}
                             title={MODES.find((m) => m.value === mode)?.hint}
-                            onClick={() => void savePattern(mode)}
+                            onClick={() => {
+                              const pattern = patternText.trim();
+                              if (pattern)
+                                stagePolicy({
+                                  url: '/api/group-patterns',
+                                  label: pattern,
+                                  patch: { pattern, mode },
+                                  createdPattern: pattern,
+                                });
+                            }}
                           >
                             {label}
                           </button>
@@ -1828,6 +1737,16 @@ export default function Page() {
         {group &&
           !channel &&
           (() => {
+            const staged =
+              policyDraft?.url === `/api/groups/${group.id}` ? policyDraft.patch : undefined;
+            const draftGroup = { ...group, ...staged };
+            const draftFilter =
+              staged?.groupFilter === undefined
+                ? group.groupFilter?.includeGroups !== undefined ||
+                  group.groupFilter?.excludeGroups !== undefined
+                  ? group.groupFilter
+                  : null
+                : staged.groupFilter;
             const filteredGroupRows = group.rows.filter(
               (c) => !filter || c.name.toLowerCase().includes(filter.toLowerCase()),
             );
@@ -1838,6 +1757,7 @@ export default function Page() {
             );
             return (
               <>
+                {policyControls}
                 <div className="border-b border-[var(--color-line)] bg-[var(--color-accent-soft)] px-5 py-4">
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -1946,23 +1866,23 @@ export default function Page() {
                             <button
                               type="button"
                               key={m.value}
-                              onClick={() => void setMode(group.id, m.value)}
-                              className={chip(group.mode === m.value)}
+                              onClick={() => groupPatch(group.id, { mode: m.value })}
+                              className={chip(draftGroup.mode === m.value)}
                             >
                               {m.label}
                             </button>
                           ))}
                         </div>
-                        {group.mode === 'after_epg_start' && (
+                        {draftGroup.mode === 'after_epg_start' && (
                           <label
                             className="flex items-center gap-2 text-sm text-[var(--color-muted)]"
                             title={GRACE_TITLE}
                           >
                             Check from
                             <select
-                              value={group.grace ?? 5}
+                              value={staged?.graceMinutes ?? group.grace ?? 5}
                               onChange={(e) =>
-                                void setGroupGrace(group.id, group.mode, Number(e.target.value))
+                                groupPatch(group.id, { graceMinutes: Number(e.target.value) })
                               }
                               className="rounded-lg border border-[var(--color-line)] bg-[var(--color-panel)] px-2.5 py-1.5 text-sm text-[var(--color-ink)]"
                             >
@@ -1976,9 +1896,9 @@ export default function Page() {
                         )}
                       </div>
                       <p className="mt-2.5 text-sm text-[var(--color-muted)]">
-                        {MODES.find((m) => m.value === group.mode)?.hint}
+                        {MODES.find((m) => m.value === draftGroup.mode)?.hint}
                       </p>
-                      {group.mode === 'always' && group.ruled === 0 && group.channels > 0 && (
+                      {draftGroup.mode === 'always' && group.ruled === 0 && group.channels > 0 && (
                         <p className="mt-2.5 rounded-lg border border-[var(--color-warn)] px-3 py-2 text-sm text-[var(--color-warn)]">
                           Nothing in this group has a rule, so nothing here is being checked. Add an
                           alias to a channel, or set the group to <strong>Assigned</strong> to rank
@@ -1995,23 +1915,21 @@ export default function Page() {
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button
                           type="button"
-                          onClick={() =>
-                            void toggleAudioOnly(group.id, group.mode, Boolean(group.audioOnly))
-                          }
-                          className={chip(Boolean(group.audioOnly))}
+                          onClick={() => groupPatch(group.id, { audioOnly: !draftGroup.audioOnly })}
+                          className={chip(Boolean(draftGroup.audioOnly))}
                           title="Treat streams in this group as audio-only radio/music feeds (skips video black detection and video bitrate floor)"
                         >
-                          {group.audioOnly ? '✓ Audio only' : 'Audio only'}
+                          {draftGroup.audioOnly ? '✓ Audio only' : 'Audio only'}
                         </button>
                         <button
                           type="button"
                           onClick={() =>
-                            void toggleMeasureOnly(group.id, group.mode, Boolean(group.measureOnly))
+                            groupPatch(group.id, { measureOnly: !draftGroup.measureOnly })
                           }
-                          className={chip(Boolean(group.measureOnly))}
+                          className={chip(Boolean(draftGroup.measureOnly))}
                           title="Check this group's channels and record what it learns, but never write an order or assign a stream. For channels another app owns and rewrites -- a Teamarr fixture group -- where a reorder from here would be overwritten anyway."
                         >
-                          {group.measureOnly ? '✓ Check only' : 'Check only'}
+                          {draftGroup.measureOnly ? '✓ Check only' : 'Check only'}
                         </button>
                       </div>
                       <div className="mt-4 grid gap-3 sm:grid-cols-3">
@@ -2023,9 +1941,13 @@ export default function Page() {
                             Min resolution
                           </span>
                           <select
-                            value={group.minResolution ?? ''}
+                            value={
+                              draftGroup.minResolution === 'none'
+                                ? ''
+                                : (draftGroup.minResolution ?? '')
+                            }
                             onChange={(e) =>
-                              void setGroupFloor(group.id, group.mode, e.target.value)
+                              groupPatch(group.id, { minResolution: e.target.value || 'none' })
                             }
                             className="w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm"
                           >
@@ -2045,8 +1967,14 @@ export default function Page() {
                             Max resolution
                           </span>
                           <select
-                            value={group.maxResolution ?? ''}
-                            onChange={(e) => void setGroupCap(group.id, group.mode, e.target.value)}
+                            value={
+                              draftGroup.maxResolution === 'none'
+                                ? ''
+                                : (draftGroup.maxResolution ?? '')
+                            }
+                            onChange={(e) =>
+                              groupPatch(group.id, { maxResolution: e.target.value || 'none' })
+                            }
                             className="w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm"
                           >
                             <option value="">Any</option>
@@ -2057,37 +1985,22 @@ export default function Page() {
                             ))}
                           </select>
                         </label>
-                        <form
-                          className="text-sm"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            const language = new FormData(event.currentTarget).get(
-                              'preferredAudioLanguage',
-                            );
-                            if (typeof language === 'string')
-                              void setGroupAudioLanguage(group.id, language);
-                          }}
-                        >
-                          <label
-                            htmlFor={`group-audio-lang-${group.id}`}
-                            className="mb-1 block text-xs font-medium text-[var(--color-muted)]"
-                          >
+                        <label htmlFor={`group-audio-lang-${group.id}`} className="block text-sm">
+                          <span className="mb-1 block text-xs font-medium text-[var(--color-muted)]">
                             Preferred audio language
-                          </label>
-                          <div className="flex gap-1.5">
-                            <input
-                              id={`group-audio-lang-${group.id}`}
-                              key={group.preferredAudioLanguage ?? ''}
-                              name="preferredAudioLanguage"
-                              defaultValue={group.preferredAudioLanguage ?? ''}
-                              placeholder="Any (e.g. en, spa)"
-                              className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm outline-none focus:border-[var(--color-accent)]"
-                            />
-                            <button type="submit" className={`${chip(false)} shrink-0`}>
-                              Save
-                            </button>
-                          </div>
-                        </form>
+                          </span>
+                          <input
+                            id={`group-audio-lang-${group.id}`}
+                            value={draftGroup.preferredAudioLanguage ?? ''}
+                            onChange={(event) =>
+                              groupPatch(group.id, {
+                                preferredAudioLanguage: event.target.value,
+                              })
+                            }
+                            placeholder="Any (e.g. en, spa)"
+                            className="w-full rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-2.5 py-1.5 text-sm outline-none focus:border-[var(--color-accent)]"
+                          />
+                        </label>
                       </div>
                     </div>
 
@@ -2095,14 +2008,8 @@ export default function Page() {
                     <div className={`${card} p-4`}>
                       <ProviderGroupFilterEditor
                         groups={providerGroups}
-                        value={
-                          group.groupFilter &&
-                          (group.groupFilter.includeGroups !== undefined ||
-                            group.groupFilter.excludeGroups !== undefined)
-                            ? group.groupFilter
-                            : null
-                        }
-                        onChange={(value) => void setGroupStreamFilter(group.id, group.mode, value)}
+                        value={draftFilter}
+                        onChange={(groupFilter) => groupPatch(group.id, { groupFilter })}
                         inheritLabel="All groups (default)"
                       />
                     </div>
