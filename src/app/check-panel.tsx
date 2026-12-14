@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AudioLanguageEvidence } from '@/lib/audio-language';
 import type { ConsensusReport } from '@/lib/consensus';
+import type { RankingDecision } from '@/lib/scoring';
+import { RankComparison, WhyThisOrder } from './ranking-explanation';
 
 interface Row {
   id: number;
@@ -12,6 +14,7 @@ interface Row {
   usable: boolean;
   /** Plays at all. True while `usable` is false means below the resolution floor. */
   healthy?: boolean;
+  playbackProblem?: RankingDecision['candidates'][number]['playbackProblem'];
   /** ...unless this is set, which means over the resolution ceiling instead. */
   overResolution?: boolean;
   black: boolean;
@@ -127,12 +130,43 @@ interface CheckResult {
     allBad: boolean;
   };
   consensus?: ConsensusReport;
+  ranking?: RankingDecision;
   rows: Row[];
   unclaimed: Row[];
   unprobed?: Row[];
 }
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
+
+function CompareWithFirst({
+  ranking,
+  row,
+  first,
+}: {
+  ranking?: RankingDecision;
+  row: Row;
+  first?: Row;
+}) {
+  if (!ranking || !first || !row.proposedRank || row.proposedRank <= 1) return null;
+  const winner = ranking.candidates[0];
+  const other = ranking.candidates[row.proposedRank - 1];
+  if (!winner || !other?.againstFirst) return null;
+  return (
+    <details className="mt-1 text-xs">
+      <summary className="cursor-pointer whitespace-nowrap">Compare with first</summary>
+      <div className="mt-1 min-w-56 space-y-1">
+        <RankComparison
+          ranking={ranking}
+          winner={winner}
+          other={other}
+          reason={other.againstFirst}
+          higherLabel={`#1 ${first.name}`}
+          lowerLabel={`#${row.proposedRank} ${row.name}`}
+        />
+      </div>
+    </details>
+  );
+}
 
 function describeAudioLanguage(evidence: AudioLanguageEvidence, preferred: string): string {
   switch (evidence.status) {
@@ -781,17 +815,25 @@ export function CheckPanel({
             </p>
           )}
 
+          {result.ranking && (
+            <WhyThisOrder
+              ranking={result.ranking}
+              totalHits={result.totalHits}
+              label={(id) => streamLabel(result.rows, id)}
+            />
+          )}
+
           {result.rows.length > 0 && (
             <div className="mt-3 overflow-x-auto">
               <table className="w-full border-collapse text-sm">
                 <thead>
                   <tr className="border-b border-[var(--color-line)] text-left text-xs uppercase tracking-wide text-[var(--color-muted)]">
-                    <th className="py-2 pr-3">#</th>
+                    <th className="py-2 pr-3">Rank</th>
                     <th className="py-2 pr-3">Move</th>
                     <th className="py-2 pr-3">Stream</th>
                     <th className="py-2 pr-3">Provider</th>
                     <th className="py-2 pr-3">Result</th>
-                    <th className="py-2">Score</th>
+                    <th className="py-2">Quality score</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -842,32 +884,31 @@ export function CheckPanel({
                         )}
                         {row.alive && !row.usable && !row.black && !row.healthy && (
                           <span className="ml-1 text-[var(--color-bad)]">
-                            (under {result.minBitrateKbps}kbps — treated as dead)
+                            {row.playbackProblem === 'no-audio'
+                              ? '(no audio detected)'
+                              : `(under ${result.minBitrateKbps} kbps minimum)`}
                           </span>
                         )}
                         {row.alive && !row.usable && row.healthy && !row.overResolution && (
                           <span className="ml-1 text-[var(--color-warn)]">
                             {row.height <= 0 && row.width <= 0
-                              ? `(no picture measured — cannot clear the ${result.minResolution} floor, so it ranks after every stream that does and is never auto-assigned)`
-                              : `(below the ${result.minResolution} floor — ranked after every stream that meets it, and never auto-assigned)`}
+                              ? `(no picture measured — cannot clear the ${result.minResolution} minimum)`
+                              : `(below the ${result.minResolution} minimum)`}
                           </span>
                         )}
                         {row.alive && !row.usable && row.healthy && row.overResolution && (
                           <span className="ml-1 text-[var(--color-warn)]">
-                            (over the {result.maxResolution} cap — ranked after every stream under
-                            it, and never auto-assigned)
+                            (over the {result.maxResolution} maximum)
                           </span>
                         )}
                         {row.alive && row.usable && !row.black && row.bitrateKbps <= 0 && (
                           <span className="ml-1 text-[var(--color-warn)]">
-                            (not measured — ranked below every stream with a reading, and due for
-                            another check)
+                            (bitrate not measured)
                           </span>
                         )}
                         {row.unstable && (
                           <span className="ml-1 text-[var(--color-warn)]">
-                            (drops too often — ranked after every stream that holds, and never
-                            served first)
+                            (observed drop rate exceeds the configured limit)
                           </span>
                         )}
                         {row.outlier && (
@@ -897,7 +938,14 @@ export function CheckPanel({
                           onSoak={() => void soak(row.id)}
                         />
                       </td>
-                      <td className="py-2 tabular-nums">{row.score.toFixed(3)}</td>
+                      <td className="py-2 tabular-nums">
+                        {row.score.toFixed(4)}
+                        <CompareWithFirst
+                          ranking={result.ranking}
+                          row={row}
+                          first={result.rows[0]}
+                        />
+                      </td>
                     </tr>
                   ))}
                 </tbody>

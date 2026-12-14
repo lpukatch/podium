@@ -1,5 +1,4 @@
 import { NextResponse } from 'next/server';
-import { audioLanguageEvidence } from '@/lib/audio-language';
 import { requireCredentials } from '@/lib/config';
 import { type ConsensusReport, checkStreamConsensus, describeConsensus } from '@/lib/consensus';
 import { DispatcharrClient } from '@/lib/dispatcharr';
@@ -29,16 +28,7 @@ import {
   statsPayload,
 } from '@/lib/runner';
 import { laneKey, type ProbeJob, runLanes } from '@/lib/scheduler';
-import {
-  frameRate,
-  isHealthy,
-  isUsable,
-  meetsResolutionCeiling,
-  meetsResolutionFloor,
-  type RankEntry,
-  rank,
-  score,
-} from '@/lib/scoring';
+import { explainRanking, frameRate, type RankEntry, rank } from '@/lib/scoring';
 import {
   channelCeilings,
   channelFloors,
@@ -55,7 +45,6 @@ import {
   describeStability,
   type StabilityRecord,
   TOLERATED_DROPS_PER_HOUR,
-  tooUnstable,
 } from '@/lib/stability';
 import { Store } from '@/lib/store';
 import {
@@ -472,7 +461,11 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         } satisfies RankEntry;
       })
       .filter((entry): entry is RankEntry => entry !== null);
-    const ranked = rank(entries, strategy, audioOnly);
+    const ranking = explainRanking(entries, strategy, audioOnly);
+    const ranked = ranking.candidates.map((candidate) => candidate.streamId);
+    const candidateById = new Map(
+      ranking.candidates.map((candidate) => [candidate.streamId, candidate]),
+    );
     const blocked = runConsensus || config.PODIUM_AUTO_ASSIGN ? store.assignBlocks(id) : undefined;
 
     let consensusReport: ConsensusReport | undefined;
@@ -576,10 +569,9 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     if (config.PODIUM_AUTO_ASSIGN) {
       assign = {
         eligible: new Set(
-          entries
-            .filter((entry) => isUsable(entry.result, strategy.weights, audioOnly))
-            .filter((entry) => !blocked?.has(entry.streamId))
-            .map((entry) => entry.streamId),
+          ranking.candidates
+            .filter((candidate) => candidate.usable && !blocked?.has(candidate.streamId))
+            .map((candidate) => candidate.streamId),
         ),
         max: config.PODIUM_AUTO_ASSIGN_MAX,
       };
@@ -669,6 +661,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     const describe = (streamId: number) => {
       const stream = streamById.get(streamId);
       const result = results.get(streamId);
+      const candidate = candidateById.get(streamId);
       return {
         id: streamId,
         name: stream?.name ?? String(streamId),
@@ -685,29 +678,24 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         interlaced: result ? isInterlaced(result) : false,
         bitrateKbps: result?.bitrateKbps ?? 0,
         videoCodec: result?.videoCodec ?? '',
-        audioLanguageEvidence: strategy.preferredAudioLanguage
-          ? audioLanguageEvidence(result, strategy.preferredAudioLanguage)
-          : undefined,
+        audioLanguageEvidence: candidate?.languageEvidence ?? undefined,
         error: result?.error ?? '',
         elapsedMs: result?.elapsedMs ?? 0,
-        score: result ? score(result, strategy.weights, audioOnly, stability.get(streamId)) : 0,
+        score: candidate?.qualityScore ?? 0,
         // One line, pre-rendered rather than shipped as counters: every reader
         // of it wants the same sentence, and rendering it here keeps the
         // wording in one place alongside the maths that produced it.
         stability: describeStability(stability.get(streamId)),
         /** True when `maxDropsPerHour` is sinking this stream. */
-        unstable: tooUnstable(stability.get(streamId), strategy.weights.maxDropsPerHour),
-        usable: result ? isUsable(result, strategy.weights, audioOnly) : false,
+        unstable: candidate?.unstable ?? false,
+        usable: candidate?.usable ?? false,
         // Separates "below the resolution floor" from "does not play", which
         // the panel explains differently and the ranking treats differently.
-        healthy: result ? isHealthy(result, strategy.weights, audioOnly) : false,
+        healthy: candidate ? candidate.playbackProblem === null : false,
+        playbackProblem: candidate?.playbackProblem,
         // And "over the resolution ceiling" from both: the third way a healthy
         // stream can be unusable, explained with its own bound.
-        overResolution:
-          result &&
-          result.height > 0 &&
-          meetsResolutionFloor(result, strategy.weights, audioOnly) &&
-          !meetsResolutionCeiling(result, strategy.weights, audioOnly),
+        overResolution: candidate?.overResolution,
         black: result?.black ?? false,
         currentRank: current.indexOf(streamId) >= 0 ? current.indexOf(streamId) + 1 : null,
         proposedRank: proposed.indexOf(streamId) >= 0 ? proposed.indexOf(streamId) + 1 : null,
@@ -752,6 +740,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       identical,
       current,
       proposed,
+      ranking,
       kept,
       workerOrder,
       // Sent so an apply skips these when restoring its tail; empty whenever
