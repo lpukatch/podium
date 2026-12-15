@@ -707,6 +707,14 @@ export const FIELDS: FieldSpec[] = [
     max: 900,
   },
   {
+    key: 'PODIUM_SOAK_AUDIO_EXEMPT_GROUP_IDS',
+    kind: 'string',
+    label: 'Skip soak audio analysis for groups',
+    help: 'Comma-separated Dispatcharr group IDs where silence is expected. A stream shared with another group is still checked.',
+    section: 'probing',
+    group: 'stability-soak',
+  },
+  {
     key: 'PODIUM_SOAK_MAX_PER_CHANNEL',
     kind: 'number',
     label: 'Soak the top N streams per channel',

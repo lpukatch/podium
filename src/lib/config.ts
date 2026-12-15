@@ -503,6 +503,8 @@ export const configSchema = z.object({
    * it.
    */
   PODIUM_SOAK_SECONDS: num(180),
+  /** Comma-separated Dispatcharr group IDs where silence is expected. */
+  PODIUM_SOAK_AUDIO_EXEMPT_GROUP_IDS: z.string().default(''),
   /**
    * How deep into each channel's order the sweep bothers to measure.
    *
