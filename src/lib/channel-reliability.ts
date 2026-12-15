@@ -2,20 +2,20 @@ export const RELIABILITY_STATES = {
   healthy: 'Healthy',
   degraded: 'Degraded',
   failed: 'Failed',
-  awaiting: 'Awaiting measurement',
+  awaiting: 'Checks incomplete',
   waiting: 'Waiting for programme',
   'missing-epg': 'Missing EPG',
   'schedule-unavailable': 'Programme status unavailable',
-  skipped: 'Policy skips',
+  skipped: 'Not checked by design',
 } as const;
 
 export const RELIABILITY_METRICS = {
-  'healthy-primary': 'Healthy primaries',
+  'healthy-primary': 'Healthy first-choice streams',
   'multi-provider': 'Multiple healthy providers',
-  'single-feed': 'Single healthy feed',
-  unmeasured: 'No measurements',
-  'fresh-primary': 'Fresh primary checks',
-  'long-check': 'Primary long-check coverage',
+  'single-feed': 'Only one healthy stream',
+  unmeasured: 'No check results',
+  'fresh-primary': 'Recent first-choice checks',
+  'long-check': 'Recent first-choice soaks',
 } as const;
 
 type ReliabilityState = keyof typeof RELIABILITY_STATES;

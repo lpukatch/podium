@@ -83,55 +83,54 @@ export function ChannelReliabilityView() {
       <h1 className="text-xl font-semibold tracking-tight">Channel reliability</h1>
       {!report ? (
         <p role="status" className="text-sm text-[var(--color-muted)]">
-          {error || 'Loading cached channel reliability…'}
+          {error || 'Loading channel reliability…'}
         </p>
       ) : rows.length === 0 ? (
         <p role="status" className="text-sm text-[var(--color-muted)]">
-          There are no channels in the cached catalogue.
+          No channels in the saved channel list.
         </p>
       ) : (
         <>
           <p className="text-sm text-[var(--color-muted)]">
-            Catalogue from {new Date(report.catalogueFetchedAt).toLocaleString()}.
-            {report.verdictCatalogueAt === null &&
-              ' The worker has not recorded an assignment snapshot yet.'}
+            Channel list last loaded on {new Date(report.catalogueFetchedAt).toLocaleString()}.
+            {report.verdictCatalogueAt === null && ' No saved record of stream assignments yet.'}
           </p>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {countLink(
               'healthy-primary',
               RELIABILITY_METRICS['healthy-primary'],
               primaries,
-              'Channels with an assigned primary',
+              'Of channels with a first-choice stream',
             )}
             {countLink(
               'multi-provider',
               RELIABILITY_METRICS['multi-provider'],
               eligible.length,
-              'Channels eligible for checking',
+              'Of channels Podium can check',
             )}
             {countLink(
               'single-feed',
               RELIABILITY_METRICS['single-feed'],
               eligible.length,
-              'Channels eligible for checking',
+              'Of channels Podium can check',
             )}
             {countLink(
               'unmeasured',
               RELIABILITY_METRICS.unmeasured,
               eligible.length,
-              'Channels eligible for checking',
+              'Of channels Podium can check',
             )}
             {countLink(
               'fresh-primary',
               RELIABILITY_METRICS['fresh-primary'],
               measuredPrimaries,
-              `Measured primaries · within ${hours(report.freshnessMs)}`,
+              `Last ${hours(report.freshnessMs)} · of first-choice streams with a check result`,
             )}
             {countLink(
               'long-check',
               RELIABILITY_METRICS['long-check'],
               primaries,
-              `Assigned primaries · within ${hours(report.longCheckMaxAgeMs)}`,
+              `Last ${hours(report.longCheckMaxAgeMs)} · of all first-choice streams`,
             )}
           </div>
           <h2 className="font-semibold">Channel states</h2>
@@ -141,7 +140,7 @@ export function ChannelReliabilityView() {
                 filter as keyof typeof RELIABILITY_STATES,
                 label,
                 rows.length,
-                'All catalogue channels',
+                'Of all channels in the saved list',
               ),
             )}
           </div>

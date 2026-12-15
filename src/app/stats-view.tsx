@@ -62,34 +62,40 @@ export function StatsView() {
   }, []);
 
   if (error) return <p className="p-5 text-[var(--color-bad)]">Could not load stats: {error}</p>;
-  if (!stats) return <p className="p-5 text-[var(--color-muted)]">Loading library stats…</p>;
+  if (!stats) return <p className="p-5 text-[var(--color-muted)]">Loading stream stats…</p>;
 
-  const workerLabel = stats.worker === 'active' ? 'Running' : stats.worker;
+  const workerLabel = {
+    active: 'Running',
+    stale: 'Not responding',
+    absent: 'Offline',
+    disabled: 'Disabled',
+  }[stats.worker];
   return (
     <div className="space-y-5 p-5">
       <h2 className="text-lg font-semibold tracking-tight">Stream and provider details</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <section className={`${card} p-4`}>
-          <p className="text-sm text-[var(--color-muted)]">Measured stream health</p>
+          <p className="text-sm text-[var(--color-muted)]">Healthy streams among those checked</p>
           <p className="mt-1 text-3xl font-semibold tabular-nums">
             {percent(stats.streams.healthy, stats.streams.measured)}
           </p>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
-            {stats.streams.healthy.toLocaleString()} usable ·{' '}
-            {percent(stats.streams.measured, stats.streams.total)} measured
+            {stats.streams.healthy.toLocaleString()} healthy ·{' '}
+            {percent(stats.streams.measured, stats.streams.total)} of all streams checked
           </p>
         </section>
         <section className={`${card} p-4`}>
-          <p className="text-sm text-[var(--color-muted)]">Healthy primary channels</p>
+          <p className="text-sm text-[var(--color-muted)]">Healthy first-choice streams</p>
           <p className="mt-1 text-3xl font-semibold tabular-nums">
             {percent(stats.primary.healthy, stats.primary.total)}
           </p>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
-            {stats.primary.healthy.toLocaleString()} usable first-choice streams
+            {stats.primary.healthy.toLocaleString()} of {stats.primary.total.toLocaleString()}{' '}
+            healthy
           </p>
         </section>
         <section className={`${card} p-4`}>
-          <p className="text-sm text-[var(--color-muted)]">Check freshness</p>
+          <p className="text-sm text-[var(--color-muted)]">Oldest check</p>
           <p
             className={`mt-1 text-3xl font-semibold tabular-nums ${stats.freshness.breaching ? 'text-[var(--color-bad)]' : ''}`}
           >
@@ -99,7 +105,7 @@ export function StatsView() {
           </p>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
             {stats.freshness.oldestProbeAgeSeconds === null
-              ? 'No managed check yet'
+              ? 'No checks yet'
               : stats.freshness.breaching
                 ? `Past ${duration(stats.freshness.targetSeconds)} target`
                 : `Within ${duration(stats.freshness.targetSeconds)} target`}
@@ -107,11 +113,11 @@ export function StatsView() {
         </section>
         <section className={`${card} p-4`}>
           <p className="text-sm text-[var(--color-muted)]">Worker</p>
-          <p className="mt-1 text-3xl font-semibold capitalize">{workerLabel}</p>
+          <p className="mt-1 text-3xl font-semibold">{workerLabel}</p>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
             {stats.heartbeatAgeSeconds === null
-              ? 'No heartbeat yet'
-              : `Heartbeat ${stats.heartbeatAgeSeconds}s ago`}
+              ? 'No status update yet'
+              : `Last status update ${stats.heartbeatAgeSeconds}s ago`}
           </p>
         </section>
       </div>
@@ -124,7 +130,7 @@ export function StatsView() {
           ['Dead', stats.streams.states.dead],
           ['Black screen', stats.streams.states.black],
           ['Low bitrate', stats.streams.states.low_bitrate],
-          ['Unmeasured', stats.streams.states.unmeasured],
+          ['Not checked', stats.streams.states.unmeasured],
         ].map(([label, count]) => (
           <div key={String(label)} className="px-4 py-3">
             <p className="text-sm text-[var(--color-muted)]">{label}</p>
@@ -137,14 +143,14 @@ export function StatsView() {
 
       <section className={card}>
         <div className="border-b border-[var(--color-line)] px-4 py-3">
-          <h2 className="font-semibold">Who serves first</h2>
+          <h2 className="font-semibold">First-choice streams by provider</h2>
           <p className="mt-1 text-sm text-[var(--color-muted)]">
-            Share of channel slot 0, with the health of each provider’s current primary streams.
+            See each provider’s share of first-choice streams and what percentage are healthy.
           </p>
         </div>
         {stats.primary.total === 0 ? (
           <p className="p-4 text-sm text-[var(--color-muted)]">
-            Available after the worker records its first catalogue snapshot.
+            No first-choice streams in the saved channel list.
           </p>
         ) : (
           <ul className="divide-y divide-[var(--color-line)]">
@@ -164,8 +170,8 @@ export function StatsView() {
                 </div>
                 <div className="text-right text-sm tabular-nums">
                   <p>
-                    {percent(provider.primary, stats.primary.total)} primary
-                    {provider.primary / stats.primary.total > 0.5 ? ' · concentrated' : ''}
+                    {percent(provider.primary, stats.primary.total)} of first-choice streams
+                    {provider.primary / stats.primary.total > 0.5 ? ' · majority' : ''}
                   </p>
                   <p className="mt-1 text-[var(--color-muted)]">
                     {percent(provider.healthy, provider.primary)} healthy
