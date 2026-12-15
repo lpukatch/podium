@@ -12,9 +12,8 @@ import {
   currentProgrammes,
   Eligibility,
   type EpgRow,
-  type GroupPolicy,
   nextProgrammeStarts,
-  type UpcomingStarts,
+  nextStartFor,
 } from '@/lib/eligibility';
 import { EpgCache } from '@/lib/epg-cache';
 import { responseErrorText } from '@/lib/error-text';
@@ -66,12 +65,6 @@ async function guide() {
 
 function channelKey(channel: { id: number; uuid?: string }) {
   return reorderChannelKey(config().DISPATCHARR_URL, channel.uuid || `id:${channel.id}`);
-}
-
-function nextAttentionEvent(next: UpcomingStarts, policy: GroupPolicy, tvgId: string) {
-  // Only programme-gated channels use the live flag to skip filler listings.
-  const starts = policy.mode === AFTER_EPG_START && policy.requireLive ? next.nextLive : next.next;
-  return starts.get(tvgId);
 }
 
 export async function GET() {
@@ -136,7 +129,7 @@ export async function GET() {
           ...channel,
           held: !gate.allowed,
           epgGap: Boolean(rows && policy.mode === AFTER_EPG_START && gate.reason === 'no EPG data'),
-          nextEventAt: nextAttentionEvent(next, policy, channel.tvgId),
+          nextEventAt: nextStartFor(policy, next, channel.tvgId),
           assigned: channel.streams.map(describe),
           alternatives: (matched.hitsByChannel.get(channel.id) ?? [])
             .filter(([id]) => !assignedIds.has(id))
@@ -185,7 +178,7 @@ export async function POST(request: Request) {
       const names = new Map(snap.groups.map((group) => [group.id, group.name]));
       const eligibility = new Eligibility(policies(), undefined, groupPatterns());
       const policy = eligibility.policyFor(channel.groupId, names.get(channel.groupId ?? -1));
-      until = nextAttentionEvent(next, policy, channel.tvgId);
+      until = nextStartFor(policy, next, channel.tvgId);
       if (until === undefined) {
         return NextResponse.json(
           { error: 'No next event in the programme guide' },
