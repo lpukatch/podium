@@ -4,6 +4,7 @@ import type { GroupPolicy } from '@/lib/eligibility';
 const mocks = vi.hoisted(() => ({
   guide: vi.fn(),
   policy: vi.fn(),
+  updateHold: vi.fn(),
   url: 'https://dispatcharr.example',
 }));
 
@@ -56,11 +57,12 @@ vi.mock('@/lib/store', () => ({
     attentionHolds() {
       return new Map();
     }
+    updateAttentionHold = mocks.updateHold;
     close() {}
   },
 }));
 
-import { GET } from './route';
+import { GET, POST } from './route';
 
 async function inbox() {
   const response = await GET();
@@ -103,5 +105,42 @@ describe('Needs attention guide and recommendations', () => {
         evidence: expect.stringContaining('Source 15'),
       }),
     ]);
+  });
+
+  it.each([
+    { mode: 'always', requireLive: true, hasLive: false, target: 'next' },
+    { mode: 'assigned', requireLive: true, hasLive: true, target: 'next' },
+    { mode: 'after_epg_start', requireLive: false, hasLive: true, target: 'next' },
+    { mode: 'after_epg_start', requireLive: true, hasLive: true, target: 'live' },
+  ] as const)('uses the $target programme for $mode (requireLive: $requireLive)', async (test) => {
+    const { mode, requireLive, hasLive, target } = test;
+    mocks.policy.mockReturnValue({
+      mode,
+      requireLive,
+      graceMinutes: 0,
+    } satisfies Partial<GroupPolicy>);
+    const now = Date.now();
+    const next = now + 60_000;
+    const live = now + 120_000;
+    mocks.guide.mockResolvedValue([
+      { tvg_id: 'sports', start_time: new Date(next).toISOString(), is_live: false },
+      ...(hasLive
+        ? [{ tvg_id: 'sports', start_time: new Date(live).toISOString(), is_live: true }]
+        : []),
+    ]);
+    const until = target === 'live' ? live : next;
+    const kind = mode === 'after_epg_start' ? 'epg-gap' : 'diversify';
+    expect((await inbox()).findings).toEqual([
+      expect.objectContaining({ kind, nextEventAt: until }),
+    ]);
+
+    const response = await POST(
+      new Request('http://localhost/api/attention', {
+        method: 'POST',
+        body: JSON.stringify({ channelId: 1, kind, action: 'snooze' }),
+      }),
+    );
+    expect(response.status).toBe(200);
+    expect(mocks.updateHold).toHaveBeenCalledWith(expect.any(String), kind, until);
   });
 });

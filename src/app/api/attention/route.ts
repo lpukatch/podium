@@ -7,11 +7,14 @@ import {
 } from '@/lib/attention';
 import { DispatcharrClient } from '@/lib/dispatcharr';
 import {
+  AFTER_EPG_START,
   channelIsAudioOnly,
   currentProgrammes,
   Eligibility,
   type EpgRow,
+  type GroupPolicy,
   nextProgrammeStarts,
+  type UpcomingStarts,
 } from '@/lib/eligibility';
 import { EpgCache } from '@/lib/epg-cache';
 import { responseErrorText } from '@/lib/error-text';
@@ -63,6 +66,12 @@ async function guide() {
 
 function channelKey(channel: { id: number; uuid?: string }) {
   return reorderChannelKey(config().DISPATCHARR_URL, channel.uuid || `id:${channel.id}`);
+}
+
+function nextAttentionEvent(next: UpcomingStarts, policy: GroupPolicy, tvgId: string) {
+  // Only programme-gated channels use the live flag to skip filler listings.
+  const starts = policy.mode === AFTER_EPG_START && policy.requireLive ? next.nextLive : next.next;
+  return starts.get(tvgId);
 }
 
 export async function GET() {
@@ -126,10 +135,8 @@ export async function GET() {
         return attentionFindings({
           ...channel,
           held: !gate.allowed,
-          epgGap: Boolean(
-            rows && policy.mode === 'after_epg_start' && gate.reason === 'no EPG data',
-          ),
-          nextEventAt: (policy.requireLive ? next.nextLive : next.next).get(channel.tvgId),
+          epgGap: Boolean(rows && policy.mode === AFTER_EPG_START && gate.reason === 'no EPG data'),
+          nextEventAt: nextAttentionEvent(next, policy, channel.tvgId),
           assigned: channel.streams.map(describe),
           alternatives: (matched.hitsByChannel.get(channel.id) ?? [])
             .filter(([id]) => !assignedIds.has(id))
@@ -178,7 +185,7 @@ export async function POST(request: Request) {
       const names = new Map(snap.groups.map((group) => [group.id, group.name]));
       const eligibility = new Eligibility(policies(), undefined, groupPatterns());
       const policy = eligibility.policyFor(channel.groupId, names.get(channel.groupId ?? -1));
-      until = (policy.requireLive ? next.nextLive : next.next).get(channel.tvgId);
+      until = nextAttentionEvent(next, policy, channel.tvgId);
       if (until === undefined) {
         return NextResponse.json(
           { error: 'No next event in the programme guide' },
