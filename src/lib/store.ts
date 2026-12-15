@@ -4178,39 +4178,43 @@ export class Store {
   }
 
   reportPlayback(report: PlaybackReport): number {
+    const { channelId, streamId, symptom } = report;
     return this.db
       .transaction(() => {
         const now = Date.now();
         const existing = this.sql(
-          `SELECT id FROM playback_reports
-         WHERE channel_id = ? AND stream_id IS ? AND symptom = ? AND last_seen_at >= ?
-         ORDER BY last_seen_at DESC LIMIT 1`,
-        ).get(report.channelId, report.streamId, report.symptom, now - REPORT_REPEAT_MS) as
-          | { id: number }
+          `SELECT p.id, p.cancelled, p.result IS NOT NULL AS completed,
+                  q.stream_id IS NOT NULL AS queued
+           FROM playback_reports p LEFT JOIN soak_requests q ON q.stream_id = p.stream_id
+           WHERE p.channel_id = ? AND p.stream_id IS ? AND p.symptom = ? AND p.last_seen_at >= ?
+           ORDER BY p.last_seen_at DESC, p.id DESC LIMIT 1`,
+        ).get(channelId, streamId, symptom, now - REPORT_REPEAT_MS) as
+          | { id: number; cancelled: number; completed: number; queued: number }
           | undefined;
+        const queueDiagnostic =
+          streamId !== null &&
+          symptom !== 'wrong_content' &&
+          (!existing || (!existing.completed && (existing.cancelled || !existing.queued)));
+
+        let id: number;
         if (existing) {
           this.sql(
-            'UPDATE playback_reports SET last_seen_at = ?, occurrences = occurrences + 1 WHERE id = ?',
-          ).run(now, existing.id);
-          return existing.id;
+            `UPDATE playback_reports SET last_seen_at = ?, occurrences = occurrences + 1,
+                    cancelled = CASE WHEN ? THEN 0 ELSE cancelled END
+             WHERE id = ?`,
+          ).run(now, queueDiagnostic ? 1 : 0, existing.id);
+          id = existing.id;
+        } else {
+          const inserted = this.sql(
+            `INSERT INTO playback_reports (channel_id, stream_id, symptom, reported_at, last_seen_at)
+             VALUES (?, ?, ?, ?, ?)`,
+          ).run(channelId, streamId, symptom, now, now);
+          id = Number(inserted.lastInsertRowid);
         }
-        const inserted = this.sql(
-          `INSERT INTO playback_reports (channel_id, stream_id, symptom, reported_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?)`,
-        ).run(report.channelId, report.streamId, report.symptom, now, now);
-        if (report.streamId !== null && report.symptom !== 'wrong_content') {
-          this.queueSoaks(
-            [
-              {
-                streamId: report.streamId,
-                channelId: report.channelId,
-                seconds: TARGETED_SOAK_SECONDS,
-              },
-            ],
-            'diagnostic',
-          );
+        if (queueDiagnostic) {
+          this.queueSoaks([{ streamId, channelId, seconds: TARGETED_SOAK_SECONDS }], 'diagnostic');
         }
-        return Number(inserted.lastInsertRowid);
+        return id;
       })
       .immediate();
   }

@@ -516,6 +516,8 @@ export const configSchema = z.object({
    *
    * 0 measures every matched stream, which is honest and takes several times
    * as long.
+   * Backup screening records drops. A clean screening alone does not add
+   * stability evidence for ranking.
    */
   PODIUM_SOAK_MAX_PER_CHANNEL: num(3),
   /**

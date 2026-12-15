@@ -156,6 +156,103 @@ describe('the soak phase', () => {
     stopped: false,
   });
 
+  function windowAroundNow(): string {
+    const hour = (offset: number) => {
+      const date = new Date(Date.now() + offset * 60_000);
+      return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    };
+    return `${hour(-30)}-${hour(30)}`;
+  }
+
+  it('soaks a promoted primary first and screens backups for drops', async () => {
+    store.clearSoaks();
+    store.rememberReorder(1, 'channel-1', 'worker', [102, 101, 104], [101, 102, 104]);
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      const results = url.includes('/channels/channels/')
+        ? [
+            { id: 1, name: 'Main', channel_group_id: 1, streams: [101, 102, 104] },
+            { id: 2, name: 'Single', channel_group_id: 1, streams: [103] },
+          ]
+        : url.includes('/channels/groups/')
+          ? [{ id: 1, name: 'Regular' }]
+          : null;
+      if (!results) return originalStub(input);
+      return Response.json({ count: results.length, next: null, results });
+    }) as typeof fetch;
+
+    const sampled = new Map<number, number | undefined>();
+    script.run = async (url, options) => {
+      const id = Number(url.match(/\/(\d+)\.ts$/)?.[1]);
+      sampled.set(id, options.seconds);
+      if (id === 104) {
+        const result = clean(10_000);
+        return { ...result, drops: 1, legs: [{ ...result.legs[0]!, dropped: true }] };
+      }
+      return clean((options.seconds ?? 0) * 1_000);
+    };
+    await runner({
+      PODIUM_SOAK_WINDOW: windowAroundNow(),
+      PODIUM_SOAK_SECONDS: '60',
+      PODIUM_SOAK_COOLDOWN_MS: '0',
+      PODIUM_MAX_CONCURRENT_PROBES: '1',
+    }).runOnce();
+
+    expect([...sampled].filter(([id]) => id !== 104)).toEqual([
+      [101, 60],
+      [103, 60],
+      [102, 45],
+    ]);
+    expect(sampled.get(104)).toBe(45);
+    const results = store.soakResults([101, 102, 103, 104]);
+    expect(results.get(101)?.diagnostics?.selection).toEqual({
+      reason: 'Recently promoted primary',
+      scheduledSeconds: 60,
+    });
+    expect(results.get(102)?.diagnostics?.selection).toEqual({
+      reason: 'First backup',
+      scheduledSeconds: 45,
+    });
+    expect(store.stabilityLegs(101)).toMatchObject([{ ended: 'gone', watchedMs: 60_000 }]);
+    expect(store.stabilityLegs(102)).toEqual([]);
+    expect(store.stabilityLegs(104)).toMatchObject([{ ended: 'dropped', watchedMs: 10_000 }]);
+  });
+
+  it('leaves a playback report queued when the provider is busy', async () => {
+    store.clearSoaks();
+    store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      if (!String(input).includes('/proxy/stats/')) return originalStub(input);
+      return Response.json({
+        live: {
+          count: 1,
+          channels: [{ channel_id: 1, stream_id: 102, m3u_profile_id: 70, client_count: 1 }],
+        },
+      });
+    }) as typeof fetch;
+    const sample = vi.fn(async () => clean());
+    script.run = sample;
+    await runner({
+      PODIUM_PAUSE_WHEN_WATCHING: 'false',
+      PODIUM_PROBE_IDLE_PROVIDERS: 'false',
+      PODIUM_MIN_FREE_SLOTS: '5',
+      PODIUM_SOAK_COOLDOWN_MS: '0',
+    }).runOnce();
+    expect(sample).not.toHaveBeenCalled();
+    expect(store.pendingSoaks()).toMatchObject([{ streamId: 101, source: 'diagnostic' }]);
+    expect(store.playbackReports(1)).toMatchObject([{ status: 'queued' }]);
+  });
+
   it('runs a report as a targeted diagnostic without writing ranking evidence', async () => {
     store.clearSoaks();
     store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
@@ -173,6 +270,9 @@ describe('the soak phase', () => {
       },
     });
     expect(store.stabilityLegs(101)).toEqual([]);
+    expect(store.pendingSoaks()).toEqual([]);
+    store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
+    expect(store.playbackReports(1)).toMatchObject([{ status: 'complete', occurrences: 2 }]);
     expect(store.pendingSoaks()).toEqual([]);
   });
 
@@ -389,12 +489,8 @@ describe('the soak phase', () => {
       } as Response;
     }) as typeof fetch;
 
-    const hour = (offset: number) => {
-      const date = new Date(Date.now() + offset * 60_000);
-      return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-    };
     const env = {
-      PODIUM_SOAK_WINDOW: `${hour(-30)}-${hour(30)}`,
+      PODIUM_SOAK_WINDOW: windowAroundNow(),
       PODIUM_SOAK_COOLDOWN_MS: '0',
     };
     const soaked: number[] = [];
