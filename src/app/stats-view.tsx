@@ -107,6 +107,9 @@ export function StatsView() {
               {streamSegments.map(({ label, count, tone }) => (
                 <li key={label} className="flex items-center gap-2">
                   <BarSwatch tone={tone} /> {label} <strong>{count.toLocaleString()}</strong>
+                  <span className="text-[var(--color-muted)]">
+                    ({percent(count, stats.streams.total)})
+                  </span>
                 </li>
               ))}
             </ul>

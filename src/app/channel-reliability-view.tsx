@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  type ChannelReliability,
   type ChannelReliabilityReport,
   matchesReliability,
   RELIABILITY_METRICS,
@@ -59,15 +60,20 @@ export function ChannelReliabilityView() {
     ({ state }) =>
       state === 'healthy' || state === 'degraded' || state === 'failed' || state === 'awaiting',
   );
-  const primaries = eligible.filter((row) => row.hasPrimary).length;
-  const measuredPrimaries = eligible.filter((row) => row.measuredPrimary).length;
+  const primaries = eligible.filter((row) => row.hasPrimary);
+  const measuredPrimaries = primaries.filter((row) => row.measuredPrimary);
   const filterHref = (filter: ReliabilityFilter) => {
     const params = new URLSearchParams('tab=all');
     writeChannelView(params, { ...DEFAULT_CHANNEL_VIEW, reliability: filter, showDisabled: true });
     return `?${params}`;
   };
-  const metricLink = (filter: keyof typeof RELIABILITY_METRICS, total: number, basis: string) => {
-    const count = rows.filter((row) => matchesReliability(row, filter)).length;
+  const metricLink = (
+    filter: keyof typeof RELIABILITY_METRICS,
+    base: ChannelReliability[],
+    basis: string,
+  ) => {
+    const count = base.filter((row) => matchesReliability(row, filter)).length;
+    const total = base.length;
     return (
       <a
         key={filter}
@@ -138,9 +144,9 @@ export function ChannelReliabilityView() {
             <h2 className="font-semibold">Coverage and recent checks</h2>
             <div className="mt-1 grid sm:grid-cols-2 lg:grid-cols-3">
               {metricLink('healthy-primary', primaries, 'Channels with a first choice')}
-              {metricLink('multi-provider', eligible.length, 'Checkable channels')}
-              {metricLink('single-feed', eligible.length, 'Checkable channels')}
-              {metricLink('unmeasured', eligible.length, 'Checkable channels')}
+              {metricLink('multi-provider', eligible, 'Checkable channels')}
+              {metricLink('single-feed', eligible, 'Checkable channels')}
+              {metricLink('unmeasured', eligible, 'Checkable channels')}
               {metricLink(
                 'fresh-primary',
                 measuredPrimaries,

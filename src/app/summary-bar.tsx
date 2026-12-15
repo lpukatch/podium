@@ -18,14 +18,22 @@ export function SummaryBar({
   segments: ReadonlyArray<{ count: number; tone: BarTone }>;
 }) {
   if (total <= 0) return null;
+  // Segments must fit within the total. Leave the text values in place rather
+  // than letting flex shrink an oversubscribed bar to misleading proportions.
+  const filled = segments.reduce((sum, { count }) => sum + Math.max(0, count), 0);
+  if (filled > total) return null;
   return (
     <div
       aria-hidden="true"
       className="flex h-2 overflow-hidden rounded-full bg-[var(--color-line)]"
     >
-      {segments.map(({ count, tone }) =>
+      {segments.map(({ count, tone }, index) =>
         count > 0 ? (
-          <span key={tone} className={fills[tone]} style={{ width: `${(count / total) * 100}%` }} />
+          <span
+            key={index}
+            className={fills[tone]}
+            style={{ width: `${(count / total) * 100}%` }}
+          />
         ) : null,
       )}
     </div>
