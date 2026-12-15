@@ -1,0 +1,156 @@
+'use client';
+
+import { type FormEvent, useEffect, useState } from 'react';
+import { PLAYBACK_SYMPTOMS } from '@/lib/playback-reports';
+import { describeSoakAudio } from '@/lib/soak-audio';
+import { describeSoakBlackout } from '@/lib/soak-blackout';
+import { describeSoakProgress } from '@/lib/soak-progress';
+import { describeSoakVisual } from '@/lib/soak-visual';
+import type { StoredPlaybackReport, StoredSoakResult } from '@/lib/store';
+
+function findings(result: StoredSoakResult): string[] {
+  const { heldMs, drops, failedDials, unreachable, diagnostics } = result;
+  const transport = unreachable
+    ? 'Could not connect'
+    : `${drops} drops over ${(heldMs / 1000).toFixed(1)}s connected`;
+  return [
+    failedDials ? `${transport}; ${failedDials} failed connections` : transport,
+    diagnostics?.progress && describeSoakProgress(diagnostics.progress),
+    diagnostics?.visual && describeSoakVisual(diagnostics.visual),
+    diagnostics?.blackout && describeSoakBlackout(diagnostics.blackout, heldMs),
+    diagnostics?.audio && describeSoakAudio(diagnostics.audio),
+  ].filter((line): line is string => Boolean(line));
+}
+
+export function PlaybackReports({
+  channelId,
+  streams,
+}: {
+  channelId: number;
+  streams: { id: number; name: string }[];
+}) {
+  const [reports, setReports] = useState<StoredPlaybackReport[]>([]);
+  const [pending, setPending] = useState(false);
+  const [message, setMessage] = useState('');
+  const hasQueued = reports.some(
+    (report) => report.status === 'queued' || report.status === 'running',
+  );
+
+  useEffect(() => {
+    const abort = new AbortController();
+    const refresh = async () => {
+      try {
+        const response = await fetch(`/api/playback-reports?channelId=${channelId}`, {
+          cache: 'no-store',
+          signal: abort.signal,
+        });
+        if (response.ok) setReports((await response.json()).reports);
+      } catch {
+        // A later poll or submission can still update the list.
+      }
+    };
+    if (!hasQueued) {
+      void refresh();
+      return () => abort.abort();
+    }
+    const timer = setInterval(() => void refresh(), 5000);
+    return () => {
+      abort.abort();
+      clearInterval(timer);
+    };
+  }, [channelId, hasQueued]);
+
+  async function report(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setPending(true);
+    setMessage('');
+    try {
+      const response = await fetch('/api/playback-reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          channelId,
+          streamId: Number(data.get('stream')) || null,
+          symptom: data.get('symptom'),
+        }),
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error || 'Could not submit report.');
+      setReports(body.reports);
+      setMessage('Report saved.');
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not submit report.');
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="mt-4 rounded-lg border border-[var(--color-line)] p-4">
+      <h3 className="text-sm font-semibold">Report a playback problem</h3>
+      <form className="mt-2 flex flex-wrap items-end gap-2 text-sm" onSubmit={report}>
+        <label>
+          <span className="block text-xs text-[var(--color-muted)]">Problem</span>
+          <select name="symptom" className="rounded border border-[var(--color-line)] p-1">
+            {Object.entries(PLAYBACK_SYMPTOMS).map(([value, label]) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label>
+          <span className="block text-xs text-[var(--color-muted)]">Stream you were watching</span>
+          <select name="stream" className="max-w-64 rounded border border-[var(--color-line)] p-1">
+            <option value="">Unknown</option>
+            {streams.map(({ id, name }) => (
+              <option key={id} value={id}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="submit"
+          disabled={pending}
+          className="rounded border border-[var(--color-line)] px-3 py-1 disabled:opacity-50"
+        >
+          {pending ? 'Saving…' : 'Submit report'}
+        </button>
+      </form>
+      {message && (
+        <p role="status" className="mt-2 text-sm">
+          {message}
+        </p>
+      )}
+      {reports.length > 0 && (
+        <ul className="mt-3 space-y-2 text-sm">
+          {reports.map((item) => (
+            <li key={item.id} className="border-t border-[var(--color-line)] pt-2">
+              {PLAYBACK_SYMPTOMS[item.symptom]} ·{' '}
+              {item.streamId === null
+                ? 'Unknown stream'
+                : (streams.find((stream) => stream.id === item.streamId)?.name ??
+                  `Stream #${item.streamId}`)}
+              {' · '}
+              {new Date(item.lastSeenAt).toLocaleString()}
+              {item.occurrences > 1 && ` · ${item.occurrences} reports`}
+              <p className="text-[var(--color-muted)]">
+                {item.status === 'queued' &&
+                  'Diagnostic queued; waits for spare provider capacity.'}
+                {item.status === 'running' && 'Diagnostic running.'}
+                {item.status === 'cleared' && 'Diagnostic removed from the queue.'}
+                {item.status === 'suggested' &&
+                  (item.symptom === 'wrong_content'
+                    ? 'Use Check now with audio comparison to compare candidate feeds.'
+                    : 'Re-check this channel, or submit the stream if you can identify it.')}
+                {item.status === 'complete' && item.result && findings(item.result).join(' · ')}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}

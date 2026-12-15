@@ -33,6 +33,7 @@ import { CommandPalette } from './command-palette';
 import { DeadView } from './dead-view';
 import { NameNoiseView } from './name-noise-view';
 import { OrderingView } from './ordering-view';
+import { PlaybackReports } from './playback-reports';
 import { type ProbeProgress, probeChannels, probeNote } from './probe-loop';
 import { ProgressView } from './progress-view';
 import { ProviderGroupFilterEditor } from './provider-group-filter';
@@ -3144,6 +3145,14 @@ export default function Page() {
               soakNote={soakNote?.scope === 'channel' ? soakNote.text : null}
             />
 
+            <PlaybackReports
+              key={channel.id}
+              channelId={channel.id}
+              streams={unifiedRows
+                .filter((row) => row.assigned)
+                .map(({ id, raw }) => ({ id, name: raw }))}
+            />
+
             <div className="mt-4">
               <StreamSearch channelId={channel.id} onAdd={addAlias} onAddContains={addContains} />
             </div>
@@ -3570,6 +3579,13 @@ function StreamList({
                           ? ` · ${r.lastSoak.failedDials} reconnect${r.lastSoak.failedDials === 1 ? '' : 's'} refused`
                           : ''}
                         {` · soaked ${since(r.lastSoak.completedAt)}`}
+                        {r.lastSoak.diagnostics?.selection && (
+                          <span className="block">
+                            {r.lastSoak.diagnostics.selection.reason}
+                            {' · '}
+                            {r.lastSoak.diagnostics.selection.scheduledSeconds}s planned
+                          </span>
+                        )}
                         <span className="block">
                           {r.lastSoak.diagnostics?.progress
                             ? describeSoakProgress(r.lastSoak.diagnostics.progress)

@@ -156,6 +156,26 @@ describe('the soak phase', () => {
     stopped: false,
   });
 
+  it('runs a report as a targeted diagnostic without writing ranking evidence', async () => {
+    store.clearSoaks();
+    store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
+    script.run = async (_url, options) => {
+      expect(options.seconds).toBe(240);
+      expect(store.playbackReports(1)[0]?.status).toBe('running');
+      return clean(42_000);
+    };
+    await runner({ PODIUM_SOAK_COOLDOWN_MS: '0' }).runOnce();
+    expect(store.playbackReports(1)[0]).toMatchObject({
+      status: 'complete',
+      result: {
+        heldMs: 42_000,
+        diagnostics: { selection: { reason: 'Playback problem report', scheduledSeconds: 240 } },
+      },
+    });
+    expect(store.stabilityLegs(101)).toEqual([]);
+    expect(store.pendingSoaks()).toEqual([]);
+  });
+
   it('samples the cached surround track when the stereo track has the same language', async () => {
     store.clearSoaks();
     store.queueSoaks([{ streamId: 101 }]);

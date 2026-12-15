@@ -114,7 +114,23 @@ export interface SoakCandidate {
   channelId: number;
   /** Its place in the channel's current order; 0 is what Dispatcharr serves first. */
   slot: number;
+  reason?: SoakReason;
+  lastSoakAt?: number;
+  promotedAt?: number;
 }
+
+export const SOAK_REASONS = [
+  'Recently promoted primary',
+  'Reliability problems on primary',
+  'Primary without a backup',
+  'Upcoming live event',
+  'First backup',
+  'Routine coverage',
+] as const;
+
+export type SoakReason = (typeof SOAK_REASONS)[number];
+export const SCREENING_SOAK_SECONDS = 45;
+const DAY_MS = 86_400_000;
 
 export interface SoakPlanOptions {
   candidates: SoakCandidate[];
@@ -149,25 +165,57 @@ export function planSoaks(options: SoakPlanOptions): number[] {
   const eligible = candidates.filter((candidate) => {
     if (maxPerChannel > 0 && candidate.slot >= maxPerChannel) return false;
     const record = records.get(candidate.streamId);
-    if (!record) return true;
-    // Observed recently enough that another three minutes would tell us
-    // nothing we do not already have.
-    return now - record.lastSeenAt >= maxAgeMs;
+    const risky = candidate.reason && candidate.reason !== 'Routine coverage';
+    const seenAt = risky
+      ? (candidate.lastSoakAt ?? 0)
+      : Math.max(record?.lastSeenAt ?? 0, candidate.lastSoakAt ?? 0);
+    if (candidate.promotedAt && (candidate.lastSoakAt ?? 0) < candidate.promotedAt) return true;
+    return seenAt === 0 || now - seenAt >= (risky ? Math.min(maxAgeMs, DAY_MS) : maxAgeMs);
   });
 
-  return eligible
-    .sort((a, b) => {
-      const ra = records.get(a.streamId);
-      const rb = records.get(b.streamId);
-      const seen = (ra ? 1 : 0) - (rb ? 1 : 0);
-      if (seen !== 0) return seen;
-      const age = (ra?.lastSeenAt ?? 0) - (rb?.lastSeenAt ?? 0);
-      if (age !== 0) return age;
-      if (a.slot !== b.slot) return a.slot - b.slot;
-      return a.streamId - b.streamId;
-    })
-    .slice(0, limit)
-    .map((candidate) => candidate.streamId);
+  const ordered = eligible.sort((a, b) => {
+    const priority = (candidate: SoakCandidate): number => {
+      const reason = candidate.reason ? SOAK_REASONS.indexOf(candidate.reason) : 0;
+      const last = Math.max(
+        records.get(candidate.streamId)?.lastSeenAt ?? 0,
+        candidate.lastSoakAt ?? 0,
+      );
+      // Give recently selected high-risk work the first turn. Each extra
+      // day a measured item waits beyond its due date buys a priority step.
+      const age = last === 0 ? 0 : Math.max(0, Math.floor((now - last - maxAgeMs) / DAY_MS));
+      return reason - age;
+    };
+    if (a.reason || b.reason) {
+      const risk = priority(a) - priority(b);
+      if (risk !== 0) return risk;
+    }
+    const ra = records.get(a.streamId);
+    const rb = records.get(b.streamId);
+    const lastA = Math.max(ra?.lastSeenAt ?? 0, a.lastSoakAt ?? 0);
+    const lastB = Math.max(rb?.lastSeenAt ?? 0, b.lastSoakAt ?? 0);
+    const seen = (lastA ? 1 : 0) - (lastB ? 1 : 0);
+    if (seen !== 0) return seen;
+    const age = lastA - lastB;
+    if (age !== 0) return age;
+    if (a.slot !== b.slot) return a.slot - b.slot;
+    return a.streamId - b.streamId;
+  });
+  // Reserve every fourth place for routine work when both classes have a
+  // backlog. This also gives unmeasured routine streams a turn.
+  const routine = ordered.filter((candidate) => candidate.reason === 'Routine coverage');
+  const priority = ordered.filter((candidate) => candidate.reason !== 'Routine coverage');
+  const ids = new Set<number>();
+  // Rotate the reserved position too: a single free lane may only take the
+  // first candidate in a pass.
+  const rotation = Math.floor(now / (15 * 60_000)) % 4;
+  let high = 0;
+  let low = 0;
+  while (ids.size < limit && (high < priority.length || low < routine.length)) {
+    const takeRoutine =
+      low < routine.length && (high >= priority.length || (ids.size + rotation) % 4 === 3);
+    ids.add((takeRoutine ? routine[low++]! : priority[high++]!).streamId);
+  }
+  return [...ids];
 }
 
 /**

@@ -15,6 +15,14 @@ const LABELS = {
   listening: 'Subscriptions configured',
 };
 
+const DIAGNOSTIC_STATUS = {
+  disabled: 'Connect subscriptions are not ready.',
+  'needs-window': 'Set quiet soak hours to allow automatic diagnostics.',
+  'needs-probe-agent': 'Set a distinct Podium probe user agent to identify Podium traffic.',
+  'waiting-for-evidence': 'Waiting for a failure that matches recent viewer playback.',
+  confirmed: 'Dispatcharr provided a failure that matched recent viewer playback.',
+};
+
 export function ConnectActivityPanel() {
   const [data, setData] = useState<ConnectStatusResponse | null>(null);
   const [error, setError] = useState('');
@@ -112,6 +120,11 @@ export function ConnectActivityPanel() {
               Callback: {data.callbackUrl}
             </p>
           )}
+          <p className="mt-2 text-sm">
+            Viewer diagnostics: {DIAGNOSTIC_STATUS[data.viewerDiagnostics.state]}
+            {data.viewerDiagnostics.lastMatchedAt !== null &&
+              ` Last match: ${timestamp(data.viewerDiagnostics.lastMatchedAt)}.`}
+          </p>
           <dl className="mt-4 grid grid-cols-2 gap-4 text-sm sm:grid-cols-3">
             {[
               ['Accepted deliveries', data.summary.accepted.toLocaleString()],

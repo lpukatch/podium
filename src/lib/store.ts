@@ -43,6 +43,7 @@ import {
   type PassReliability,
   passFailureReason,
 } from './pass-reliability';
+import { type PlaybackReport, REPORT_REPEAT_MS, TARGETED_SOAK_SECONDS } from './playback-reports';
 import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
 import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
@@ -637,6 +638,26 @@ CREATE TABLE IF NOT EXISTS soak_requests (
 );
 CREATE INDEX IF NOT EXISTS soak_requests_queued ON soak_requests (queued_at);
 
+CREATE TABLE IF NOT EXISTS playback_reports (
+    id           INTEGER PRIMARY KEY,
+    channel_id   INTEGER NOT NULL,
+    stream_id    INTEGER,
+    symptom      TEXT    NOT NULL,
+    reported_at  INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    occurrences  INTEGER NOT NULL DEFAULT 1,
+    cancelled    INTEGER NOT NULL DEFAULT 0,
+    result       TEXT
+);
+CREATE INDEX IF NOT EXISTS playback_reports_channel ON playback_reports (channel_id, last_seen_at);
+CREATE INDEX IF NOT EXISTS playback_reports_stream ON playback_reports (stream_id);
+CREATE INDEX IF NOT EXISTS playback_reports_time ON playback_reports (last_seen_at);
+
+CREATE TABLE IF NOT EXISTS viewer_diagnostic_signals (
+    stream_id  INTEGER PRIMARY KEY,
+    matched_at INTEGER NOT NULL
+);
+
 -- The latest completed active measurement for each stream. The stability ledger
 -- keeps every leg for ranking; this small summary lets the channel editor show
 -- the result of one soak without guessing its boundaries from those legs.
@@ -776,7 +797,7 @@ export const STABILITY_HISTORY_MS = 14 * 86_400_000;
  * apply, because those are decided by `laneLimits` long before the queue is
  * read. The only thing it overrides is the clock.
  */
-export type SoakSource = 'manual' | 'now' | 'sweep';
+export type SoakSource = 'manual' | 'now' | 'sweep' | 'diagnostic' | 'viewer_failure';
 
 /** One stream waiting to be soaked. */
 export interface SoakRequest {
@@ -802,6 +823,15 @@ export interface StoredSoakResult {
   drops: number;
   failedDials: number;
   unreachable: boolean;
+}
+
+export interface StoredPlaybackReport extends PlaybackReport {
+  id: number;
+  reportedAt: number;
+  lastSeenAt: number;
+  occurrences: number;
+  status: 'suggested' | 'queued' | 'running' | 'complete' | 'cleared';
+  result?: StoredSoakResult;
 }
 
 /** One queued Connect delivery, between the webhook route and the ledger. */
@@ -1637,6 +1667,7 @@ export class Store {
         // NULL is the truth for every request queued before a per-request
         // length existed: they all meant "whatever PODIUM_SOAK_SECONDS says".
         ['soak_requests', 'seconds INTEGER'],
+        ['soak_requests', 'started_at INTEGER'],
         ['soak_results', 'diagnostics TEXT'],
         // Rules Podium itself last generated, kept separate from the merged
         // ruleset so stale-rule pruning never treats hand-written rules as its own.
@@ -2180,6 +2211,10 @@ export class Store {
       this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
+      this.sql('DELETE FROM playback_reports WHERE last_seen_at < ?').run(now - 30 * 86_400_000);
+      this.sql('DELETE FROM viewer_diagnostic_signals WHERE matched_at < ?').run(
+        now - 30 * 86_400_000,
+      );
     })();
     // A failed transaction must leave maintenance due for the next attempt.
     if (maintenance) {
@@ -4074,10 +4109,11 @@ export class Store {
     // counts an updated row as well as an inserted one now that a re-queue
     // promotes rather than being ignored. Callers report this as "newly
     // queued" against what was asked for, so it has to mean exactly that.
-    const before = this.pendingSoakCount().total;
-    this.db.transaction(() => {
-      const insert = this.sql(
-        `INSERT INTO soak_requests (stream_id, channel_id, queued_at, source, seconds)
+    return this.db
+      .transaction(() => {
+        const before = this.pendingSoakCount().total;
+        const insert = this.sql(
+          `INSERT INTO soak_requests (stream_id, channel_id, queued_at, source, seconds)
          VALUES (?, ?, ?, ?, ?)
          ON CONFLICT(stream_id) DO UPDATE SET
            -- A stream already waiting keeps its place, but is promoted to the
@@ -4086,14 +4122,154 @@ export class Store {
            -- the streams a nightly sweep had already queued -- which on a
            -- settled install is most of them.
            source  = CASE WHEN excluded.source = 'now' THEN excluded.source
+                          WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
+                            THEN excluded.source
+                          WHEN excluded.source = 'viewer_failure' AND soak_requests.source = 'sweep'
+                            THEN excluded.source
+                          WHEN excluded.source = 'manual' AND soak_requests.source = 'viewer_failure'
+                            THEN excluded.source
                           ELSE soak_requests.source END,
-           seconds = excluded.seconds`,
-      );
-      for (const row of rows) {
-        insert.run(row.streamId, row.channelId ?? null, now, source, row.seconds ?? null);
-      }
-    })();
-    return this.pendingSoakCount().total - before;
+           seconds = CASE WHEN excluded.source = 'diagnostic'
+                            THEN MAX(COALESCE(soak_requests.seconds, 0), excluded.seconds)
+                          WHEN excluded.source = 'viewer_failure' AND soak_requests.source = 'sweep'
+                            THEN MAX(COALESCE(soak_requests.seconds, 0), excluded.seconds)
+                          WHEN excluded.source = 'viewer_failure'
+                            THEN soak_requests.seconds
+                          WHEN soak_requests.source = 'diagnostic' AND excluded.source <> 'now'
+                            THEN soak_requests.seconds
+                          WHEN soak_requests.source = 'viewer_failure' AND excluded.source = 'sweep'
+                            THEN soak_requests.seconds
+                          ELSE excluded.seconds END`,
+        );
+        for (const row of rows) {
+          insert.run(row.streamId, row.channelId ?? null, now, source, row.seconds ?? null);
+        }
+        return this.pendingSoakCount().total - before;
+      })
+      .immediate();
+  }
+
+  /** Persist only the failed stream and the time, including across worker restarts. */
+  queueViewerDiagnostics(streamIds: number[], now = Date.now()): void {
+    if (streamIds.length === 0) return;
+    this.db
+      .transaction(() => {
+        const upsert = this.sql(
+          `INSERT INTO viewer_diagnostic_signals (stream_id, matched_at) VALUES (?, ?)
+         ON CONFLICT(stream_id) DO UPDATE SET matched_at = excluded.matched_at
+         WHERE matched_at <= ?`,
+        );
+        const rows = [];
+        for (const streamId of streamIds) {
+          if (upsert.run(streamId, now, now - REPORT_REPEAT_MS).changes) {
+            rows.push({ streamId, seconds: TARGETED_SOAK_SECONDS });
+          }
+        }
+        this.queueSoaks(rows, 'viewer_failure');
+      })
+      .immediate();
+  }
+
+  lastViewerDiagnosticAt(): number | null {
+    const row = this.sql('SELECT MAX(matched_at) AS at FROM viewer_diagnostic_signals').get() as {
+      at: number | null;
+    };
+    return row.at;
+  }
+
+  reportPlayback(report: PlaybackReport): number {
+    return this.db
+      .transaction(() => {
+        const now = Date.now();
+        const existing = this.sql(
+          `SELECT id FROM playback_reports
+         WHERE channel_id = ? AND stream_id IS ? AND symptom = ? AND last_seen_at >= ?
+         ORDER BY last_seen_at DESC LIMIT 1`,
+        ).get(report.channelId, report.streamId, report.symptom, now - REPORT_REPEAT_MS) as
+          | { id: number }
+          | undefined;
+        if (existing) {
+          this.sql(
+            'UPDATE playback_reports SET last_seen_at = ?, occurrences = occurrences + 1 WHERE id = ?',
+          ).run(now, existing.id);
+          return existing.id;
+        }
+        const inserted = this.sql(
+          `INSERT INTO playback_reports (channel_id, stream_id, symptom, reported_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?)`,
+        ).run(report.channelId, report.streamId, report.symptom, now, now);
+        if (report.streamId !== null && report.symptom !== 'wrong_content') {
+          this.queueSoaks(
+            [
+              {
+                streamId: report.streamId,
+                channelId: report.channelId,
+                seconds: TARGETED_SOAK_SECONDS,
+              },
+            ],
+            'diagnostic',
+          );
+        }
+        return Number(inserted.lastInsertRowid);
+      })
+      .immediate();
+  }
+
+  playbackReports(channelId: number): StoredPlaybackReport[] {
+    const rows = this.sql(
+      `SELECT p.id, p.stream_id, p.symptom, p.reported_at, p.last_seen_at, p.occurrences,
+              p.cancelled, p.result,
+              q.stream_id IS NOT NULL AS queued, q.started_at
+       FROM playback_reports p LEFT JOIN soak_requests q ON q.stream_id = p.stream_id
+       WHERE p.channel_id = ? ORDER BY p.last_seen_at DESC, p.id DESC LIMIT 10`,
+    ).all(channelId) as Array<{
+      id: number;
+      stream_id: number | null;
+      symptom: PlaybackReport['symptom'];
+      reported_at: number;
+      last_seen_at: number;
+      occurrences: number;
+      queued: number;
+      started_at: number | null;
+      cancelled: number;
+      result: string | null;
+    }>;
+    return rows.map((row) => {
+      const suggested = row.stream_id === null || row.symptom === 'wrong_content';
+      const result = row.result ? (JSON.parse(row.result) as StoredSoakResult) : undefined;
+      return {
+        id: row.id,
+        channelId,
+        streamId: row.stream_id,
+        symptom: row.symptom,
+        reportedAt: row.reported_at,
+        lastSeenAt: row.last_seen_at,
+        occurrences: row.occurrences,
+        status: suggested
+          ? 'suggested'
+          : result
+            ? 'complete'
+            : row.queued && !row.cancelled
+              ? row.started_at && Date.now() - row.started_at < 20 * 60_000
+                ? 'running'
+                : 'queued'
+              : 'cleared',
+        result,
+      };
+    });
+  }
+
+  markSoakRunning(request: StoredSoakRequest, running: boolean): void {
+    this.sql(
+      `UPDATE soak_requests SET started_at = ?
+        WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ?`,
+    ).run(
+      running ? Date.now() : null,
+      request.streamId,
+      request.queuedAt,
+      request.source,
+      request.seconds,
+    );
   }
 
   /**
@@ -4112,12 +4288,16 @@ export class Store {
       options.excludeSweep
         ? this.sql(
             `SELECT stream_id, channel_id, queued_at, source, seconds
-               FROM soak_requests WHERE source <> 'sweep'
-              ORDER BY queued_at, stream_id LIMIT ?`,
+               FROM soak_requests WHERE source NOT IN ('sweep', 'viewer_failure')
+              ORDER BY queued_at - CASE WHEN source = 'diagnostic' THEN 86400000 ELSE 0 END,
+                       stream_id LIMIT ?`,
           ).all(limit)
         : this.sql(
             `SELECT stream_id, channel_id, queued_at, source, seconds
-               FROM soak_requests ORDER BY queued_at, stream_id LIMIT ?`,
+               FROM soak_requests
+              ORDER BY queued_at - CASE source WHEN 'diagnostic' THEN 86400000
+                                               WHEN 'viewer_failure' THEN 43200000 ELSE 0 END,
+                       stream_id LIMIT ?`,
           ).all(limit)
     ) as Array<{
       stream_id: number;
@@ -4130,7 +4310,13 @@ export class Store {
       streamId: row.stream_id,
       channelId: row.channel_id,
       queuedAt: row.queued_at,
-      source: row.source === 'sweep' || row.source === 'now' ? row.source : 'manual',
+      source:
+        row.source === 'sweep' ||
+        row.source === 'now' ||
+        row.source === 'diagnostic' ||
+        row.source === 'viewer_failure'
+          ? row.source
+          : 'manual',
       seconds: row.seconds,
     }));
   }
@@ -4139,7 +4325,7 @@ export class Store {
   pendingSoakCount(): { total: number; manual: number; now: number; sweep: number } {
     const row = this.sql(
       `SELECT COUNT(*) AS total,
-              SUM(CASE WHEN source = 'manual' THEN 1 ELSE 0 END) AS manual,
+              SUM(CASE WHEN source IN ('manual', 'diagnostic') THEN 1 ELSE 0 END) AS manual,
               SUM(CASE WHEN source = 'now' THEN 1 ELSE 0 END)    AS urgent
          FROM soak_requests`,
     ).get() as { total: number; manual: number | null; urgent: number | null };
@@ -4171,10 +4357,11 @@ export class Store {
   soakQueueVersion(): string {
     const row = this.sql(
       `SELECT MAX(queued_at) AS newest,
-              SUM(CASE WHEN source = 'now' THEN 1 ELSE 0 END) AS urgent
+              IFNULL(SUM(CASE WHEN source = 'now' THEN 1 ELSE 0 END), 0) AS urgent,
+              IFNULL(SUM(CASE WHEN source = 'diagnostic' THEN 1 ELSE 0 END), 0) AS diagnostics
          FROM soak_requests`,
-    ).get() as { newest: number | null; urgent: number | null };
-    return `${row?.newest ?? 0}:${row?.urgent ?? 0}`;
+    ).get() as { newest: number | null; urgent: number; diagnostics: number };
+    return `${row.newest ?? 0}:${row.urgent}:${row.diagnostics}`;
   }
 
   /**
@@ -4187,14 +4374,24 @@ export class Store {
    * spend every night redialling the same dead address.
    */
   clearSoaks(streamIds?: number[]): number {
-    if (streamIds === undefined) return this.sql('DELETE FROM soak_requests').run().changes;
-    if (streamIds.length === 0) return 0;
-    let cleared = 0;
-    this.db.transaction(() => {
-      const del = this.sql('DELETE FROM soak_requests WHERE stream_id = ?');
-      for (const id of streamIds) cleared += del.run(id).changes;
-    })();
-    return cleared;
+    return this.db
+      .transaction(() => {
+        if (streamIds === undefined) {
+          this.sql('UPDATE playback_reports SET cancelled = 1 WHERE result IS NULL').run();
+          return this.sql('DELETE FROM soak_requests').run().changes;
+        }
+        let cleared = 0;
+        const del = this.sql('DELETE FROM soak_requests WHERE stream_id = ?');
+        const cancel = this.sql(
+          'UPDATE playback_reports SET cancelled = 1 WHERE stream_id = ? AND result IS NULL',
+        );
+        for (const id of streamIds) {
+          cleared += del.run(id).changes;
+          cancel.run(id);
+        }
+        return cleared;
+      })
+      .immediate();
   }
 
   attentionHolds(now: number): Map<string, { until: number | null }> {
@@ -4240,6 +4437,26 @@ export class Store {
       result.unreachable ? 1 : 0,
       result.diagnostics ? JSON.stringify(result.diagnostics) : null,
     );
+  }
+
+  /** Save results and spend only the queue entry this pass actually picked up. */
+  finishSoak(streamId: number, result: SoakResult, request: StoredSoakRequest | undefined): void {
+    this.db
+      .transaction(() => {
+        this.recordSoakResult(streamId, result);
+        if (!request) return;
+        const spent = this.sql(
+          `DELETE FROM soak_requests
+          WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ?`,
+        ).run(streamId, request.queuedAt, request.source, request.seconds);
+        if (!spent.changes) return;
+        const summary = this.soakResults([streamId]).get(streamId);
+        this.sql(
+          `UPDATE playback_reports SET result = ?
+         WHERE stream_id = ? AND result IS NULL AND cancelled = 0 AND symptom <> 'wrong_content'`,
+        ).run(JSON.stringify(summary), streamId);
+      })
+      .immediate();
   }
 
   /** Latest completed soak summaries, keyed by stream id for channel displays. */
@@ -4494,6 +4711,27 @@ export class Store {
     return rows.map(reorderHistoryEntry);
   }
 
+  /** Latest change of primary per channel, ignoring reorders of backups. */
+  recentPrimaryChanges(since: number): Map<number, { streamId: number; at: number }> {
+    const rows = this.sql(
+      `SELECT channel_id, written_at, before_order, after_order
+         FROM reorder_history WHERE written_at >= ? ORDER BY id`,
+    ).all(since) as Array<
+      Pick<ReorderHistoryRow, 'written_at' | 'before_order' | 'after_order'> & {
+        channel_id: number;
+      }
+    >;
+    const changes = new Map<number, { streamId: number; at: number }>();
+    for (const row of rows) {
+      const [before] = JSON.parse(row.before_order) as number[];
+      const [after] = JSON.parse(row.after_order) as number[];
+      if (after !== undefined && after !== before) {
+        changes.set(row.channel_id, { streamId: after, at: row.written_at });
+      }
+    }
+    return changes;
+  }
+
   reorderHistoryEntry(
     channelId: number,
     id: number,
@@ -4695,6 +4933,8 @@ export class Store {
       // probing against a catalogue that no longer exists.
       this.sql('DELETE FROM soak_requests').run();
       this.sql('DELETE FROM soak_results').run();
+      this.sql('DELETE FROM playback_reports').run();
+      this.sql('DELETE FROM viewer_diagnostic_signals').run();
       // Records of past passes and state derived from them. A reset that kept
       // any of these would leave the UI and the metrics narrating data the
       // reset just disowned.

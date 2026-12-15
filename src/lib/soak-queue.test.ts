@@ -88,6 +88,40 @@ describe('the soak queue', () => {
     expect(store.queueSoaks([])).toBe(0);
     expect(store.clearSoaks([])).toBe(0);
   });
+
+  it('coalesces reports, never guesses an unknown stream, and reflects cancellation', () => {
+    const unknown = store.reportPlayback({ channelId: 10, streamId: null, symptom: 'looping' });
+    expect(store.pendingSoaks()).toEqual([]);
+    store.queueSoaks([{ streamId: 20, seconds: 60 }], 'sweep');
+    const report = { channelId: 10, streamId: 20, symptom: 'looping' } as const;
+    const known = store.reportPlayback(report);
+    expect(store.reportPlayback(report)).toBe(known);
+    expect(store.pendingSoaks(10, { excludeSweep: true })).toMatchObject([
+      { streamId: 20, source: 'diagnostic', seconds: 240 },
+    ]);
+    expect(store.playbackReports(10)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: unknown, status: 'suggested' }),
+        expect.objectContaining({ id: known, status: 'queued', occurrences: 2 }),
+      ]),
+    );
+    store.clearSoaks([20]);
+    store.queueSoaks([{ streamId: 20 }]);
+    expect(store.playbackReports(10).find((item) => item.id === known)?.status).toBe('cleared');
+  });
+
+  it('deduplicates viewer retries even after the queue has been spent', () => {
+    const now = Date.now();
+    store.queueViewerDiagnostics([20, 20], now);
+    expect(store.pendingSoaks()).toMatchObject([{ source: 'viewer_failure', streamId: 20 }]);
+    store.clearSoaks([20]);
+    store.queueViewerDiagnostics([20], now + 60_000);
+    expect(store.pendingSoaks()).toEqual([]);
+    expect(store.lastViewerDiagnosticAt()).toBe(now);
+    store.queueSoaks([{ streamId: 20, seconds: 60 }]);
+    store.queueViewerDiagnostics([20], now + 600_000);
+    expect(store.pendingSoaks()).toMatchObject([{ source: 'manual', streamId: 20, seconds: 60 }]);
+  });
 });
 
 describe('a baseline run', () => {
