@@ -12,6 +12,7 @@ import {
   NEVER,
   nextProgrammeStarts,
 } from '@/lib/eligibility';
+import { EpgCache } from '@/lib/epg-cache';
 import { resolveOrdering } from '@/lib/ordering';
 import { channelResolutionCeiling, channelResolutionFloor } from '@/lib/resolution';
 import {
@@ -28,19 +29,40 @@ import { type CatalogueRow, Store } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
 
-async function readProgrammeGuide(cfg: ReturnType<typeof config>) {
-  if (!cfg.hasCredentials) return null;
+const epg = new EpgCache<EpgRow[]>();
+const guideRequests = new Map<string, Promise<EpgRow[] | null>>();
+
+async function refreshProgrammeGuide(cfg: ReturnType<typeof config>) {
+  const url = cfg.DISPATCHARR_URL;
   try {
-    const client = new DispatcharrClient(cfg.DISPATCHARR_URL, {
+    const client = new DispatcharrClient(url, {
       apiKey: cfg.DISPATCHARR_API_KEY,
       username: cfg.DISPATCHARR_USERNAME,
       password: cfg.DISPATCHARR_PASSWORD,
     });
     await client.login();
-    return (await client.epgWindow()) as EpgRow[];
+    const rows = (await client.epgWindow()) as EpgRow[];
+    // epgWindow can return an empty array when neither endpoint is readable.
+    if (rows.length > 0) {
+      epg.set(url, rows);
+      return rows;
+    }
   } catch {
-    return null;
+    // Use the last good guide, as the worker does after a failed refresh.
   }
+  return epg.stale(url);
+}
+
+function readProgrammeGuide(cfg: ReturnType<typeof config>) {
+  if (!cfg.hasCredentials) return null;
+  const url = cfg.DISPATCHARR_URL;
+  const cached = epg.fresh(url, cfg.PODIUM_EPG_TTL_MS);
+  if (cached) return cached;
+  const pending = guideRequests.get(url);
+  if (pending) return pending;
+  const request = refreshProgrammeGuide(cfg).finally(() => guideRequests.delete(url));
+  guideRequests.set(url, request);
+  return request;
 }
 
 export async function GET() {

@@ -93,8 +93,6 @@ export function ChannelReliabilityView() {
         <>
           <p className="text-sm text-[var(--color-muted)]">
             Catalogue from {new Date(report.catalogueFetchedAt).toLocaleString()}.
-            {Date.now() - report.catalogueFetchedAt > report.freshnessMs &&
-              ' This catalogue is stale.'}
             {report.verdictCatalogueAt === null &&
               ' The worker has not recorded an assignment snapshot yet.'}
           </p>
