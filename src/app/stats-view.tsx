@@ -67,7 +67,7 @@ export function StatsView() {
   const workerLabel = stats.worker === 'active' ? 'Running' : stats.worker;
   return (
     <div className="space-y-5 p-5">
-      <h1 className="text-xl font-semibold tracking-tight">Dashboard</h1>
+      <h2 className="text-lg font-semibold tracking-tight">Stream and provider details</h2>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <section className={`${card} p-4`}>
           <p className="text-sm text-[var(--color-muted)]">Measured stream health</p>
