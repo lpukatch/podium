@@ -212,12 +212,16 @@ export interface LiveChannel {
   healthy: boolean | null;
   totalBytes: number | null;
   clientCount: number;
+  /** True only when the status payload identifies a client other than Podium. */
+  viewerConfirmed?: true;
 }
 
 /** Status reads may exclude sessions created by Podium's own proxy probes. */
 export interface StatusOptions {
   /** Drop an entry only when every reported client uses this User-Agent. */
   ignoreUserAgent?: string;
+  /** Check client metadata without retaining any identifying fields. */
+  viewerEvidenceUserAgent?: string;
 }
 
 function isOwnProbeSession(row: Record<string, unknown>, userAgent: string): boolean {
@@ -296,6 +300,7 @@ export function parseStatusPayload(
   );
   const entries = Array.isArray(body.channels) ? body.channels : [];
   const ignoreAgent = options?.ignoreUserAgent?.trim() ?? '';
+  const probeAgent = options?.viewerEvidenceUserAgent?.trim();
   let ignoredCount = 0;
   const resolve = (val: unknown): number | null => {
     if (typeof val === 'number') return val;
@@ -372,6 +377,15 @@ export function parseStatusPayload(
     // exactly: the endpoint reports a float and a half-millisecond of drift
     // between polls must not read as a new session.
     const startedAtSec = statusNumber(row.started_at);
+    const clientCount = statusNumber(row.client_count) ?? 0;
+    const viewerConfirmed =
+      probeAgent &&
+      clientCount > 0 &&
+      Array.isArray(row.clients) &&
+      row.clients.some((client: { user_agent?: unknown } | null) => {
+        const agent = typeof client?.user_agent === 'string' ? client.user_agent.trim() : '';
+        return agent && agent.toLowerCase() !== 'unknown' && agent !== probeAgent;
+      });
     channels.push({
       key,
       channelId,
@@ -381,7 +395,8 @@ export function parseStatusPayload(
       state: typeof row.state === 'string' ? row.state : '',
       healthy: typeof row.healthy === 'boolean' ? row.healthy : null,
       totalBytes: statusNumber(row.total_bytes),
-      clientCount: statusNumber(row.client_count) ?? 0,
+      clientCount,
+      ...(viewerConfirmed && { viewerConfirmed: true as const }),
     });
   }
   return { rawCount, ignoredCount, channels };

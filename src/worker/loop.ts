@@ -20,16 +20,18 @@ import {
   provisionConnectEvents,
 } from '../lib/connect';
 import { MAX_CONNECT_EVENT_AGE_MS, toLedgerEvents } from '../lib/connect-events';
-import { DispatcharrClient } from '../lib/dispatcharr';
+import { DispatcharrClient, type LiveChannel } from '../lib/dispatcharr';
 import { errorText } from '../lib/error-text';
 import { createWebhook, sweepDegraded, type Webhook } from '../lib/notify';
 import { activityOptions } from '../lib/probe-routing';
 import { RulesSource } from '../lib/rules-source';
 import { Runner, type RunSummary } from '../lib/runner';
 import { resolveEnv } from '../lib/settings';
+import { parseSoakWindow } from '../lib/soak-plan';
 import { type Leg, makeStabilityTracker, type SessionSample } from '../lib/stability';
 import { Store } from '../lib/store';
 import { DEFER_RETRY_MS, syncToTeamarr } from '../lib/teamarr-sync';
+import { viewerDiagnosticTargets } from '../lib/viewer-diagnostics';
 
 export type Log = (message: string) => void;
 
@@ -236,6 +238,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   // being overlapped by the next interval, which would hand the tracker two
   // samples out of order and read the older one as a session going backwards.
   const tracker = makeStabilityTracker();
+  let viewerEvidence: { at: number; channels: LiveChannel[]; source: string } | null = null;
   let polling = false;
   let sessionTimer: ReturnType<typeof setInterval> | null = null;
   // Consecutive poll failures and the earliest instant a retry is worth
@@ -671,6 +674,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     if (stopping || !holding || polling) return;
     const live = currentConfig();
     if (!live.PODIUM_STABILITY || !live.DISPATCHARR_URL.trim()) {
+      viewerEvidence = null;
       // Turned off mid-session: close what is open rather than leaving legs
       // to be silently abandoned, and do it once -- `drain` empties the
       // tracker, so the next poll finds nothing to do. The subscription comes
@@ -690,6 +694,14 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     if (Date.now() < pollNextAt) return;
     polling = true;
     try {
+      const probeAgent = live.PODIUM_PROBE_CLIENT_USER_AGENT.trim();
+      const evidenceSource = JSON.stringify([live.DISPATCHARR_URL, probeAgent]);
+      const scheduleViewerDiagnostics = Boolean(
+        live.PODIUM_CONNECT_EVENTS &&
+          live.PODIUM_CONNECT_URL.trim() &&
+          probeAgent &&
+          parseSoakWindow(live.PODIUM_SOAK_WINDOW),
+      );
       // Converge Dispatcharr's subscriptions first: a delivery that only
       // starts flowing after this poll is one sample later than it had to be,
       // where a subscription left broken is a ledger that never hears about
@@ -705,13 +717,23 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       // take-down has not yet reached are dropped rather than folded.
       if (live.PODIUM_CONNECT_EVENTS) {
         const events = store.takeConnectEvents(MAX_CONNECT_EVENT_AGE_MS);
-        if (events.length > 0) flushLegs(tracker.observeEvents(toLedgerEvents(events)));
+        if (events.length > 0) {
+          flushLegs(tracker.observeEvents(toLedgerEvents(events)));
+          if (scheduleViewerDiagnostics && viewerEvidence?.source === evidenceSource) {
+            const now = Date.now();
+            store.queueViewerDiagnostics(viewerDiagnosticTargets(events, viewerEvidence, now), now);
+          }
+        }
       } else {
         takeAndDropConnectEvents();
       }
       const poller = await sessionClient(live);
       const at = Date.now();
-      const channels = await poller.liveChannels(undefined, activityOptions(live));
+      const channels = await poller.liveChannels(undefined, {
+        ...activityOptions(live),
+        ...(scheduleViewerDiagnostics && { viewerEvidenceUserAgent: probeAgent }),
+      });
+      viewerEvidence = scheduleViewerDiagnostics ? { at, channels, source: evidenceSource } : null;
       const samples: SessionSample[] = channels.map((channel) => ({
         at,
         channelKey: channel.key,
@@ -729,6 +751,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       pollFailures = 0;
       pollNextAt = 0;
     } catch (error) {
+      viewerEvidence = null;
       // Debug-ish by nature but logged plainly: an install whose credentials
       // have gone stale would otherwise show an empty ledger and no reason.
       // The retry gap doubles per consecutive failure, from the poll interval

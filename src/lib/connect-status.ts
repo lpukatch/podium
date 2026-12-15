@@ -61,4 +61,8 @@ export interface ConnectStatusResponse extends ConnectActivity {
   enabled: boolean;
   stabilityEnabled: boolean;
   callbackUrl: string;
+  viewerDiagnostics: {
+    state: 'disabled' | 'needs-window' | 'needs-probe-agent' | 'waiting-for-evidence' | 'confirmed';
+    lastMatchedAt: number | null;
+  };
 }

@@ -123,6 +123,19 @@ describe('the soak queue', () => {
       { streamId: 20, source: 'diagnostic', seconds: 240 },
     ]);
   });
+
+  it('deduplicates viewer retries even after the queue has been spent', () => {
+    const now = Date.now();
+    store.queueViewerDiagnostics([20, 20], now);
+    expect(store.pendingSoaks()).toMatchObject([{ source: 'viewer_failure', streamId: 20 }]);
+    store.clearSoaks([20]);
+    store.queueViewerDiagnostics([20], now + 60_000);
+    expect(store.pendingSoaks()).toEqual([]);
+    expect(store.lastViewerDiagnosticAt()).toBe(now);
+    store.queueSoaks([{ streamId: 20, seconds: 60 }]);
+    store.queueViewerDiagnostics([20], now + 600_000);
+    expect(store.pendingSoaks()).toMatchObject([{ source: 'manual', streamId: 20, seconds: 60 }]);
+  });
 });
 
 describe('a baseline run', () => {

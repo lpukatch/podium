@@ -3569,7 +3569,8 @@ export class Runner {
     const slots = [...limits.values()].reduce((sum, free) => sum + Math.max(0, free), 0);
     if (slots === 0) return none;
 
-    const windowOpen = soakWindowOpen(config.PODIUM_SOAK_WINDOW);
+    const phaseStart = new Date();
+    const windowOpen = soakWindowOpen(config.PODIUM_SOAK_WINDOW, phaseStart);
     // A whole-catalogue run someone asked to start *now* gets the same generous
     // per-pass budget a window sweep gets, and is the only thing that overrides
     // the clock. Everything that protects a viewer is decided by `laneLimits`
@@ -3587,7 +3588,11 @@ export class Runner {
     const generous = windowOpen || urgent;
     let budgetMs = generous
       ? windowOpen
-        ? Math.min(minutesLeftInWindow(config.PODIUM_SOAK_WINDOW) * 60_000, SOAK_WINDOW_BUDGET_MS)
+        ? Math.min(
+            minutesLeftInWindow(config.PODIUM_SOAK_WINDOW, phaseStart) * 60_000 -
+              (phaseStart.getSeconds() * 1_000 + phaseStart.getMilliseconds()),
+            SOAK_WINDOW_BUDGET_MS,
+          )
         : SOAK_WINDOW_BUDGET_MS
       : 0;
     // How many soaks each lane may take. Per lane rather than one total: the
@@ -3818,7 +3823,7 @@ export class Runner {
         channel.groupId !== null && exemptGroups.has(channel.groupId) ? exemptAudio : expectedAudio;
       for (const id of channel.streams) streams.add(id);
     }
-    const deadline = Date.now() + budgetMs;
+    const deadline = (windowOpen ? phaseStart.getTime() : Date.now()) + budgetMs;
     let spent = 0;
     let drops = 0;
 
@@ -3917,11 +3922,14 @@ export class Runner {
           // rest before dialling is part of what has to fit.
           const jobSeconds = secondsFor.get(job.streamId) ?? soakSeconds;
           const request = requestFor.get(job.streamId);
-          const reason = request
-            ? request.source === 'diagnostic'
-              ? 'Playback problem report'
-              : 'Operator request'
-            : (plannedReasons.get(job.streamId) ?? 'Routine coverage');
+          const reason =
+            request?.source === 'viewer_failure'
+              ? 'Dispatcharr viewer failure'
+              : request?.source === 'diagnostic'
+                ? 'Playback problem report'
+                : request
+                  ? 'Operator request'
+                  : (plannedReasons.get(job.streamId) ?? 'Routine coverage');
           const left = deadline - Date.now();
           if (left < jobSeconds * 1_000 + cooldownMs) return skipped;
 
@@ -3939,6 +3947,7 @@ export class Runner {
               );
             }
           }
+          if (abort.aborted || Date.now() + jobSeconds * 1_000 > deadline) return skipped;
 
           const laneId = laneKey(job.providerId, job.profileId);
           let inflight = soakCurrent.get(laneId);
@@ -4057,7 +4066,7 @@ export class Runner {
           // again. Now a restart loses only what was still in flight.
           const spend = !result.stopped;
           try {
-            if (request?.source !== 'diagnostic') {
+            if (request?.source !== 'diagnostic' && request?.source !== 'viewer_failure') {
               store.recordLegs(
                 screening.has(job.streamId)
                   ? jobLegs.filter((leg) => leg.ended === 'dropped')
