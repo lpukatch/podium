@@ -68,6 +68,8 @@ import { pruneDeletedChannelRules } from './rule-sync';
 import type { Rules, RulesSource } from './rules-source';
 import { AbortFlag, laneKey, type ProbeJob, runLanes } from './scheduler';
 import { withRulesLock } from './server/state';
+import { describeSoakAudio } from './soak-audio';
+import { describeSoakSamplerFailure } from './soak-diagnostics';
 import {
   laneQuotas,
   makeKickDetector,
@@ -543,7 +545,10 @@ export function describeSoak(result: SoakResult): string {
   }
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
   if (result.diagnostics?.visual) parts.push(describeSoakVisual(result.diagnostics.visual));
-  if (result.diagnostics?.samplerFailed) parts.push('video sampling unavailable');
+  if (result.diagnostics?.audio) parts.push(describeSoakAudio(result.diagnostics.audio));
+  if (result.diagnostics?.samplerFailed) {
+    parts.push(describeSoakSamplerFailure(result.diagnostics.samplerFailed));
+  }
   return parts.join(', ');
 }
 
@@ -3732,6 +3737,18 @@ export class Runner {
     } catch {
       // Visual sampling is optional when the probe cache is unavailable.
     }
+    const exemptGroups = new Set(
+      config.PODIUM_SOAK_AUDIO_EXEMPT_GROUP_IDS.split(',')
+        .map(Number)
+        .filter((id) => Number.isSafeInteger(id) && id > 0),
+    );
+    const exemptAudio = new Set<number>();
+    const expectedAudio = new Set<number>();
+    for (const channel of context.channels ?? []) {
+      const streams =
+        channel.groupId !== null && exemptGroups.has(channel.groupId) ? exemptAudio : expectedAudio;
+      for (const id of channel.streams) streams.add(id);
+    }
     const deadline = Date.now() + budgetMs;
     let spent = 0;
     let drops = 0;
@@ -3858,12 +3875,20 @@ export class Runner {
           inflight.set(job.streamId, name);
           this.emit({ lanes: soakLanes() });
           const verdict = cachedVideo.get(job.streamId);
+          const audioExpected = !exemptAudio.has(job.streamId) || expectedAudio.has(job.streamId);
+          const cachedProbe = verdict?.result;
+          const preferredTrack = cachedProbe?.audioTracks?.findIndex(
+            (track) =>
+              track.language === cachedProbe.audioLanguage &&
+              track.channels === cachedProbe.audioChannels,
+          );
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),
             sampleVideo: Boolean(verdict?.alive && !verdict.audioOnly && verdict.result.height),
+            audioTrack: audioExpected ? Math.max(0, preferredTrack ?? 0) : undefined,
             onSamplerFailure: (detail) => {
-              log(`${name}: video sampling unavailable${detail ? `: ${detail}` : ''}`);
+              log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);
             },
             minGapMs: cooldownMs,
             onConnect: (at) => kicks.opened(job.providerId, job.streamId, at),

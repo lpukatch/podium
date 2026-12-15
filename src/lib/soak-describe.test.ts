@@ -41,12 +41,32 @@ describe('describeSoak', () => {
     );
   });
 
-  it('distinguishes a transport-only retry from a clean video sample', () => {
+  it('describes old results whose sampler failure was not identified', () => {
     expect(describeSoak(result({ diagnostics: { samplerFailed: true } }))).toBe(
-      'held 180s without a drop, video sampling unavailable',
+      'held 180s without a drop, media sampling unavailable',
     );
     expect(describeSoak(result({ heldMs: 0, diagnostics: { samplerFailed: true } }))).toBe(
-      'did not connect, video sampling unavailable',
+      'did not connect, media sampling unavailable',
+    );
+  });
+
+  it('names the sampler that failed even when both samplers left findings', () => {
+    const diagnostics = {
+      visual: { kind: 'freeze', seconds: 12 },
+      audio: { kind: 'missing', track: 0, observedSeconds: 0, longestQuietSeconds: 0 },
+      samplerFailed: 'audio',
+    } as const;
+    expect(describeSoak(result({ diagnostics }))).toBe(
+      'held 180s without a drop, Suspected freeze (12s of matching frames), No audio track detected, audio sampling unavailable',
+    );
+  });
+
+  it.each([
+    ['video', 'video sampling unavailable'],
+    ['both', 'audio and video sampling unavailable'],
+  ] as const)('names %s even when there is no finding', (samplerFailed, text) => {
+    expect(describeSoak(result({ diagnostics: { samplerFailed } }))).toBe(
+      `held 180s without a drop, ${text}`,
     );
   });
 });

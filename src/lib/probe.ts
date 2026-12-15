@@ -10,7 +10,10 @@
  */
 
 import { createInterface } from 'node:readline';
+import { Readable } from 'node:stream';
 import { type ChildProcess, spawn } from 'child_process';
+import { mergeSoakAudio, SOAK_AUDIO_FILTER, type SoakAudio, SoakAudioMonitor } from './soak-audio';
+import type { SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import { SOAK_VISUAL_FILTER, type SoakVisual, SoakVisualMonitor } from './soak-visual';
 
@@ -903,9 +906,10 @@ export interface SoakLeg {
 }
 
 export interface SoakDiagnostics {
+  audio?: SoakAudio;
   progress?: SoakProgress;
   visual?: SoakVisual;
-  samplerFailed?: true;
+  samplerFailed?: SoakSamplerFailure;
 }
 
 export interface SoakResult {
@@ -1001,7 +1005,9 @@ export async function soakStream(
     maxDeadConnections?: number;
     /** Enable visual sampling for a stream with a known video track. */
     sampleVideo?: boolean;
-    /** Report a sanitized error when the soak falls back to transport only. */
+    /** Zero-based audio track to sample; omitted when analysis is disabled. */
+    audioTrack?: number;
+    /** Report a sanitized error when a sampler must be disabled. */
     onSamplerFailure?: (detail: string) => void;
     /** Waits before each reconnect. Injected by the tests to keep them quick. */
     backoffMs?: number[];
@@ -1036,7 +1042,6 @@ export async function soakStream(
     userAgent = 'VLC/3.0.14',
     ffmpegPath = 'ffmpeg',
     maxDeadConnections = 3,
-    sampleVideo = false,
     onSamplerFailure,
     backoffMs = SOAK_BACKOFF_MS,
     minGapMs = 0,
@@ -1063,11 +1068,19 @@ export async function soakStream(
   let unreachable = false;
   let progress: SoakProgress | undefined;
   let visual: SoakVisual | undefined;
-  let retryCopy = false;
+  let audio: SoakAudio | undefined;
+  let sampleVideo = options.sampleVideo ?? false;
+  let audioTrack = options.audioTrack;
+  let samplerFailed: Exclude<SoakSamplerFailure, true> | undefined;
 
   const summarise = (): SoakResult => ({
-    ...((progress || visual || retryCopy) && {
-      diagnostics: { progress, visual, ...(retryCopy && { samplerFailed: true as const }) },
+    ...((progress || visual || audio || samplerFailed) && {
+      diagnostics: {
+        progress,
+        visual,
+        audio,
+        ...(samplerFailed && { samplerFailed }),
+      },
     }),
     legs,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
@@ -1083,7 +1096,7 @@ export async function soakStream(
       break;
     }
 
-    if (legs.length > 0 || retryCopy) {
+    if (legs.length > 0 || samplerFailed) {
       // Every reconnect waits first, so a provider that refuses a quick redial
       // is not charged a failure per attempt. The wait is spent against the
       // budget and still honours `stop`.
@@ -1114,7 +1127,8 @@ export async function soakStream(
       ms: remainingMs,
       userAgent,
       ffmpegPath,
-      sampleVideo: sampleVideo && !retryCopy,
+      sampleVideo,
+      audioTrack,
       stop,
     });
     const { error, stopped, ranOut } = leg;
@@ -1129,10 +1143,13 @@ export async function soakStream(
       break;
     }
 
-    if (leg.retryCopy) {
-      // The decoder or sampling output can fail even if the input works.
-      // Retry transport-only after the normal gap before recording a verdict.
-      retryCopy = true;
+    if (leg.retryWithout) {
+      // A sampler can fail even if the input works. Keep the other sampler
+      // on the next leg and wait the normal gap before recording a verdict.
+      samplerFailed = samplerFailed ? 'both' : leg.retryWithout;
+      if (leg.retryWithout === 'audio') audioTrack = undefined;
+      else sampleVideo = false;
+      if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
       onSamplerFailure?.(deadDetail(error));
       continue;
     }
@@ -1146,6 +1163,7 @@ export async function soakStream(
     if (!failedDial) {
       progress = mergeSoakProgress(progress, leg.progress);
       if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
+      if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
     }
 
     if (ranOut) break;
@@ -1168,7 +1186,7 @@ export async function soakStream(
   return summarise();
 }
 
-let samplingSoakVideo = false;
+let samplingSoakMedia = false;
 
 /** Copy the transport and optionally branch one video track to the sampler. */
 function runSoakLeg(
@@ -1179,6 +1197,7 @@ function runSoakLeg(
     userAgent: string;
     ffmpegPath: string;
     sampleVideo: boolean;
+    audioTrack?: number;
     stop?: (() => boolean) | undefined;
   },
 ): Promise<{
@@ -1187,9 +1206,13 @@ function runSoakLeg(
   ranOut: boolean;
   progress?: SoakProgress;
   visual?: SoakVisual;
-  retryCopy?: boolean;
+  audio?: SoakAudio;
+  retryWithout?: 'audio' | 'video';
 }> {
-  const visual = options.sampleVideo && !samplingSoakVideo ? new SoakVisualMonitor() : undefined;
+  const visual = options.sampleVideo && !samplingSoakMedia ? new SoakVisualMonitor() : undefined;
+  const audioTrack = options.audioTrack;
+  const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
+  const audioMap = `0:a:${audioTrack}`;
   const args = [
     '-y',
     '-hide_banner',
@@ -1199,8 +1222,6 @@ function runSoakLeg(
     'pipe:1',
     '-nostats',
     '-threads',
-    '1',
-    '-filter_threads',
     '1',
     ...userAgentArgs(url, options.userAgent),
     ...protocolArgs(url),
@@ -1227,6 +1248,8 @@ function runSoakLeg(
           '0:V:0',
           '-vf',
           SOAK_VISUAL_FILTER,
+          '-filter_threads',
+          '1',
           '-fps_mode',
           'passthrough',
           '-threads',
@@ -1238,18 +1261,23 @@ function runSoakLeg(
           'pipe:3',
         ]
       : []),
+    ...(audio
+      ? ['-map', audioMap, '-af', SOAK_AUDIO_FILTER, '-filter_threads', '1', '-f', 'null', '-']
+      : []),
   ];
 
   return new Promise((resolve) => {
     // See `sampleStream` for why the path is opted out of Turbopack's tracing.
     const child = spawn(/*turbopackIgnore: true*/ options.ffmpegPath, args, {
-      stdio: ['ignore', 'pipe', 'pipe', visual ? 'pipe' : 'ignore'] as const,
+      stdio: ['ignore', 'pipe', 'pipe', visual ? 'pipe' : 'ignore', audio ? 'pipe' : 'ignore'],
     });
     runningChildren.add(child);
-    if (visual) {
-      samplingSoakVideo = true;
-      child.stdio[3]?.on('data', (chunk: Buffer) => visual.write(chunk));
-    }
+    if (visual || audio) samplingSoakMedia = true;
+    if (visual) child.stdio[3]?.on('data', (chunk: Buffer) => visual.write(chunk));
+    const audioPipe = child.stdio[4];
+    const audioLines =
+      audio && audioPipe instanceof Readable ? createInterface({ input: audioPipe }) : null;
+    audioLines?.on('line', (line) => audio?.line(line));
 
     const monitor = new SoakProgressMonitor();
     let servedMedia = false;
@@ -1271,30 +1299,48 @@ function runSoakLeg(
       clearInterval(poll);
       clearTimeout(deadline);
       lines.close();
+      audioLines?.close();
       runningChildren.delete(child);
-      if (visual) samplingSoakVideo = false;
+      if (visual || audio) samplingSoakMedia = false;
       const progress = monitor.finish(performance.now());
       // The transport copy and sampler share an exit code. Only retry for an
       // error specific to sampler setup, before any media was served.
-      const samplerSetupFailed =
+      const audioTrackMissing = stderr.includes(`Stream map '${audioMap}' matches no streams`);
+      const videoSetupFailed =
+        visual &&
         /Error opening output file pipe:3\b|Stream map '0:V:0' matches no streams|Unrecognized option 'fps_mode'/i.test(
           stderr,
         );
+      const audioSetupFailed =
+        audio &&
+        (audioTrackMissing ||
+          /No such filter: '(?:astats|aresample|asetnsamples|ametadata)'|Error initializing filters?\b/i.test(
+            stderr,
+          ) ||
+          /\[(?:Parsed_)?ametadata(?:_\d+)? @ [^\]]+\][^\r\n]*(?:error|fail|not found|cannot|could not|invalid)/i.test(
+            stderr,
+          ));
+      const retryWithout =
+        failed && !stopped && !ranOut && !servedMedia && !progress
+          ? videoSetupFailed
+            ? 'video'
+            : audioSetupFailed
+              ? 'audio'
+              : undefined
+          : undefined;
       resolve({
         error,
         stopped,
         ranOut,
         progress,
         visual: visual?.finding,
-        retryCopy: Boolean(
-          visual &&
-            failed &&
-            !stopped &&
-            !ranOut &&
-            !servedMedia &&
-            !progress &&
-            samplerSetupFailed,
-        ),
+        audio:
+          audio && audioTrack !== undefined
+            ? audioTrackMissing && audioTrack === 0
+              ? { ...audio.result(audioTrack), kind: 'missing' }
+              : audio.result(audioTrack)
+            : undefined,
+        retryWithout,
       });
     };
 
