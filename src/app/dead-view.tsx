@@ -85,6 +85,7 @@ export function DeadView({
   const [data, setData] = useState<DeadResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [attentionRevision, setAttentionRevision] = useState(0);
 
   // Probing state for the channels carrying dead streams
   const [probing, setProbing] = useState(false);
@@ -120,6 +121,7 @@ export function DeadView({
       } else {
         setError(null);
         setData(body);
+        setAttentionRevision((revision) => revision + 1);
       }
     } catch {
       setError('Cannot reach Podium');
@@ -289,7 +291,7 @@ export function DeadView({
       </div>
 
       <AttentionInbox
-        revision={data.fetchedAt + (loading ? 1 : 0)}
+        revision={attentionRevision}
         onOpenChannel={onOpenChannel}
         onOpenRanking={onOpenRanking}
       />

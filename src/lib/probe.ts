@@ -905,6 +905,7 @@ export interface SoakLeg {
 export interface SoakDiagnostics {
   progress?: SoakProgress;
   visual?: SoakVisual;
+  samplerFailed?: true;
 }
 
 export interface SoakResult {
@@ -1000,6 +1001,8 @@ export async function soakStream(
     maxDeadConnections?: number;
     /** Enable visual sampling for a stream with a known video track. */
     sampleVideo?: boolean;
+    /** Report a sanitized error when the soak falls back to transport only. */
+    onSamplerFailure?: (detail: string) => void;
     /** Waits before each reconnect. Injected by the tests to keep them quick. */
     backoffMs?: number[];
     /**
@@ -1034,6 +1037,7 @@ export async function soakStream(
     ffmpegPath = 'ffmpeg',
     maxDeadConnections = 3,
     sampleVideo = false,
+    onSamplerFailure,
     backoffMs = SOAK_BACKOFF_MS,
     minGapMs = 0,
     onConnect,
@@ -1062,7 +1066,9 @@ export async function soakStream(
   let retryCopy = false;
 
   const summarise = (): SoakResult => ({
-    ...((progress || visual) && { diagnostics: { progress, visual } }),
+    ...((progress || visual || retryCopy) && {
+      diagnostics: { progress, visual, ...(retryCopy && { samplerFailed: true as const }) },
+    }),
     legs,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
     drops: legs.filter((leg) => leg.dropped).length,
@@ -1127,6 +1133,7 @@ export async function soakStream(
       // The decoder or sampling output can fail even if the input works.
       // Retry transport-only after the normal gap before recording a verdict.
       retryCopy = true;
+      onSamplerFailure?.(deadDetail(error));
       continue;
     }
 

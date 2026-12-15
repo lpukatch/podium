@@ -40,4 +40,13 @@ describe('describeSoak', () => {
       'would not connect (3 reconnects refused)',
     );
   });
+
+  it('distinguishes a transport-only retry from a clean video sample', () => {
+    expect(describeSoak(result({ diagnostics: { samplerFailed: true } }))).toBe(
+      'held 180s without a drop, video sampling unavailable',
+    );
+    expect(describeSoak(result({ heldMs: 0, diagnostics: { samplerFailed: true } }))).toBe(
+      'did not connect, video sampling unavailable',
+    );
+  });
 });

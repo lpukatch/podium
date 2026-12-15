@@ -529,18 +529,21 @@ export function describeSoak(result: SoakResult): string {
     result.failedDials > 0
       ? `${result.failedDials} reconnect${result.failedDials === 1 ? '' : 's'} refused`
       : '';
+  const parts: string[] = [];
   if (result.drops === 0 && result.heldMs === 0) {
-    return result.unreachable ? `would not connect (${refused})` : 'did not connect';
+    parts.push(result.unreachable ? `would not connect (${refused})` : 'did not connect');
+  } else {
+    parts.push(
+      result.drops > 0
+        ? `${result.drops} drop${result.drops === 1 ? '' : 's'} in ${held}`
+        : `held ${held} ${result.diagnostics ? 'without a drop' : 'clean'}`,
+    );
+    if (refused) parts.push(refused);
+    if (result.unreachable) parts.push('gave up');
   }
-  const parts = [
-    result.drops > 0
-      ? `${result.drops} drop${result.drops === 1 ? '' : 's'} in ${held}`
-      : `held ${held} ${result.diagnostics?.progress ? 'without a drop' : 'clean'}`,
-  ];
-  if (refused) parts.push(refused);
-  if (result.unreachable) parts.push('gave up');
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
   if (result.diagnostics?.visual) parts.push(describeSoakVisual(result.diagnostics.visual));
+  if (result.diagnostics?.samplerFailed) parts.push('video sampling unavailable');
   return parts.join(', ');
 }
 
@@ -3859,6 +3862,9 @@ export class Runner {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),
             sampleVideo: Boolean(verdict?.alive && !verdict.audioOnly && verdict.result.height),
+            onSamplerFailure: (detail) => {
+              log(`${name}: video sampling unavailable${detail ? `: ${detail}` : ''}`);
+            },
             minGapMs: cooldownMs,
             onConnect: (at) => kicks.opened(job.providerId, job.streamId, at),
             // Killed mid-connection rather than left to finish. runLanes stops

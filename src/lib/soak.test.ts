@@ -142,20 +142,29 @@ describe('soakStream', () => {
       'for arg in "$@"; do',
       '  if [ "$arg" = pipe:3 ]; then',
       `    touch '${marker}'`,
+      "    printf '%s\\n' 'https://provider.example/private-stream: video output failed' >&2",
       '    exit 1',
       '  fi',
       'done',
       'exec sleep 60',
     ]);
+    const failures: string[] = [];
     const result = await soakStream(URL_, {
       seconds: 3,
       ffmpegPath: ffmpeg,
       sampleVideo: true,
+      onSamplerFailure: (detail) => failures.push(detail),
       maxDeadConnections: 1,
       backoffMs: [0],
     });
     expect(readFileSync(marker, 'utf8')).toBe('');
-    expect(result).toMatchObject({ drops: 0, failedDials: 0, unreachable: false });
+    expect(result).toMatchObject({
+      drops: 0,
+      failedDials: 0,
+      unreachable: false,
+      diagnostics: { samplerFailed: true },
+    });
+    expect(failures).toEqual(['video output failed']);
     expect(result.legs).toHaveLength(1);
   });
 

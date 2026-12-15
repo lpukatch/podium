@@ -51,11 +51,14 @@ async function guide() {
     });
     await client.login();
     const rows = (await client.epgWindow()) as unknown as EpgRow[];
-    epg.set(url, rows);
-    return rows;
+    if (rows.length > 0) {
+      epg.set(url, rows);
+      return rows;
+    }
   } catch {
-    return undefined;
+    // Like the worker, use the last good guide after a failed refresh.
   }
+  return epg.stale(url) ?? undefined;
 }
 
 function channelKey(channel: { id: number; uuid?: string }) {
@@ -119,6 +122,7 @@ export async function GET() {
             visualEvidence: visual ? describeSoakVisual(visual) : undefined,
           };
         };
+        const assignedIds = new Set(channel.streams);
         return attentionFindings({
           ...channel,
           held: !gate.allowed,
@@ -127,7 +131,9 @@ export async function GET() {
           ),
           nextEventAt: (policy.requireLive ? next.nextLive : next.next).get(channel.tvgId),
           assigned: channel.streams.map(describe),
-          alternatives: (matched.hitsByChannel.get(channel.id) ?? []).map(([id]) => describe(id)),
+          alternatives: (matched.hitsByChannel.get(channel.id) ?? [])
+            .filter(([id]) => !assignedIds.has(id))
+            .map(([id]) => describe(id)),
         }).map((finding) => ({
           ...finding,
           hidden: holds.get(`${channelKey(channel)}:${finding.kind}`),

@@ -3288,6 +3288,9 @@ function StreamList({
                             {describeSoakVisual(r.lastSoak.diagnostics.visual)}
                           </span>
                         )}
+                        {r.lastSoak.diagnostics?.samplerFailed && (
+                          <span className="block">Video sampling unavailable</span>
+                        )}
                       </span>
                     )}
                   </span>

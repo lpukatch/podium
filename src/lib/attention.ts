@@ -108,8 +108,7 @@ export function attentionFindings(channel: AttentionChannel): AttentionFinding[]
         (stream) => stream.status === 'usable' && stream.domain && stream.domain !== primary.domain,
       )
   ) {
-    const candidates = [...usable, ...channel.alternatives];
-    const alternative = candidates.find(
+    const alternative = channel.alternatives.find(
       (stream) => stream.status === 'usable' && stream.domain && stream.domain !== primary.domain,
     );
     if (alternative) {
