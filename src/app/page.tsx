@@ -26,10 +26,10 @@ import { StatsView } from './stats-view';
 import { StreamGroupsView } from './stream-groups-view';
 import { StreamSearch } from './stream-search';
 import { ThemeToggle } from './theme-toggle';
+import { WorkerStatus } from './worker-status';
 
 type Mode = 'always' | 'never' | 'after_epg_start' | 'assigned';
-type Tab = 'groups' | 'all' | 'dead' | 'rules' | 'progress' | 'stats' | 'quality' | 'settings';
-type Area = 'channels' | 'monitoring' | 'quality' | 'settings';
+type Tab = keyof typeof TAB_LABELS;
 type SettingsSection = 'general' | 'ordering' | 'stream-groups' | 'name-noise' | 'backup';
 type ChanFilter = 'all' | 'regex' | 'nomatch' | 'dead';
 
@@ -266,34 +266,53 @@ const chip = (on: boolean) =>
       : 'border-[var(--color-line)] text-[var(--color-muted)]'
   }`;
 
-const TAB_LABELS: Record<Tab, string> = {
-  groups: 'Groups',
-  all: 'All channels',
+const TAB_LABELS = {
+  stats: 'Dashboard',
   dead: 'Needs attention',
-  rules: 'Name rules',
-  progress: 'Progress',
-  stats: 'Stats',
-  quality: 'Quality',
+  all: 'All channels',
+  groups: 'Groups',
+  rules: 'Rules',
+  streams: 'Stream search',
+  progress: 'Live progress',
+  providers: 'Providers',
+  ranking: 'Ranking',
+  quality: 'Quality insights',
+  matching: 'Name matching',
   settings: 'Settings',
 };
 
-const AREAS: Array<{ id: Area; label: string; defaultTab: Tab; views: Tab[] }> = [
-  { id: 'channels', label: 'Channels', defaultTab: 'groups', views: ['groups', 'all', 'rules'] },
+const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
+  { id: 'overview', label: 'Overview', views: ['stats', 'dead'] },
+  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules', 'streams'] },
+  { id: 'reliability', label: 'Reliability', views: ['progress', 'providers'] },
   {
-    id: 'monitoring',
-    label: 'Monitoring',
-    defaultTab: 'progress',
-    views: ['progress', 'dead', 'stats'],
+    id: 'optimization',
+    label: 'Optimization',
+    views: ['ranking', 'quality', 'matching'],
   },
-  { id: 'quality', label: 'Quality', defaultTab: 'quality', views: ['quality'] },
-  { id: 'settings', label: 'Settings', defaultTab: 'settings', views: ['settings'] },
+  { id: 'settings', label: 'Settings', views: ['settings'] },
 ];
 
 const areaForTab = (tab: Tab) => AREAS.find((area) => area.views.includes(tab)) ?? AREAS[0]!;
+const DEFAULT_TAB: Tab = 'stats';
+
+export function tabFromUrl(params: URLSearchParams): Tab {
+  const tab = params.get('tab');
+  if (tab && Object.hasOwn(TAB_LABELS, tab)) return tab as Tab;
+  // Older links to a group or channel omitted the tab entirely.
+  return ['group', 'channel'].some((key) => {
+    const id = Number(params.get(key));
+    return Number.isInteger(id) && id > 0;
+  })
+    ? 'groups'
+    : DEFAULT_TAB;
+}
 
 /** Views backed entirely by their own API need no stream catalogue at mount. */
 export function needsCatalogue(tab: Tab): boolean {
-  return tab !== 'progress' && tab !== 'settings' && tab !== 'stats';
+  return (
+    tab === 'groups' || tab === 'all' || tab === 'rules' || tab === 'dead' || tab === 'quality'
+  );
 }
 
 // Five views used to stack down one page, so Backup sat below 8,000 pixels of
@@ -378,7 +397,7 @@ export default function Page() {
   const catalogueRequest = useRef(false);
   const catalogueLoaded = useRef(false);
 
-  const [tab, setTab] = useState<Tab>('groups');
+  const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
   const [section, setSection] = useState<SettingsSection>('general');
   // Whether the settings form has ever been shown, so its keep-alive container
   // mounts lazily: a session that never opens Settings pays for neither the
@@ -496,18 +515,7 @@ export default function Page() {
   // Written with the History API rather than the router so that typing in the
   // alias box never triggers a Next navigation.
   const applyUrl = useCallback((params: URLSearchParams) => {
-    const t = params.get('tab');
-    setTab(
-      t === 'all' ||
-        t === 'dead' ||
-        t === 'rules' ||
-        t === 'progress' ||
-        t === 'stats' ||
-        t === 'quality' ||
-        t === 'settings'
-        ? t
-        : 'groups',
-    );
+    setTab(tabFromUrl(params));
     const s = params.get('section');
     setSection(isSettingsSection(s) ? s : 'general');
     const g = Number(params.get('group'));
@@ -545,7 +553,7 @@ export default function Page() {
     }) => {
       const params = new URLSearchParams();
       const t = next.tab ?? tab;
-      if (t !== 'groups') params.set('tab', t);
+      if (t !== DEFAULT_TAB) params.set('tab', t);
       // Another tab starts Settings back at the top rather than wherever it
       // was left, which is what a link to ?tab=settings would do too.
       const s = next.section ?? (next.tab === undefined ? section : 'general');
@@ -1226,6 +1234,12 @@ export default function Page() {
   // up by nothing: making them wait on the channel list meant the page you
   // open to ask "is the worker alive" was the slowest one to appear.
   const loadingCatalogue = loading && !catalogueLoaded.current && needsCatalogue(tab);
+  const catalogueError = needsCatalogue(tab) ? error : null;
+  const area = areaForTab(tab);
+  const openTab = (next: Tab) => {
+    probeAbortRef.current?.abort();
+    navigate({ tab: next, group: null, channel: null });
+  };
 
   return (
     <div className="mx-auto flex min-h-screen max-w-5xl flex-col">
@@ -1236,7 +1250,7 @@ export default function Page() {
           <nav className="flex min-w-0 flex-1 items-center gap-2 text-[15px]">
             <button
               type="button"
-              onClick={() => navigate({ tab: 'groups', group: null, channel: null })}
+              onClick={() => openTab(DEFAULT_TAB)}
               className={groupId === null ? 'font-semibold' : 'text-[var(--color-accent)]'}
             >
               Podium
@@ -1270,7 +1284,7 @@ export default function Page() {
           {/* Not "Refresh": the Dead tab has its own, which re-reads the probe
               cache, and two identically named buttons a card apart invited
               the question of which did what. */}
-          {!error && (areaForTab(tab).id === 'channels' || group) && (
+          {!catalogueError && ((area.id === 'channels' && needsCatalogue(tab)) || group) && (
             <button
               type="button"
               className={`${btn} flex flex-none items-center gap-2`}
@@ -1320,11 +1334,13 @@ export default function Page() {
             v{VERSION}
           </span>
         </div>
-        {!error &&
+        <WorkerStatus onOpen={() => openTab('progress')} />
+        {!catalogueError &&
           !loadingCatalogue &&
           !group &&
           channelId === null &&
-          areaForTab(tab).id === 'channels' && (
+          area.id === 'channels' &&
+          needsCatalogue(tab) && (
             <p className="mt-1.5 text-sm tabular-nums text-[var(--color-muted)]">
               {totals.managed} managed · {totals.excluded} excluded · {totals.gaps} with no match ·{' '}
               {totals.regex > 0 ? `${totals.regex} on legacy regex · ` : ''}
@@ -1335,6 +1351,44 @@ export default function Page() {
       </header>
 
       <main className="flex-1">
+        <nav
+          aria-label="Main navigation"
+          className="flex flex-wrap border-b border-[var(--color-line)] bg-[var(--color-panel)] px-2 sm:px-5"
+        >
+          {AREAS.map(({ id, label, views }) => (
+            <button
+              type="button"
+              key={id}
+              aria-current={area.id === id ? 'true' : undefined}
+              onClick={() => openTab(views[0])}
+              className={`border-b-2 px-2 py-2.5 text-sm sm:px-3 ${
+                area.id === id
+                  ? 'border-[var(--color-accent)] font-semibold text-[var(--color-ink)]'
+                  : 'border-transparent text-[var(--color-muted)] hover:text-[var(--color-ink)]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+        {area.views.length > 1 && (
+          <nav
+            aria-label={`${area.label} views`}
+            className="flex flex-wrap gap-2 border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 sm:px-5"
+          >
+            {area.views.map((view) => (
+              <button
+                type="button"
+                key={view}
+                aria-current={tab === view && !group && channelId === null ? 'page' : undefined}
+                onClick={() => openTab(view)}
+                className={`${chip(tab === view)} whitespace-nowrap`}
+              >
+                {TAB_LABELS[view]}
+              </button>
+            ))}
+          </nav>
+        )}
         {loadingCatalogue && (
           <p
             role="status"
@@ -1359,66 +1413,31 @@ export default function Page() {
             </button>
           </div>
         )}
-        {error && (
+        {catalogueError && (
           <div className="mx-auto max-w-3xl p-8 pb-4">
-            <div className={`${card} ${error.needsSetup ? '' : 'border-[var(--color-bad)]'} p-6`}>
+            <div
+              className={`${card} ${catalogueError.needsSetup ? '' : 'border-[var(--color-bad)]'} p-6`}
+            >
               <h2
-                className={`text-lg font-semibold ${error.needsSetup ? '' : 'text-[var(--color-bad)]'}`}
+                className={`text-lg font-semibold ${catalogueError.needsSetup ? '' : 'text-[var(--color-bad)]'}`}
               >
-                {error.error}
+                {catalogueError.error}
               </h2>
-              <p className="mt-2 text-[var(--color-muted)]">{error.detail || error.hint}</p>
-              {error.detail && error.hint && (
-                <p className="mt-1 text-sm text-[var(--color-muted)]">{error.hint}</p>
+              <p className="mt-2 text-[var(--color-muted)]">
+                {catalogueError.detail || catalogueError.hint}
+              </p>
+              {catalogueError.detail && catalogueError.hint && (
+                <p className="mt-1 text-sm text-[var(--color-muted)]">{catalogueError.hint}</p>
               )}
               <button type="button" className={`${btn} mt-4`} onClick={() => void load()}>
-                {error.needsSetup ? 'Continue' : 'Retry'}
+                {catalogueError.needsSetup ? 'Continue' : 'Retry'}
               </button>
             </div>
           </div>
         )}
 
-        {!error && !loadingCatalogue && !group && channelId === null && (
+        {!catalogueError && !loadingCatalogue && !group && channelId === null && (
           <>
-            <nav
-              aria-label="Main navigation"
-              className="grid grid-cols-4 border-b border-[var(--color-line)] bg-[var(--color-panel)] px-2 sm:px-5"
-            >
-              {AREAS.map((area) => (
-                <button
-                  type="button"
-                  key={area.id}
-                  aria-current={areaForTab(tab).id === area.id ? 'page' : undefined}
-                  onClick={() => navigate({ tab: area.defaultTab })}
-                  className={`min-w-0 border-b-2 px-1 py-3 text-center text-sm sm:px-3 ${
-                    areaForTab(tab).id === area.id
-                      ? 'border-[var(--color-accent)] font-semibold text-[var(--color-ink)]'
-                      : 'border-transparent text-[var(--color-muted)] hover:text-[var(--color-ink)]'
-                  }`}
-                >
-                  {area.label}
-                </button>
-              ))}
-            </nav>
-            {areaForTab(tab).views.length > 1 && (
-              <nav
-                aria-label={`${areaForTab(tab).label} views`}
-                className="no-scrollbar flex gap-2 overflow-x-auto border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 sm:px-5"
-              >
-                {areaForTab(tab).views.map((t) => (
-                  <button
-                    type="button"
-                    key={t}
-                    aria-current={tab === t ? 'page' : undefined}
-                    onClick={() => navigate({ tab: t })}
-                    className={`${chip(tab === t)} flex-none whitespace-nowrap`}
-                  >
-                    {TAB_LABELS[t]}
-                  </button>
-                ))}
-              </nav>
-            )}
-
             {tab === 'progress' && <ProgressView />}
 
             {tab === 'stats' && <StatsView />}
@@ -1426,9 +1445,7 @@ export default function Page() {
             {tab === 'dead' && (
               <DeadView
                 onOpenChannel={openDeadChannel}
-                onOpenRanking={() =>
-                  navigate({ tab: 'settings', section: 'ordering', channel: null })
-                }
+                onOpenRanking={() => openTab('ranking')}
                 onChanged={async () => {
                   setDeadSummary(null);
                   await load();
@@ -1437,6 +1454,27 @@ export default function Page() {
             )}
 
             {tab === 'quality' && <QualityView />}
+
+            {tab === 'ranking' && (
+              <div className="p-5">
+                <OrderingView />
+              </div>
+            )}
+            {tab === 'matching' && (
+              <div className="p-5">
+                <NameNoiseView />
+              </div>
+            )}
+            {tab === 'providers' && (
+              <div className="p-5">
+                <StreamGroupsView />
+              </div>
+            )}
+            {tab === 'streams' && (
+              <div className="p-5">
+                <StreamSearch />
+              </div>
+            )}
 
             {tab === 'settings' && (
               <>
@@ -3108,10 +3146,10 @@ export default function Page() {
             unmounted whenever the operator goes elsewhere -- including drilling
             into a group or channel. It holds unsaved edits that would otherwise
             be lost. */}
-        {(settingsEverOpened || Boolean(error)) && (
+        {(settingsEverOpened || Boolean(catalogueError)) && (
           <div
             className={
-              error
+              catalogueError
                 ? 'mx-auto max-w-3xl px-8 pb-8'
                 : !group && tab === 'settings' && section === 'general'
                   ? undefined
@@ -3119,7 +3157,9 @@ export default function Page() {
             }
           >
             <SettingsView
-              active={Boolean(error || (!group && tab === 'settings' && section === 'general'))}
+              active={Boolean(
+                catalogueError || (!group && tab === 'settings' && section === 'general'),
+              )}
             />
           </div>
         )}

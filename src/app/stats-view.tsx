@@ -45,7 +45,10 @@ export function StatsView() {
         const response = await fetch('/api/stats');
         const body = (await response.json()) as Stats & { error?: string; detail?: string };
         if (!response.ok || body.error) throw new Error(body.detail || body.error);
-        if (!cancelled) setStats(body);
+        if (!cancelled) {
+          setStats(body);
+          setError('');
+        }
       } catch (cause) {
         if (!cancelled) setError(cause instanceof Error ? cause.message : String(cause));
       }
@@ -64,6 +67,7 @@ export function StatsView() {
   const workerLabel = stats.worker === 'active' ? 'Running' : stats.worker;
   return (
     <div className="space-y-5 p-5">
+      <h1 className="text-xl font-semibold tracking-tight">Dashboard</h1>
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <section className={`${card} p-4`}>
           <p className="text-sm text-[var(--color-muted)]">Measured stream health</p>
