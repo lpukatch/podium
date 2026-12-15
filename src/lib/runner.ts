@@ -3957,7 +3957,7 @@ export class Runner {
             (track) =>
               track.language === cachedProbe.audioLanguage &&
               track.channels === cachedProbe.audioChannels,
-           );
+          );
           if (request) store.markSoakRunning(request, true);
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
