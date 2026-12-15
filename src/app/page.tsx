@@ -296,6 +296,13 @@ const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
 const areaForTab = (tab: Tab) => AREAS.find((area) => area.views.includes(tab)) ?? AREAS[0]!;
 const DEFAULT_TAB: Tab = 'stats';
 
+const CHANNEL_ACTION_LABELS: Record<ChannelAction, string> = {
+  check: 'Check',
+  soak: 'Soak test',
+  rules: 'Edit rules',
+  history: 'Change history',
+};
+
 export function tabFromUrl(params: URLSearchParams): Tab {
   const tab = params.get('tab');
   if (tab && Object.hasOwn(TAB_LABELS, tab)) return tab as Tab;
@@ -624,7 +631,8 @@ export default function Page() {
       const history = target?.closest('details');
       if (history) history.open = true;
     }
-    target?.focus();
+    target?.scrollIntoView({ block: 'center' });
+    target?.focus({ preventScroll: true });
   }, [visibleChannelId, channelAction]);
 
   const probeableChannels = useMemo(() => {
@@ -2366,6 +2374,19 @@ export default function Page() {
                   ? ` · inherits provider groups: ${group.groupFilter.includeGroups?.join(', ') ?? 'all'}${group.groupFilter.excludeGroups?.length ? ` (except ${group.groupFilter.excludeGroups.join(', ')})` : ''}`
                   : ''}
             </p>
+
+            <nav aria-label="Channel actions" className="mb-4 flex flex-wrap gap-2">
+              {CHANNEL_ACTIONS.map((action) => (
+                <button
+                  key={action}
+                  type="button"
+                  className={btn}
+                  onClick={() => navigate({ action })}
+                >
+                  {CHANNEL_ACTION_LABELS[action]}
+                </button>
+              ))}
+            </nav>
 
             {/* Without this, an alias-less channel in one of these groups looks
                 unmanaged in the one view that would say so. */}

@@ -39,7 +39,8 @@ interface Group {
   advanced?: boolean;
 }
 
-type SectionId = 'connection' | 'automation' | 'measurement' | 'learning';
+type SectionId =
+  'connection' | 'automation' | 'notifications' | 'integrations' | 'measurement' | 'learning';
 
 /**
  * One provider in a Test Connection result.
@@ -75,35 +76,54 @@ function describeTestProvider(p: TestProvider): string {
 
 const SECTIONS: Array<{
   id: SectionId;
-  sources: Field['section'][];
   title: string;
   blurb: string;
 }> = [
   {
     id: 'connection',
-    sources: ['dispatcharr'],
-    title: 'Connect to Dispatcharr',
+    title: 'Connections',
     blurb: 'Set the server address and sign-in details Podium uses.',
   },
   {
     id: 'automation',
-    sources: ['behaviour'],
-    title: 'Automation',
+    title: 'Scheduling & automation',
     blurb: 'Choose what Podium can change and when it does the work.',
   },
   {
+    id: 'notifications',
+    title: 'Notifications',
+    blurb: 'Choose which events Podium sends to your webhook.',
+  },
+  {
+    id: 'integrations',
+    title: 'Integrations',
+    blurb: 'Publish measurements to Dispatcharr and send rules to Teamarr.',
+  },
+  {
     id: 'measurement',
-    sources: ['probing'],
     title: 'Checking streams',
     blurb: 'Control how Podium checks playback and detects failures.',
   },
   {
     id: 'learning',
-    sources: ['quality', 'teamarr'],
-    title: 'Learn & export',
-    blurb: 'Choose which results shape learned rules, then send those rules to Teamarr.',
+    title: 'Learning',
+    blurb: 'Choose which results shape learned rules.',
   },
 ];
+
+const sectionBySource: Record<Field['section'], SectionId> = {
+  dispatcharr: 'connection',
+  behaviour: 'automation',
+  probing: 'measurement',
+  quality: 'learning',
+  teamarr: 'integrations',
+};
+
+function sectionForField(field: Field): SectionId {
+  if (field.group === 'notifications') return 'notifications';
+  if (field.group === 'publishing') return 'integrations';
+  return sectionBySource[field.section];
+}
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
 const btn =
@@ -119,18 +139,17 @@ const input =
  * one with a group no list knows about falls into "Other settings" rather than
  * disappearing.
  */
-function groupedRows(section: { sources: Field['section'][] }, groups: Group[], rows: Field[]) {
+function groupedRows(groups: Group[], rows: Field[]) {
   const out = groups
-    .filter((g) => section.sources.includes(g.section))
-    .map((g) => ({ group: g, rows: rows.filter((f) => f.group === g.id) }));
+    .map((g) => ({ group: g, rows: rows.filter((f) => f.group === g.id) }))
+    .filter((entry) => entry.rows.length > 0);
   const placed = new Set(out.flatMap((entry) => entry.rows.map((f) => f.key)));
   const remaining = rows.filter((f) => !placed.has(f.key));
   if (remaining.length)
     out.push({
       group: {
         id: 'other',
-        // Never read again: this entry is appended after the section filter.
-        section: section.sources[0] ?? 'dispatcharr',
+        section: remaining[0]!.section,
         title: 'Other settings',
         description: 'Additional options.',
       },
@@ -466,6 +485,18 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
     q === '' || `${f.label} ${f.help} ${f.more ?? ''} ${f.key}`.toLowerCase().includes(q);
   const visibleFields = q === '' ? fields : fields.filter(matches);
   const searching = q !== '';
+  const visibleSections = SECTIONS.map((section) => ({
+    ...section,
+    rows: visibleFields.filter((field) => sectionForField(field) === section.id),
+  })).filter((section) => section.rows.length > 0);
+
+  // Direct links can arrive before the settings request has rendered the target.
+  const hasFields = fields.length > 0;
+  useEffect(() => {
+    if (!active || !hasFields) return;
+    const id = window.location.hash.slice(1);
+    if (id.startsWith('settings-')) document.getElementById(id)?.scrollIntoView();
+  }, [active, hasFields]);
 
   if (error && fields.length === 0) {
     return (
@@ -527,14 +558,14 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
           <p className="px-2 pb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-muted)]">
             On this page
           </p>
-          <div className="no-scrollbar flex gap-2 overflow-x-auto">
-            {SECTIONS.map((section) => (
+          <div className="flex flex-wrap gap-2">
+            {visibleSections.map((section) => (
               <a
                 key={section.id}
                 href={`#settings-${section.id}`}
                 className="shrink-0 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--color-accent-soft)] hover:text-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]"
               >
-                {section.id === 'connection' ? 'Connection' : section.title}
+                {section.title}
               </a>
             ))}
             <a
@@ -558,14 +589,12 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
               </button>
             </div>
           )}
-          {SECTIONS.map((section) => {
-            const rows = visibleFields.filter((f) => section.sources.includes(f.section));
-            if (rows.length === 0) return null;
+          {visibleSections.map((section) => {
             return (
               <section
                 id={`settings-${section.id}`}
                 key={section.id}
-                className={`${card} mb-5 scroll-mt-4 p-4 sm:p-6`}
+                className={`${card} mb-5 scroll-mt-32 p-4 sm:p-6`}
                 aria-labelledby={`settings-${section.id}-title`}
               >
                 <h3
@@ -579,190 +608,188 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
                 </p>
 
                 <div className="mt-5 space-y-6">
-                  {groupedRows(section, groups, rows)
-                    .filter((entry) => entry.rows.length > 0)
-                    .map(({ group, rows: groupRows }) => {
-                      const controls = groupRows.map((f) => {
-                        const unmet = unsatisfiedRequires(f, dependencyValues);
-                        const clamp = clampNote(f, dependencyValues, fields);
-                        return (
-                          <div
-                            key={f.key}
-                            id={`settings-field-${f.key}`}
-                            className="scroll-mt-24 border-t border-[var(--color-line)] pt-4 first:border-0 first:pt-0"
-                          >
-                            <div className={unmet.length > 0 ? 'opacity-60' : undefined}>
-                              <label className="block">
-                                <span className="flex flex-wrap items-baseline gap-2">
-                                  <span className="font-medium">{f.label}</span>
-                                  {f.source === 'environment' && (
-                                    <span
-                                      className={`${pill} bg-[var(--color-line)] text-[var(--color-muted)]`}
-                                    >
-                                      from environment
-                                    </span>
-                                  )}
-                                  {f.source === 'stored' && (
-                                    <span
-                                      className={`${pill} bg-[var(--color-accent-soft)] text-[var(--color-accent)]`}
-                                    >
-                                      custom
-                                    </span>
-                                  )}
-                                  {f.kind === 'secret' && f.isSet && (
-                                    <span
-                                      className={`${pill} bg-[var(--color-accent-soft)] text-[var(--color-accent)]`}
-                                    >
-                                      set
-                                    </span>
-                                  )}
-                                </span>
-
-                                {f.kind === 'boolean' ? (
-                                  <span className="mt-2 flex items-start gap-3">
-                                    <input
-                                      type="checkbox"
-                                      className="contrast-checkbox mt-1 h-4 w-4 shrink-0"
-                                      checked={checkedValue(f)}
-                                      onChange={(e) =>
-                                        change(f.key, e.target.checked ? 'true' : 'false')
-                                      }
-                                    />
-                                    <span className="max-w-[70ch] text-sm text-[var(--color-muted)]">
-                                      {f.help}
-                                    </span>
+                  {groupedRows(groups, section.rows).map(({ group, rows: groupRows }) => {
+                    const controls = groupRows.map((f) => {
+                      const unmet = unsatisfiedRequires(f, dependencyValues);
+                      const clamp = clampNote(f, dependencyValues, fields);
+                      return (
+                        <div
+                          key={f.key}
+                          id={`settings-field-${f.key}`}
+                          className="scroll-mt-24 border-t border-[var(--color-line)] pt-4 first:border-0 first:pt-0"
+                        >
+                          <div className={unmet.length > 0 ? 'opacity-60' : undefined}>
+                            <label className="block">
+                              <span className="flex flex-wrap items-baseline gap-2">
+                                <span className="font-medium">{f.label}</span>
+                                {f.source === 'environment' && (
+                                  <span
+                                    className={`${pill} bg-[var(--color-line)] text-[var(--color-muted)]`}
+                                  >
+                                    from environment
                                   </span>
-                                ) : (
-                                  <>
-                                    <input
-                                      className={`${input} mt-2`}
-                                      type={f.kind === 'secret' ? 'password' : 'text'}
-                                      inputMode={f.kind === 'number' ? 'numeric' : undefined}
-                                      value={currentValue(f)}
-                                      // A blank box with no hint of what it falls back to is
-                                      // why "what is this actually set to?" was unanswerable.
-                                      placeholder={
-                                        f.kind === 'secret' && f.isSet
-                                          ? 'unchanged — type to replace'
-                                          : f.defaultValue
-                                            ? `${f.defaultValue} (default)`
-                                            : ''
-                                      }
-                                      autoComplete={f.kind === 'secret' ? 'new-password' : 'off'}
-                                      onChange={(e) => change(f.key, e.target.value)}
-                                    />
-                                    <span className="mt-1 block max-w-[70ch] text-sm text-[var(--color-muted)]">
-                                      {f.help}
-                                      {f.kind === 'number' &&
-                                        f.min !== undefined &&
-                                        f.max !== undefined && (
-                                          <>
-                                            {' '}
-                                            Between {f.min} and {f.max.toLocaleString()}.
-                                          </>
-                                        )}
-                                    </span>
-                                  </>
                                 )}
-                              </label>
-                              {/* Outside the label: inside it, opening this ticked the box. */}
-                              {f.more && (
-                                <details className="mt-1 text-sm text-[var(--color-muted)]">
-                                  <summary className="cursor-pointer select-none hover:text-[var(--color-accent)]">
-                                    More about {f.label}
-                                  </summary>
-                                  <p className="mt-1 max-w-[75ch]">{f.more}</p>
-                                </details>
+                                {f.source === 'stored' && (
+                                  <span
+                                    className={`${pill} bg-[var(--color-accent-soft)] text-[var(--color-accent)]`}
+                                  >
+                                    custom
+                                  </span>
+                                )}
+                                {f.kind === 'secret' && f.isSet && (
+                                  <span
+                                    className={`${pill} bg-[var(--color-accent-soft)] text-[var(--color-accent)]`}
+                                  >
+                                    set
+                                  </span>
+                                )}
+                              </span>
+
+                              {f.kind === 'boolean' ? (
+                                <span className="mt-2 flex items-start gap-3">
+                                  <input
+                                    type="checkbox"
+                                    className="contrast-checkbox mt-1 h-4 w-4 shrink-0"
+                                    checked={checkedValue(f)}
+                                    onChange={(e) =>
+                                      change(f.key, e.target.checked ? 'true' : 'false')
+                                    }
+                                  />
+                                  <span className="max-w-[70ch] text-sm text-[var(--color-muted)]">
+                                    {f.help}
+                                  </span>
+                                </span>
+                              ) : (
+                                <>
+                                  <input
+                                    className={`${input} mt-2`}
+                                    type={f.kind === 'secret' ? 'password' : 'text'}
+                                    inputMode={f.kind === 'number' ? 'numeric' : undefined}
+                                    value={currentValue(f)}
+                                    // A blank box with no hint of what it falls back to is
+                                    // why "what is this actually set to?" was unanswerable.
+                                    placeholder={
+                                      f.kind === 'secret' && f.isSet
+                                        ? 'unchanged — type to replace'
+                                        : f.defaultValue
+                                          ? `${f.defaultValue} (default)`
+                                          : ''
+                                    }
+                                    autoComplete={f.kind === 'secret' ? 'new-password' : 'off'}
+                                    onChange={(e) => change(f.key, e.target.value)}
+                                  />
+                                  <span className="mt-1 block max-w-[70ch] text-sm text-[var(--color-muted)]">
+                                    {f.help}
+                                    {f.kind === 'number' &&
+                                      f.min !== undefined &&
+                                      f.max !== undefined && (
+                                        <>
+                                          {' '}
+                                          Between {f.min} and {f.max.toLocaleString()}.
+                                        </>
+                                      )}
+                                  </span>
+                                </>
                               )}
-                            </div>
-                            {unmet.length > 0 && (
-                              <p className="mt-1 max-w-[70ch] text-sm text-[var(--color-warn)]">
-                                {requireNote(f, dependencyValues, labels)}
-                              </p>
-                            )}
-                            {clamp && (
-                              <p className="mt-1 max-w-[70ch] text-sm text-[var(--color-warn)]">
-                                {clamp}
-                              </p>
-                            )}
-                            {fieldErrors[f.key] && (
-                              <p
-                                role="alert"
-                                className="mt-1 max-w-[70ch] text-sm text-[var(--color-bad)]"
-                              >
-                                {fieldErrors[f.key]}
-                              </p>
+                            </label>
+                            {/* Outside the label: inside it, opening this ticked the box. */}
+                            {f.more && (
+                              <details className="mt-1 text-sm text-[var(--color-muted)]">
+                                <summary className="cursor-pointer select-none hover:text-[var(--color-accent)]">
+                                  More about {f.label}
+                                </summary>
+                                <p className="mt-1 max-w-[75ch]">{f.more}</p>
+                              </details>
                             )}
                           </div>
-                        );
-                      });
-                      return group.advanced ? (
-                        <details
-                          key={group.id}
-                          className="rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-4 open:bg-[var(--color-panel)]"
-                          open={searching || undefined}
-                        >
-                          <summary className="cursor-pointer select-none font-medium hover:text-[var(--color-accent)]">
-                            {group.title}{' '}
-                            <span className="ml-1 text-xs font-normal text-[var(--color-muted)]">
-                              ({groupRows.length} settings)
-                            </span>
-                          </summary>
-                          <p className="mt-1 text-sm text-[var(--color-muted)]">
-                            {group.description}
-                          </p>
-                          <div className="mt-4 space-y-4">{controls}</div>
-                        </details>
-                      ) : (
-                        <div key={group.id}>
-                          <h4 className="font-semibold">{group.title}</h4>
-                          <p className="mt-0.5 text-sm text-[var(--color-muted)]">
-                            {group.description}
-                          </p>
-                          <div className="mt-4 space-y-4">{controls}</div>
-                          {group.id === 'teamarr-push' && (
-                            <div className="mt-4 flex flex-wrap items-center gap-3">
-                              <button
-                                type="button"
-                                className={btn}
-                                disabled={busy}
-                                onClick={() => void runTeamarrTest()}
-                              >
-                                {busy ? 'Testing…' : 'Test Teamarr connection'}
-                              </button>
-                              {teamarrTest && (
-                                <span
-                                  role="status"
-                                  className={`text-sm ${teamarrTest.ok ? 'text-[var(--color-accent)]' : 'text-[var(--color-bad)]'}`}
-                                >
-                                  {teamarrTest.text}
-                                </span>
-                              )}
-                            </div>
+                          {unmet.length > 0 && (
+                            <p className="mt-1 max-w-[70ch] text-sm text-[var(--color-warn)]">
+                              {requireNote(f, dependencyValues, labels)}
+                            </p>
                           )}
-                          {group.id === 'notifications' && (
-                            <div className="mt-4 flex flex-wrap items-center gap-3">
-                              <button
-                                type="button"
-                                className={btn}
-                                disabled={busy}
-                                onClick={() => void runWebhookTest()}
-                              >
-                                {busy ? 'Testing…' : 'Send a test event'}
-                              </button>
-                              {webhookTest && (
-                                <span
-                                  role="status"
-                                  className={`text-sm ${webhookTest.ok ? 'text-[var(--color-accent)]' : 'text-[var(--color-bad)]'}`}
-                                >
-                                  {webhookTest.text}
-                                </span>
-                              )}
-                            </div>
+                          {clamp && (
+                            <p className="mt-1 max-w-[70ch] text-sm text-[var(--color-warn)]">
+                              {clamp}
+                            </p>
+                          )}
+                          {fieldErrors[f.key] && (
+                            <p
+                              role="alert"
+                              className="mt-1 max-w-[70ch] text-sm text-[var(--color-bad)]"
+                            >
+                              {fieldErrors[f.key]}
+                            </p>
                           )}
                         </div>
                       );
-                    })}
+                    });
+                    return group.advanced ? (
+                      <details
+                        key={group.id}
+                        className="rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] p-4 open:bg-[var(--color-panel)]"
+                        open={searching || undefined}
+                      >
+                        <summary className="cursor-pointer select-none font-medium hover:text-[var(--color-accent)]">
+                          {group.title}{' '}
+                          <span className="ml-1 text-xs font-normal text-[var(--color-muted)]">
+                            ({groupRows.length} settings)
+                          </span>
+                        </summary>
+                        <p className="mt-1 text-sm text-[var(--color-muted)]">
+                          {group.description}
+                        </p>
+                        <div className="mt-4 space-y-4">{controls}</div>
+                      </details>
+                    ) : (
+                      <div key={group.id}>
+                        <h4 className="font-semibold">{group.title}</h4>
+                        <p className="mt-0.5 text-sm text-[var(--color-muted)]">
+                          {group.description}
+                        </p>
+                        <div className="mt-4 space-y-4">{controls}</div>
+                        {group.id === 'teamarr-push' && (
+                          <div className="mt-4 flex flex-wrap items-center gap-3">
+                            <button
+                              type="button"
+                              className={btn}
+                              disabled={busy}
+                              onClick={() => void runTeamarrTest()}
+                            >
+                              {busy ? 'Testing…' : 'Test Teamarr connection'}
+                            </button>
+                            {teamarrTest && (
+                              <span
+                                role="status"
+                                className={`text-sm ${teamarrTest.ok ? 'text-[var(--color-accent)]' : 'text-[var(--color-bad)]'}`}
+                              >
+                                {teamarrTest.text}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {group.id === 'notifications' && (
+                          <div className="mt-4 flex flex-wrap items-center gap-3">
+                            <button
+                              type="button"
+                              className={btn}
+                              disabled={busy}
+                              onClick={() => void runWebhookTest()}
+                            >
+                              {busy ? 'Testing…' : 'Send a test event'}
+                            </button>
+                            {webhookTest && (
+                              <span
+                                role="status"
+                                className={`text-sm ${webhookTest.ok ? 'text-[var(--color-accent)]' : 'text-[var(--color-bad)]'}`}
+                              >
+                                {webhookTest.text}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
 
                 {section.id === 'measurement' && <ConnectActivityPanel />}
@@ -800,7 +827,7 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
 
           <section
             id="settings-reset"
-            className={`${card} mb-5 scroll-mt-4 border-[var(--color-bad)] p-4 sm:p-6`}
+            className={`${card} mb-5 scroll-mt-32 border-[var(--color-bad)] p-4 sm:p-6`}
           >
             <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-bad)]">
               Danger Zone
