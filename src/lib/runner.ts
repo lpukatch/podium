@@ -3877,10 +3877,12 @@ export class Runner {
           this.emit({ lanes: soakLanes() });
           const verdict = cachedVideo.get(job.streamId);
           const audioExpected = !exemptAudio.has(job.streamId) || expectedAudio.has(job.streamId);
-          const language = verdict?.result.audioLanguage;
-          const preferredTrack = language
-            ? verdict?.result.audioTracks?.findIndex((track) => track.language === language)
-            : undefined;
+          const cachedProbe = verdict?.result;
+          const preferredTrack = cachedProbe?.audioTracks?.findIndex(
+            (track) =>
+              track.language === cachedProbe.audioLanguage &&
+              track.channels === cachedProbe.audioChannels,
+          );
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),

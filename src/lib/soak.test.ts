@@ -13,6 +13,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { soakStream } from './probe';
+import { SOAK_AUDIO_FILTER } from './soak-audio';
 
 const usable = process.platform !== 'win32';
 const URL_ = 'http://provider.example/live/stream.ts';
@@ -166,6 +167,94 @@ describe('soakStream', () => {
     });
     expect(failures).toEqual(['video output failed']);
     expect(result.legs).toHaveLength(1);
+  });
+
+  it.runIf(usable)('keeps video sampling after a missing audio track', async () => {
+    const ffmpeg = stub('missing-audio', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = 0:a:0 ]; then',
+      `    printf '%s\\n' "Stream map '0:a:0' matches no streams." >&2`,
+      '    exit 1',
+      '  fi',
+      'done',
+      'dd if=/dev/zero bs=72 count=13 >&3 2>/dev/null || exit 1',
+      'exec sleep 60',
+    ]);
+    const result = await soakStream(URL_, {
+      seconds: 3,
+      ffmpegPath: ffmpeg,
+      audioTrack: 0,
+      sampleVideo: true,
+      backoffMs: [0],
+    });
+    expect(result).toMatchObject({
+      drops: 0,
+      failedDials: 0,
+      unreachable: false,
+      diagnostics: {
+        audio: { kind: 'missing', track: 0, observedSeconds: 0 },
+        visual: { kind: 'freeze', seconds: 12 },
+        samplerFailed: true,
+      },
+    });
+    expect(result.legs).toHaveLength(1);
+  });
+
+  it.runIf(usable)('samples the requested alternate track from fd 4', async () => {
+    const ffmpeg = stub('alternate-audio', [
+      `printf '%s\\n' "$@" > '${argsFile}'`,
+      "printf '%s\\n' 'frame:0 pts:0 pts_time:0' 'lavfi.astats.Overall.Peak_level=-22' >&4",
+      'exec sleep 60',
+    ]);
+    const result = await soakStream(URL_, { seconds: 3, ffmpegPath: ffmpeg, audioTrack: 1 });
+    const args = readFileSync(argsFile, 'utf8').trimEnd().split('\n');
+    expect(args.slice(args.indexOf('0:a:1') - 1)).toEqual([
+      '-map',
+      '0:a:1',
+      '-af',
+      SOAK_AUDIO_FILTER,
+      '-filter_threads',
+      '1',
+      '-f',
+      'null',
+      '-',
+    ]);
+    expect(result.diagnostics?.audio).toMatchObject({
+      kind: 'audible',
+      track: 1,
+      observedSeconds: 0.1,
+    });
+  });
+
+  it
+    .runIf(usable)
+    .each([
+      'Error initializing filter',
+      'Error initializing filters',
+      '[Parsed_ametadata_3 @ 0x1] Could not open pipe:4: Invalid argument',
+    ])('does not charge filter setup to transport: %s', async (message) => {
+    const ffmpeg = stub('audio-filter-setup-fails', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = 0:a:0 ]; then',
+      `    printf '%s\\n' '${message}' >&2`,
+      '    exit 1',
+      '  fi',
+      'done',
+      'exec sleep 60',
+    ]);
+    const result = await soakStream(URL_, {
+      seconds: 3,
+      ffmpegPath: ffmpeg,
+      audioTrack: 0,
+      backoffMs: [0],
+      maxDeadConnections: 1,
+    });
+    expect(result.legs).toHaveLength(1);
+    expect(result).toMatchObject({
+      failedDials: 0,
+      unreachable: false,
+      diagnostics: { audio: { kind: 'unavailable' }, samplerFailed: true },
+    });
   });
 
   it.runIf(usable)('records a served sampled leg as a drop when the input fails', async () => {
@@ -363,6 +452,8 @@ describe('soakStream', () => {
     const args = readFileSync(argsFile, 'utf8').split('\n');
     expect(args[args.indexOf('-f') + 1]).toBe('null');
     expect(args).not.toContain('mpegts');
+    expect(args.some((arg) => arg.startsWith('0:a:'))).toBe(false);
+    expect(args).not.toContain(SOAK_AUDIO_FILTER);
   });
 
   it.runIf(usable)('counts a connection still serving at the deadline as clean', async () => {
