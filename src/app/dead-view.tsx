@@ -10,6 +10,7 @@
 import { LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DeadEntry, DeadResponse } from '@/lib/dead';
+import { AttentionInbox } from './attention-inbox';
 import { type ProbeProgress, probeChannels, probeNote } from './probe-loop';
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
@@ -74,14 +75,17 @@ function ChannelChip({ c }: { c: DeadEntry['channels'][number] }) {
 
 export function DeadView({
   onOpenChannel,
+  onOpenRanking,
   onChanged,
 }: {
   onOpenChannel?: (channelId: number, groupId: number | null) => void;
+  onOpenRanking?: () => void;
   onChanged?: () => Promise<void> | void;
 }) {
   const [data, setData] = useState<DeadResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [attentionRevision, setAttentionRevision] = useState(0);
 
   // Probing state for the channels carrying dead streams
   const [probing, setProbing] = useState(false);
@@ -117,6 +121,7 @@ export function DeadView({
       } else {
         setError(null);
         setData(body);
+        setAttentionRevision((revision) => revision + 1);
       }
     } catch {
       setError('Cannot reach Podium');
@@ -263,7 +268,7 @@ export function DeadView({
     <div className="p-5">
       <div className={`${card} p-5`}>
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-xl font-semibold">Dead</h2>
+          <h2 className="text-xl font-semibold">Needs attention</h2>
           <span className="text-sm text-[var(--color-muted)]">
             channel data as of {ago(data.fetchedAt)}
           </span>
@@ -276,9 +281,7 @@ export function DeadView({
           </button>
         </div>
         <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-          Streams whose last check came back dead or a black screen — the same verdict the channel
-          editor shows, collected across the catalogue. Dead streams are rechecked on the backoff
-          schedule, so a stream dead for many checks is waiting longer between looks on purpose.
+          Use findings to check playback, review coverage, and compare backups.
         </p>
         {data.cacheUnavailable && (
           <p className="mt-2 text-sm text-[var(--color-warn)]">
@@ -287,6 +290,12 @@ export function DeadView({
         )}
       </div>
 
+      <AttentionInbox
+        revision={attentionRevision}
+        onOpenChannel={onOpenChannel}
+        onOpenRanking={onOpenRanking}
+      />
+      <h3 className="mt-6 text-lg font-semibold">Dead stream verdicts</h3>
       {nothing ? (
         <div className={`${card} mt-4 p-5`}>
           <h3 className={heading}>Nothing is dead</h3>

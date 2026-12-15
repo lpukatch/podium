@@ -5,13 +5,14 @@
  * codec/resolution/fps, then one ffmpeg read that yields bitrate and blackness
  * together.
  *
- * There is deliberately no loop detection. Catching a looping stream means
- * watching for at least one loop period -- on the order of 120s per stream
- * against the ~1s this costs, so a full pass would take days rather than hours
- * for a failure mode far rarer than dead, black or throttled.
+ * Short probes do not look for loops. The longer soak can sample video for
+ * advisory findings while it already holds the connection.
  */
 
+import { createInterface } from 'node:readline';
 import { type ChildProcess, spawn } from 'child_process';
+import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
+import { SOAK_VISUAL_FILTER, type SoakVisual, SoakVisualMonitor } from './soak-visual';
 
 const runningChildren = new Set<ChildProcess>();
 
@@ -901,7 +902,15 @@ export interface SoakLeg {
   error: string;
 }
 
+export interface SoakDiagnostics {
+  progress?: SoakProgress;
+  visual?: SoakVisual;
+  samplerFailed?: true;
+}
+
 export interface SoakResult {
+  /** Advisory evidence. Missing fields mean that no usable telemetry arrived. */
+  diagnostics?: SoakDiagnostics;
   /** Each connection the soak made, in order. */
   legs: SoakLeg[];
   /** Total time connections were serving. */
@@ -990,6 +999,10 @@ export async function soakStream(
      * rest of the budget rediscovering it helps nobody.
      */
     maxDeadConnections?: number;
+    /** Enable visual sampling for a stream with a known video track. */
+    sampleVideo?: boolean;
+    /** Report a sanitized error when the soak falls back to transport only. */
+    onSamplerFailure?: (detail: string) => void;
     /** Waits before each reconnect. Injected by the tests to keep them quick. */
     backoffMs?: number[];
     /**
@@ -1023,6 +1036,8 @@ export async function soakStream(
     userAgent = 'VLC/3.0.14',
     ffmpegPath = 'ffmpeg',
     maxDeadConnections = 3,
+    sampleVideo = false,
+    onSamplerFailure,
     backoffMs = SOAK_BACKOFF_MS,
     minGapMs = 0,
     onConnect,
@@ -1046,8 +1061,14 @@ export async function soakStream(
   let retries = 0;
   let wasStopped = false;
   let unreachable = false;
+  let progress: SoakProgress | undefined;
+  let visual: SoakVisual | undefined;
+  let retryCopy = false;
 
   const summarise = (): SoakResult => ({
+    ...((progress || visual || retryCopy) && {
+      diagnostics: { progress, visual, ...(retryCopy && { samplerFailed: true as const }) },
+    }),
     legs,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
     drops: legs.filter((leg) => leg.dropped).length,
@@ -1062,7 +1083,7 @@ export async function soakStream(
       break;
     }
 
-    if (legs.length > 0) {
+    if (legs.length > 0 || retryCopy) {
       // Every reconnect waits first, so a provider that refuses a quick redial
       // is not charged a failure per attempt. The wait is spent against the
       // budget and still honours `stop`.
@@ -1089,12 +1110,14 @@ export async function soakStream(
 
     const startedAt = now();
     onConnect?.(startedAt);
-    const { error, stopped, ranOut } = await runSoakLeg(url, {
+    const leg = await runSoakLeg(url, {
       ms: remainingMs,
       userAgent,
       ffmpegPath,
+      sampleVideo: sampleVideo && !retryCopy,
       stop,
     });
+    const { error, stopped, ranOut } = leg;
     const heldMs = now() - startedAt;
     if (stopped) {
       // Killed on the way out, not dropped by the far end. Recording it as a
@@ -1106,12 +1129,24 @@ export async function soakStream(
       break;
     }
 
+    if (leg.retryCopy) {
+      // The decoder or sampling output can fail even if the input works.
+      // Retry transport-only after the normal gap before recording a verdict.
+      retryCopy = true;
+      onSamplerFailure?.(deadDetail(error));
+      continue;
+    }
+
     // Ours ended it, or theirs did -- and if theirs, whether anything was
     // served first. A connection still open at the deadline served however
     // briefly it ran.
     const failedDial = !ranOut && heldMs < SOAK_DIAL_FLOOR_MS;
     const dropped = !ranOut && !failedDial;
     legs.push({ startedAt, heldMs, dropped, failedDial, error: ranOut ? '' : error });
+    if (!failedDial) {
+      progress = mergeSoakProgress(progress, leg.progress);
+      if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
+    }
 
     if (ranOut) break;
 
@@ -1133,14 +1168,9 @@ export async function soakStream(
   return summarise();
 }
 
-/**
- * One connection: read the stream to nowhere until it stops or the time is up.
- *
- * A stream copy with no decoding, unlike `sampleStream` -- nothing here looks
- * at the picture, so paying to decode minutes of 1080p would be memory and CPU
- * spent to learn nothing. That also makes a soak far cheaper on the machine
- * than its duration suggests: it is a socket and a mux.
- */
+let samplingSoakVideo = false;
+
+/** Copy the transport and optionally branch one video track to the sampler. */
 function runSoakLeg(
   url: string,
   options: {
@@ -1148,15 +1178,29 @@ function runSoakLeg(
     ms: number;
     userAgent: string;
     ffmpegPath: string;
+    sampleVideo: boolean;
     stop?: (() => boolean) | undefined;
   },
-): Promise<{ error: string; stopped: boolean; ranOut: boolean }> {
+): Promise<{
+  error: string;
+  stopped: boolean;
+  ranOut: boolean;
+  progress?: SoakProgress;
+  visual?: SoakVisual;
+  retryCopy?: boolean;
+}> {
+  const visual = options.sampleVideo && !samplingSoakVideo ? new SoakVisualMonitor() : undefined;
   const args = [
     '-y',
     '-hide_banner',
     '-v',
     'error',
+    '-progress',
+    'pipe:1',
+    '-nostats',
     '-threads',
+    '1',
+    '-filter_threads',
     '1',
     ...userAgentArgs(url, options.userAgent),
     ...protocolArgs(url),
@@ -1177,26 +1221,81 @@ function runSoakLeg(
     '-f',
     'null',
     '-',
+    ...(visual
+      ? [
+          '-map',
+          '0:V:0',
+          '-vf',
+          SOAK_VISUAL_FILTER,
+          '-fps_mode',
+          'passthrough',
+          '-threads',
+          '1',
+          '-c:v',
+          'rawvideo',
+          '-f',
+          'rawvideo',
+          'pipe:3',
+        ]
+      : []),
   ];
 
-  return new Promise<{ error: string; stopped: boolean; ranOut: boolean }>((resolve) => {
+  return new Promise((resolve) => {
     // See `sampleStream` for why the path is opted out of Turbopack's tracing.
     const child = spawn(/*turbopackIgnore: true*/ options.ffmpegPath, args, {
-      stdio: ['ignore', 'ignore', 'pipe'],
+      stdio: ['ignore', 'pipe', 'pipe', visual ? 'pipe' : 'ignore'] as const,
     });
     runningChildren.add(child);
+    if (visual) {
+      samplingSoakVideo = true;
+      child.stdio[3]?.on('data', (chunk: Buffer) => visual.write(chunk));
+    }
 
+    const monitor = new SoakProgressMonitor();
+    let servedMedia = false;
+    const lines = createInterface({ input: child.stdout! });
+    lines.on('line', (line) => {
+      const match = /^out_time_us=(-?\d+)$/.exec(line);
+      if (!match) return;
+      const mediaMs = Number(match[1]) / 1_000;
+      if (mediaMs > 0) servedMedia = true;
+      monitor.sample(mediaMs, performance.now());
+    });
     let stderr = '';
     let settled = false;
     let stopped = false;
     let ranOut = false;
-    const finish = (error: string) => {
+    const finish = (error: string, failed = false) => {
       if (settled) return;
       settled = true;
       clearInterval(poll);
       clearTimeout(deadline);
+      lines.close();
       runningChildren.delete(child);
-      resolve({ error, stopped, ranOut });
+      if (visual) samplingSoakVideo = false;
+      const progress = monitor.finish(performance.now());
+      // The transport copy and sampler share an exit code. Only retry for an
+      // error specific to sampler setup, before any media was served.
+      const samplerSetupFailed =
+        /Error opening output file pipe:3\b|Stream map '0:V:0' matches no streams|Unrecognized option 'fps_mode'/i.test(
+          stderr,
+        );
+      resolve({
+        error,
+        stopped,
+        ranOut,
+        progress,
+        visual: visual?.finding,
+        retryCopy: Boolean(
+          visual &&
+            failed &&
+            !stopped &&
+            !ranOut &&
+            !servedMedia &&
+            !progress &&
+            samplerSetupFailed,
+        ),
+      });
     };
 
     // The deadline, on this process's clock. Reaching it is the clean ending:
@@ -1219,12 +1318,12 @@ function runSoakLeg(
     }, 1_000);
     poll.unref?.();
 
-    child.stderr.on('data', (chunk) => {
+    child.stderr?.on('data', (chunk) => {
       stderr += String(chunk);
       // The tail is what matters: the last thing ffmpeg said before it gave up.
       if (stderr.length > 8192) stderr = stderr.slice(-4096);
     });
     child.on('error', (err) => finish(`spawn failed: ${String(err)}`));
-    child.on('close', () => finish(stderr.trim().split('\n').at(-1)?.trim() ?? ''));
+    child.on('close', (code) => finish(stderr.trim().split('\n').at(-1)?.trim() ?? '', code !== 0));
   });
 }

@@ -136,6 +136,75 @@ describe('soakStream', () => {
     expect(result.legs[0]?.error).toContain('spawn failed');
   });
 
+  it.runIf(usable)('retries without the sampler when the video output fails', async () => {
+    const marker = join(dir, 'video-output-failed');
+    const ffmpeg = stub('video-output-fails', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = pipe:3 ]; then',
+      `    touch '${marker}'`,
+      "    printf '%s\\n' 'Error opening output file pipe:3.' 'https://provider.example/private-stream: video output failed' >&2",
+      '    exit 1',
+      '  fi',
+      'done',
+      'exec sleep 60',
+    ]);
+    const failures: string[] = [];
+    const result = await soakStream(URL_, {
+      seconds: 3,
+      ffmpegPath: ffmpeg,
+      sampleVideo: true,
+      onSamplerFailure: (detail) => failures.push(detail),
+      maxDeadConnections: 1,
+      backoffMs: [0],
+    });
+    expect(readFileSync(marker, 'utf8')).toBe('');
+    expect(result).toMatchObject({
+      drops: 0,
+      failedDials: 0,
+      unreachable: false,
+      diagnostics: { samplerFailed: true },
+    });
+    expect(failures).toEqual(['video output failed']);
+    expect(result.legs).toHaveLength(1);
+  });
+
+  it.runIf(usable)('records a served sampled leg as a drop when the input fails', async () => {
+    const ffmpeg = stub('sampled-input-drop', [
+      'printf "%s\\n" out_time_us=0',
+      'sleep 1',
+      'printf "%s\\n" out_time_us=1000000',
+      'sleep 2',
+      'printf "%s\\n" "Error during demuxing: Connection timed out" >&2',
+      'exit 1',
+    ]);
+    const result = await soakStream(URL_, {
+      seconds: 4,
+      ffmpegPath: ffmpeg,
+      sampleVideo: true,
+      backoffMs: [0],
+    });
+    expect(result.drops).toBe(1);
+    expect(result.legs).toMatchObject([{ dropped: true, failedDial: false }]);
+    expect(result.diagnostics?.progress).toBeDefined();
+    expect(result.diagnostics?.samplerFailed).toBeUndefined();
+  });
+
+  it.runIf(usable)(
+    'keeps a refused sampled dial separate from sampler setup failures',
+    async () => {
+      const result = await soakStream(URL_, {
+        seconds: 60,
+        ffmpegPath: refuses,
+        sampleVideo: true,
+        maxDeadConnections: 1,
+        backoffMs: [0],
+      });
+      expect(result).toMatchObject({ failedDials: 1, drops: 0, unreachable: true });
+      expect(result.legs).toMatchObject([{ failedDial: true }]);
+      expect(result.diagnostics?.samplerFailed).toBeUndefined();
+    },
+  );
+
   it.runIf(usable)('stops between connections when told to', async () => {
     let calls = 0;
     const result = await soakStream(URL_, {

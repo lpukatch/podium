@@ -44,7 +44,7 @@ import {
   passFailureReason,
 } from './pass-reliability';
 import type { PrimaryState } from './primary-retention';
-import type { ProbeResult, SoakResult } from './probe';
+import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
 import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
 import type { Leg, StabilityRecord } from './stability';
 import { pickBestVariant, type VariantVerdict, verdictStatus } from './variants';
@@ -649,6 +649,12 @@ CREATE TABLE IF NOT EXISTS soak_results (
     unreachable  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS soak_results_completed_at ON soak_results (completed_at);
+CREATE TABLE IF NOT EXISTS attention_holds (
+    channel_key TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    until       INTEGER,
+    PRIMARY KEY (channel_key, kind)
+);
 CREATE INDEX IF NOT EXISTS stream_legs_ended_at ON stream_legs (ended_at);
 
 -- Dispatcharr's own account of a stream failure, between webhook and ledger.
@@ -789,6 +795,7 @@ export interface StoredSoakRequest extends SoakRequest {
 
 /** The last fully completed active soak for a stream. */
 export interface StoredSoakResult {
+  diagnostics?: SoakDiagnostics;
   streamId: number;
   completedAt: number;
   heldMs: number;
@@ -1630,6 +1637,7 @@ export class Store {
         // NULL is the truth for every request queued before a per-request
         // length existed: they all meant "whatever PODIUM_SOAK_SECONDS says".
         ['soak_requests', 'seconds INTEGER'],
+        ['soak_results', 'diagnostics TEXT'],
         // Rules Podium itself last generated, kept separate from the merged
         // ruleset so stale-rule pruning never treats hand-written rules as its own.
         ['teamarr_rules', "generated TEXT NOT NULL DEFAULT '[]'"],
@@ -4189,18 +4197,40 @@ export class Store {
     return cleared;
   }
 
+  attentionHolds(now: number): Map<string, { until: number | null }> {
+    const rows = this.sql(
+      'SELECT channel_key, kind, until FROM attention_holds WHERE until IS NULL OR until > ?',
+    ).all(now) as Array<{ channel_key: string; kind: string; until: number | null }>;
+    return new Map(rows.map((row) => [`${row.channel_key}:${row.kind}`, { until: row.until }]));
+  }
+
+  updateAttentionHold(channelKey: string, kind: string, until: number | null | undefined): void {
+    if (until === undefined) {
+      this.sql('DELETE FROM attention_holds WHERE channel_key = ? AND kind = ?').run(
+        channelKey,
+        kind,
+      );
+      return;
+    }
+    this.sql(
+      `INSERT INTO attention_holds (channel_key, kind, until) VALUES (?, ?, ?)
+       ON CONFLICT(channel_key, kind) DO UPDATE SET until = excluded.until`,
+    ).run(channelKey, kind, until);
+  }
+
   /** Save the display summary for a soak that was allowed to finish. */
   recordSoakResult(streamId: number, result: SoakResult): void {
     this.sql(
       `INSERT INTO soak_results
-         (stream_id, completed_at, held_ms, drops, failed_dials, unreachable)
-       VALUES (?, ?, ?, ?, ?, ?)
+         (stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(stream_id) DO UPDATE SET
          completed_at = excluded.completed_at,
          held_ms = excluded.held_ms,
          drops = excluded.drops,
          failed_dials = excluded.failed_dials,
-         unreachable = excluded.unreachable`,
+         unreachable = excluded.unreachable,
+         diagnostics = excluded.diagnostics`,
     ).run(
       streamId,
       Date.now(),
@@ -4208,6 +4238,7 @@ export class Store {
       result.drops,
       result.failedDials,
       result.unreachable ? 1 : 0,
+      result.diagnostics ? JSON.stringify(result.diagnostics) : null,
     );
   }
 
@@ -4220,7 +4251,7 @@ export class Store {
       const holes = chunk.map(() => '?').join(',');
       const rows = this.db
         .prepare(
-          `SELECT stream_id, completed_at, held_ms, drops, failed_dials, unreachable
+          `SELECT stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics
              FROM soak_results WHERE stream_id IN (${holes})`,
         )
         .all(...chunk) as Array<{
@@ -4230,6 +4261,7 @@ export class Store {
         drops: number;
         failed_dials: number;
         unreachable: number;
+        diagnostics: string | null;
       }>;
       for (const row of rows) {
         out.set(row.stream_id, {
@@ -4239,6 +4271,7 @@ export class Store {
           drops: row.drops,
           failedDials: row.failed_dials,
           unreachable: Boolean(row.unreachable),
+          ...(row.diagnostics && { diagnostics: JSON.parse(row.diagnostics) as SoakDiagnostics }),
         });
       }
     }

@@ -6,6 +6,9 @@ import type { DeadResponse } from '@/lib/dead';
 import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/palette-search';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
+import { describeSoakProgress } from '@/lib/soak-progress';
+import { describeSoakVisual } from '@/lib/soak-visual';
+import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
 import { CheckPanel } from './check-panel';
@@ -134,13 +137,7 @@ interface StreamRow {
   lastHeight: number | null;
   lastBitrateKbps: number | null;
   lastBlack: boolean | null;
-  lastSoak: {
-    completedAt: number;
-    heldMs: number;
-    drops: number;
-    failedDials: number;
-    unreachable: boolean;
-  } | null;
+  lastSoak: StoredSoakResult | null;
 }
 
 interface Preview {
@@ -272,7 +269,7 @@ const chip = (on: boolean) =>
 const TAB_LABELS: Record<Tab, string> = {
   groups: 'Groups',
   all: 'All channels',
-  dead: 'Dead streams',
+  dead: 'Needs attention',
   rules: 'Name rules',
   progress: 'Progress',
   stats: 'Stats',
@@ -1429,6 +1426,9 @@ export default function Page() {
             {tab === 'dead' && (
               <DeadView
                 onOpenChannel={openDeadChannel}
+                onOpenRanking={() =>
+                  navigate({ tab: 'settings', section: 'ordering', channel: null })
+                }
                 onChanged={async () => {
                   setDeadSummary(null);
                   await load();
@@ -3273,11 +3273,24 @@ function StreamList({
                           ? 'soak would not connect'
                           : r.lastSoak.drops > 0
                             ? `soak ${r.lastSoak.drops} drop${r.lastSoak.drops === 1 ? '' : 's'} in ${Math.round(r.lastSoak.heldMs / 1000)}s`
-                            : `soak held ${Math.round(r.lastSoak.heldMs / 1000)}s clean`}
+                            : `soak held ${Math.round(r.lastSoak.heldMs / 1000)}s without a drop`}
                         {r.lastSoak.failedDials > 0
                           ? ` · ${r.lastSoak.failedDials} reconnect${r.lastSoak.failedDials === 1 ? '' : 's'} refused`
                           : ''}
                         {` · soaked ${since(r.lastSoak.completedAt)}`}
+                        <span className="block">
+                          {r.lastSoak.diagnostics?.progress
+                            ? describeSoakProgress(r.lastSoak.diagnostics.progress)
+                            : 'Media progress unavailable'}
+                        </span>
+                        {r.lastSoak.diagnostics?.visual && (
+                          <span className="block">
+                            {describeSoakVisual(r.lastSoak.diagnostics.visual)}
+                          </span>
+                        )}
+                        {r.lastSoak.diagnostics?.samplerFailed && (
+                          <span className="block">Video sampling unavailable</span>
+                        )}
                       </span>
                     )}
                   </span>
