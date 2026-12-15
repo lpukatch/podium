@@ -1,0 +1,37 @@
+const fills = {
+  good: 'bg-[var(--color-accent)]',
+  bad: 'bg-[var(--color-bad)]',
+  warn: 'bg-[var(--color-warn)]',
+  ink: 'bg-[var(--color-ink)]',
+  muted: 'bg-[var(--color-muted)]',
+  soft: 'bg-[var(--color-muted)]/55',
+} as const;
+
+export type BarTone = keyof typeof fills;
+
+// Each chart keeps its labels and values in the surrounding markup.
+export function SummaryBar({
+  total,
+  segments,
+}: {
+  total: number;
+  segments: ReadonlyArray<{ count: number; tone: BarTone }>;
+}) {
+  if (total <= 0) return null;
+  return (
+    <div
+      aria-hidden="true"
+      className="flex h-2 overflow-hidden rounded-full bg-[var(--color-line)]"
+    >
+      {segments.map(({ count, tone }) =>
+        count > 0 ? (
+          <span key={tone} className={fills[tone]} style={{ width: `${(count / total) * 100}%` }} />
+        ) : null,
+      )}
+    </div>
+  );
+}
+
+export function BarSwatch({ tone }: { tone: BarTone }) {
+  return <span aria-hidden="true" className={`size-2 shrink-0 rounded-sm ${fills[tone]}`} />;
+}

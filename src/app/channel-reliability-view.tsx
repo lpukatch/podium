@@ -9,6 +9,7 @@ import {
   type ReliabilityFilter,
 } from '@/lib/channel-reliability';
 import { DEFAULT_CHANNEL_VIEW, writeChannelView } from '@/lib/channel-view';
+import { type BarTone, SummaryBar } from './summary-bar';
 
 export function useChannelReliability(active: boolean) {
   const [report, setReport] = useState<ChannelReliabilityReport | null>(null);
@@ -45,6 +46,11 @@ export function useChannelReliability(active: boolean) {
 }
 
 const hours = (ms: number) => `${Math.round(ms / 3_600_000)}h`;
+const stateTones: Partial<Record<keyof typeof RELIABILITY_STATES, BarTone>> = {
+  healthy: 'good',
+  failed: 'bad',
+  degraded: 'warn',
+};
 
 export function ChannelReliabilityView() {
   const { report, error } = useChannelReliability(true);
@@ -55,26 +61,27 @@ export function ChannelReliabilityView() {
   );
   const primaries = eligible.filter((row) => row.hasPrimary).length;
   const measuredPrimaries = eligible.filter((row) => row.measuredPrimary).length;
-  const countLink = (
-    filter: ReliabilityFilter,
-    label: string,
-    total: number,
-    description: string,
-  ) => {
+  const filterHref = (filter: ReliabilityFilter) => {
     const params = new URLSearchParams('tab=all');
     writeChannelView(params, { ...DEFAULT_CHANNEL_VIEW, reliability: filter, showDisabled: true });
+    return `?${params}`;
+  };
+  const metricLink = (filter: keyof typeof RELIABILITY_METRICS, total: number, basis: string) => {
     const count = rows.filter((row) => matchesReliability(row, filter)).length;
     return (
       <a
         key={filter}
-        href={`?${params}`}
-        className="rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)] p-4 hover:border-[var(--color-accent)]"
+        href={filterHref(filter)}
+        className="space-y-2 rounded-lg p-3 hover:bg-[var(--color-accent-soft)] focus-visible:outline-[var(--color-accent)]"
       >
-        <span className="block text-sm font-medium">{label}</span>
-        <span className="block text-lg font-semibold tabular-nums">
-          {count.toLocaleString()} / {total.toLocaleString()}
-        </span>
-        <span className="block text-xs text-[var(--color-muted)]">{description}</span>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm">
+          <span className="font-medium">{RELIABILITY_METRICS[filter]}</span>
+          <span className="tabular-nums">
+            {count.toLocaleString()} / {total.toLocaleString()}
+          </span>
+        </div>
+        <SummaryBar total={total} segments={[{ count, tone: 'good' }]} />
+        <p className="text-xs text-[var(--color-muted)]">{basis}</p>
       </a>
     );
   };
@@ -95,55 +102,57 @@ export function ChannelReliabilityView() {
             Channel list last loaded on {new Date(report.catalogueFetchedAt).toLocaleString()}.
             {report.verdictCatalogueAt === null && ' No saved record of stream assignments yet.'}
           </p>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-            {countLink(
-              'healthy-primary',
-              RELIABILITY_METRICS['healthy-primary'],
-              primaries,
-              'Of channels with a first-choice stream',
-            )}
-            {countLink(
-              'multi-provider',
-              RELIABILITY_METRICS['multi-provider'],
-              eligible.length,
-              'Of channels Podium can check',
-            )}
-            {countLink(
-              'single-feed',
-              RELIABILITY_METRICS['single-feed'],
-              eligible.length,
-              'Of channels Podium can check',
-            )}
-            {countLink(
-              'unmeasured',
-              RELIABILITY_METRICS.unmeasured,
-              eligible.length,
-              'Of channels Podium can check',
-            )}
-            {countLink(
-              'fresh-primary',
-              RELIABILITY_METRICS['fresh-primary'],
-              measuredPrimaries,
-              `Last ${hours(report.freshnessMs)} · of first-choice streams with a check result`,
-            )}
-            {countLink(
-              'long-check',
-              RELIABILITY_METRICS['long-check'],
-              primaries,
-              `Last ${hours(report.longCheckMaxAgeMs)} · of all first-choice streams`,
-            )}
-          </div>
-          <h2 className="font-semibold">Channel states</h2>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {Object.entries(RELIABILITY_STATES).map(([filter, label]) =>
-              countLink(
-                filter as keyof typeof RELIABILITY_STATES,
-                label,
-                rows.length,
-                'Of all channels in the saved list',
-              ),
-            )}
-          </div>
+          <section className="rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)] p-4">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+              <h2 className="font-semibold">Channel states</h2>
+              <p className="text-sm text-[var(--color-muted)]">
+                {rows.length.toLocaleString()} channels total
+              </p>
+            </div>
+            <ul className="mt-2 grid gap-x-4 sm:grid-cols-2">
+              {(Object.keys(RELIABILITY_STATES) as Array<keyof typeof RELIABILITY_STATES>).map(
+                (state) => {
+                  const count = rows.filter((row) => row.state === state).length;
+                  return (
+                    <li key={state}>
+                      <a
+                        href={filterHref(state)}
+                        className="block space-y-1 rounded-lg px-2 py-1.5 hover:bg-[var(--color-accent-soft)] focus-visible:outline-[var(--color-accent)]"
+                      >
+                        <div className="flex justify-between gap-2 text-sm">
+                          <span>{RELIABILITY_STATES[state]}</span>
+                          <strong className="tabular-nums">{count.toLocaleString()}</strong>
+                        </div>
+                        <SummaryBar
+                          total={rows.length}
+                          segments={[{ count, tone: stateTones[state] ?? 'muted' }]}
+                        />
+                      </a>
+                    </li>
+                  );
+                },
+              )}
+            </ul>
+          </section>
+          <section className="rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)] p-4">
+            <h2 className="font-semibold">Coverage and recent checks</h2>
+            <div className="mt-1 grid sm:grid-cols-2 lg:grid-cols-3">
+              {metricLink('healthy-primary', primaries, 'Channels with a first choice')}
+              {metricLink('multi-provider', eligible.length, 'Checkable channels')}
+              {metricLink('single-feed', eligible.length, 'Checkable channels')}
+              {metricLink('unmeasured', eligible.length, 'Checkable channels')}
+              {metricLink(
+                'fresh-primary',
+                measuredPrimaries,
+                `Last ${hours(report.freshnessMs)} · checked first choices`,
+              )}
+              {metricLink(
+                'long-check',
+                primaries,
+                `Last ${hours(report.longCheckMaxAgeMs)} · all first choices`,
+              )}
+            </div>
+          </section>
         </>
       )}
     </section>
