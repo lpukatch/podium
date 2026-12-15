@@ -911,6 +911,7 @@ export interface SoakLeg {
 }
 
 export interface SoakDiagnostics {
+  selection?: { reason: string; scheduledSeconds: number };
   audio?: SoakAudio;
   blackout?: SoakBlackout;
   progress?: SoakProgress;

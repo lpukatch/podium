@@ -88,6 +88,27 @@ describe('the soak queue', () => {
     expect(store.queueSoaks([])).toBe(0);
     expect(store.clearSoaks([])).toBe(0);
   });
+
+  it('coalesces reports, never guesses an unknown stream, and reflects cancellation', () => {
+    const unknown = store.reportPlayback({ channelId: 10, streamId: null, symptom: 'looping' });
+    expect(store.pendingSoaks()).toEqual([]);
+    store.queueSoaks([{ streamId: 20, seconds: 60 }], 'sweep');
+    const report = { channelId: 10, streamId: 20, symptom: 'looping' } as const;
+    const known = store.reportPlayback(report);
+    expect(store.reportPlayback(report)).toBe(known);
+    expect(store.pendingSoaks(10, { excludeSweep: true })).toMatchObject([
+      { streamId: 20, source: 'diagnostic', seconds: 240 },
+    ]);
+    expect(store.playbackReports(10)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: unknown, status: 'suggested' }),
+        expect.objectContaining({ id: known, status: 'queued', occurrences: 2 }),
+      ]),
+    );
+    store.clearSoaks([20]);
+    store.queueSoaks([{ streamId: 20 }]);
+    expect(store.playbackReports(10).find((item) => item.id === known)?.status).toBe('cleared');
+  });
 });
 
 describe('a baseline run', () => {

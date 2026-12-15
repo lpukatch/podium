@@ -136,6 +136,29 @@ describe('soaksThatFit', () => {
 describe('planSoaks', () => {
   const base = { maxPerChannel: 3, maxAgeMs: 14 * DAY, now: NOW, limit: 10 };
 
+  it('prioritizes a new primary despite recent watching and reserves a routine slot', () => {
+    expect(
+      planSoaks({
+        ...base,
+        now: 0,
+        candidates: [
+          { streamId: 1, channelId: 1, slot: 0, reason: 'Primary without a backup' },
+          {
+            streamId: 2,
+            channelId: 2,
+            slot: 0,
+            reason: 'Recently promoted primary',
+            promotedAt: 1,
+          },
+          { streamId: 3, channelId: 3, slot: 1, reason: 'First backup' },
+          { streamId: 4, channelId: 4, slot: 2, reason: 'Routine coverage' },
+          { streamId: 5, channelId: 5, slot: 1, reason: 'First backup' },
+        ],
+        records: new Map([[2, record({ streamId: 2, lastSeenAt: 1 })]]),
+      }),
+    ).toEqual([2, 1, 3, 4, 5]);
+  });
+
   it('prefers a stream nothing is known about', () => {
     const plan = planSoaks({
       ...base,

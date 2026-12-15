@@ -76,6 +76,10 @@ import {
   minutesLeftInWindow,
   oneRoundBudgetMs,
   planSoaks,
+  SCREENING_SOAK_SECONDS,
+  SOAK_REASONS,
+  type SoakCandidate,
+  type SoakReason,
   soakLimits,
   soakWindowOpen,
   takePerLane,
@@ -3611,7 +3615,13 @@ export class Runner {
     );
 
     // The rest before each soak comes out of the round, so it is counted in.
-    const rounds = generous ? Math.floor(budgetMs / (soakSeconds * 1_000 + cooldownMs)) : 1;
+    const screeningSeconds = Math.min(SCREENING_SOAK_SECONDS, soakSeconds);
+    const rounds = generous
+      ? Math.max(
+          Math.floor(budgetMs / (soakSeconds * 1_000 + cooldownMs)),
+          Number(windowOpen && budgetMs >= screeningSeconds * 1_000 + cooldownMs),
+        )
+      : 1;
     const quotas = laneQuotas(gentle, rounds);
     const capacity = [...quotas.values()].reduce((sum, n) => sum + n, 0);
     if (capacity <= 0) return none;
@@ -3647,22 +3657,75 @@ export class Runner {
     const due = requested.filter((row) => !blocked.has(row.streamId));
     const asked = new Set(requested.map((row) => row.streamId));
     const wanted = due.map((row) => row.streamId);
+    const requestFor = new Map(due.map((row) => [row.streamId, row]));
+    const plannedReasons = new Map<number, SoakReason>();
+    const screening = new Set<number>();
     if (windowOpen) {
       try {
-        const catalogue = store.catalogue().rows;
+        const maxDepth = Math.max(0, config.PODIUM_SOAK_MAX_PER_CHANNEL);
+        const catalogue = store
+          .catalogue()
+          .rows.filter(
+            (row) =>
+              !asked.has(row.streamId) &&
+              !blocked.has(row.streamId) &&
+              (maxDepth === 0 || row.slot < maxDepth),
+          );
+        const now = Date.now();
+        const lastSoaks = store.soakResults(catalogue.map((row) => row.streamId));
+        const promotions = store.recentPrimaryChanges(now - 24 * 60 * 60_000);
+        const upcoming = nextProgrammeStarts(context.epgRows as never[], new Date(now)).nextLive;
+        const live = new Map((context.channels ?? []).map((channel) => [channel.id, channel]));
+        const records = store.stabilityRecords();
+        const candidates = new Map<number, SoakCandidate>();
+        for (const row of catalogue) {
+          const channel = live.get(row.channelId);
+          const recent = promotions.get(row.channelId);
+          const lastSoakAt = lastSoaks.get(row.streamId)?.completedAt;
+          const promotedAt =
+            row.slot === 0 && recent?.streamId === row.streamId ? recent.at : undefined;
+          const record = records.get(row.streamId);
+          const event = upcoming.get(channel?.tvgId ?? '');
+          const reason: SoakReason =
+            promotedAt && promotedAt > (lastSoakAt ?? 0)
+              ? 'Recently promoted primary'
+              : row.slot === 0 && record && (record.breaks > 0 || record.stalls > 0)
+                ? 'Reliability problems on primary'
+                : row.slot === 0 && channel?.streams.length === 1
+                  ? 'Primary without a backup'
+                  : row.slot <= 1 && event !== undefined && event - now <= 2 * 60 * 60_000
+                    ? 'Upcoming live event'
+                    : row.slot === 1
+                      ? 'First backup'
+                      : 'Routine coverage';
+          const previous = candidates.get(row.streamId);
+          if (
+            previous?.reason &&
+            SOAK_REASONS.indexOf(previous.reason) <= SOAK_REASONS.indexOf(reason)
+          ) {
+            continue;
+          }
+          candidates.set(row.streamId, { ...row, lastSoakAt, promotedAt, reason });
+        }
+        const fitting = [...candidates.values()].filter(
+          (row) =>
+            budgetMs >= (row.slot === 0 ? soakSeconds : screeningSeconds) * 1_000 + cooldownMs,
+        );
         const planned = planSoaks({
-          candidates: catalogue
-            .filter((row) => !asked.has(row.streamId) && !blocked.has(row.streamId))
-            .map((row) => ({ streamId: row.streamId, channelId: row.channelId, slot: row.slot })),
-          records: store.stabilityRecords(),
-          maxPerChannel: Math.max(0, config.PODIUM_SOAK_MAX_PER_CHANNEL),
+          candidates: fitting,
+          records,
+          maxPerChannel: maxDepth,
           maxAgeMs: Math.max(0, config.PODIUM_SOAK_MAX_AGE_MS),
-          now: Date.now(),
-          // Generous on purpose: the per-lane cut below decides what runs, and
-          // a planner capped at the total would hand it one account's streams.
-          limit: capacity * 4,
+          now,
+          // The per-lane cut decides what runs; a global cap can fill with
+          // one provider's streams and leave the other lanes empty.
+          limit: fitting.length,
         });
+        for (const id of planned) plannedReasons.set(id, candidates.get(id)!.reason!);
         wanted.push(...planned);
+        for (const id of planned) {
+          if (candidates.get(id)!.slot > 0) screening.add(id);
+        }
       } catch (error) {
         // The sweep is the optional half. A catalogue or ledger that cannot be
         // read leaves the requested soaks to run on their own.
@@ -3678,6 +3741,7 @@ export class Runner {
     for (const row of requested) {
       if (row.seconds && row.seconds > 0) secondsFor.set(row.streamId, Math.max(10, row.seconds));
     }
+    for (const id of screening) secondsFor.set(id, screeningSeconds);
 
     // Requests that can never run: the stream is gone from Dispatcharr, or its
     // account has been deactivated. Left queued they would be read every pass
@@ -3700,6 +3764,7 @@ export class Runner {
           if (canJudge && asked.has(streamId)) orphaned.push(streamId);
           continue;
         }
+        if ((secondsFor.get(streamId) ?? soakSeconds) * 1000 + cooldownMs > budgetMs) continue;
         const menu =
           logins.length > 0
             ? buildVariants(stream.url, logins)
@@ -3804,7 +3869,7 @@ export class Runner {
     };
 
     const label = windowOpen ? ' (inside the soak window)' : urgent ? ' (baseline run)' : '';
-    log(`soaking ${jobs.length} stream(s) at ${soakSeconds}s each${label}`);
+    log(`soaking ${jobs.length} stream(s)${label}`);
     this.emit({
       phase: 'soaking',
       soaked: 0,
@@ -3852,6 +3917,12 @@ export class Runner {
           // better skipped than truncated into a leg that reads as a drop. The
           // rest before dialling is part of what has to fit.
           const jobSeconds = secondsFor.get(job.streamId) ?? soakSeconds;
+          const request = requestFor.get(job.streamId);
+          const reason = request
+            ? request.source === 'diagnostic'
+              ? 'Playback problem report'
+              : 'Operator request'
+            : (plannedReasons.get(job.streamId) ?? 'Routine coverage');
           const left = deadline - Date.now();
           if (left < jobSeconds * 1_000 + cooldownMs) return skipped;
 
@@ -3877,7 +3948,7 @@ export class Runner {
             soakCurrent.set(laneId, inflight);
           }
           const name = streamById.get(job.streamId)?.name ?? `#${job.streamId}`;
-          inflight.set(job.streamId, name);
+          inflight.set(job.streamId, `${name} · ${reason} · ${jobSeconds}s`);
           this.emit({ lanes: soakLanes() });
           const verdict = cachedVideo.get(job.streamId);
           const audioExpected = !exemptAudio.has(job.streamId) || expectedAudio.has(job.streamId);
@@ -3885,6 +3956,7 @@ export class Runner {
           const preferredTrack = language
             ? verdict?.result.audioTracks?.findIndex((track) => track.language === language)
             : undefined;
+          if (request) store.markSoakRunning(request, true);
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),
@@ -3902,6 +3974,8 @@ export class Runner {
             // getting the connections back. An account that trips the kick
             // detector is let go of the same way.
             stop: () => abort.aborted || kicks.tripped(job.providerId),
+          }).finally(() => {
+            if (request) store.markSoakRunning(request, false);
           });
           inflight.delete(job.streamId);
 
@@ -3982,10 +4056,26 @@ export class Runner {
           // again. Now a restart loses only what was still in flight.
           const spend = !result.stopped;
           try {
-            store.recordLegs(jobLegs);
+            if (request?.source !== 'diagnostic') {
+              store.recordLegs(
+                screening.has(job.streamId)
+                  ? jobLegs.filter((leg) => leg.ended === 'dropped')
+                  : jobLegs,
+              );
+            }
             if (spend) {
-              store.recordSoakResult(job.streamId, { ...result, drops: recordedDrops });
-              store.clearSoaks([job.streamId]);
+              store.finishSoak(
+                job.streamId,
+                {
+                  ...result,
+                  drops: recordedDrops,
+                  diagnostics: {
+                    ...result.diagnostics,
+                    selection: { reason, scheduledSeconds: jobSeconds },
+                  },
+                },
+                request,
+              );
             }
           } catch (error) {
             log(`could not record the soak of ${name}: ${errorText(error)}`);
@@ -4014,7 +4104,7 @@ export class Runner {
             lanes: soakLanes(),
             // Named rather than only counted: on a run measured in hours, the
             // question somebody actually has is "what is it doing right now".
-            message: `${name}: ${describeSoak(reported)}`,
+            message: `${name} (${reason}, ${jobSeconds}s planned): ${describeSoak(reported)}`,
           });
           return result;
         },
