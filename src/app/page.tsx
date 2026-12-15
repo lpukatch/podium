@@ -2,6 +2,13 @@
 
 import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  CHANNEL_VIEW_KEYS,
+  type ChannelView,
+  DEFAULT_CHANNEL_VIEW,
+  readChannelView,
+  writeChannelView,
+} from '@/lib/channel-view';
 import type { DeadResponse } from '@/lib/dead';
 import { DISPATCHARR_SETUP } from '@/lib/dispatcharr-setup';
 import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/palette-search';
@@ -22,6 +29,7 @@ import { ProgressView } from './progress-view';
 import { ProviderGroupFilterEditor } from './provider-group-filter';
 import { QualityView } from './quality-view';
 import { RankingPreview } from './ranking-preview';
+import { SavedChannelViews } from './saved-channel-views';
 import { SettingsView } from './settings-view';
 import { StatsView } from './stats-view';
 import { StreamGroupsView } from './stream-groups-view';
@@ -32,7 +40,6 @@ import { WorkerStatus } from './worker-status';
 type Mode = 'always' | 'never' | 'after_epg_start' | 'assigned';
 type Tab = keyof typeof TAB_LABELS;
 type SettingsSection = 'general' | 'ordering' | 'stream-groups' | 'name-noise' | 'backup';
-type ChanFilter = 'all' | 'regex' | 'nomatch' | 'dead';
 
 interface PolicyPatch {
   pattern?: string;
@@ -425,7 +432,7 @@ export default function Page() {
   const [paletteQuery, setPaletteQuery] = useState<string | null>(null);
   const [channelAction, setChannelAction] = useState<{ target: ChannelAction } | null>(null);
   const [filter, setFilter] = useState('');
-  const [chanFilter, setChanFilter] = useState<ChanFilter>('all');
+  const [channelView, setChannelView] = useState<ChannelView | null>(DEFAULT_CHANNEL_VIEW);
   const [showDisabled, setShowDisabled] = useState(false);
   // Dead streams with their channel attribution, for the Dead chip and the
   // Dead tab. Fetched on demand -- see the effect below -- because it joins
@@ -525,6 +532,8 @@ export default function Page() {
   // alias box never triggers a Next navigation.
   const applyUrl = useCallback((params: URLSearchParams) => {
     setTab(tabFromUrl(params));
+    setChannelView(readChannelView(params));
+    setShowAllChannels(false);
     const s = params.get('section');
     setSection(isSettingsSection(s) ? s : 'general');
     const g = Number(params.get('group'));
@@ -583,6 +592,13 @@ export default function Page() {
       const params = new URLSearchParams();
       const t = next.tab ?? tab;
       if (t !== DEFAULT_TAB) params.set('tab', t);
+      if (t === 'all' && tab === 'all') {
+        const current = new URLSearchParams(window.location.search);
+        for (const key of CHANNEL_VIEW_KEYS) {
+          const value = current.get(key);
+          if (value !== null) params.set(key, value);
+        }
+      }
       // Another tab starts Settings back at the top rather than wherever it
       // was left, which is what a link to ?tab=settings would do too.
       const s = next.section ?? (next.tab === undefined ? section : 'general');
@@ -595,6 +611,10 @@ export default function Page() {
       const qs = params.toString();
       window.history.pushState(null, '', qs ? `?${qs}` : window.location.pathname);
       if (next.tab !== undefined) setTab(next.tab);
+      if (t === 'all' && tab !== 'all') {
+        setChannelView(DEFAULT_CHANNEL_VIEW);
+        setShowAllChannels(false);
+      }
       setSection(s);
       if (next.group !== undefined) setGroupId(next.group);
       if (next.channel !== undefined) setChannelId(next.channel);
@@ -603,6 +623,15 @@ export default function Page() {
     },
     [tab, section, groupId, channelId],
   );
+
+  const changeChannelView = (view: ChannelView, replace = false) => {
+    const url = new URL(window.location.href);
+    writeChannelView(url.searchParams, view);
+    if (replace) window.history.replaceState(window.history.state, '', url);
+    else window.history.pushState(null, '', url);
+    setChannelView(view);
+    setShowAllChannels(false);
+  };
 
   // A deep link to Backup should not leave its selected tab outside the
   // narrow settings strip. Keep the page's vertical position unchanged.
@@ -1141,24 +1170,40 @@ export default function Page() {
   );
 
   const allChannels = useMemo(() => {
-    const out: Array<ChannelRow & { groupName: string; groupId: number; groupMode: Mode }> = [];
+    if (!channelView) return [];
+    const { filter, group, backups, query, sort, showDisabled } = channelView;
+    const out: Array<ChannelRow & { groupName: string; groupId: number | null; groupMode: Mode }> =
+      [];
     for (const g of groups) {
       if (!showDisabled && g.mode === 'never') continue;
+      if (group !== null && group !== g.id) continue;
       for (const c of g.rows) {
         out.push({ ...c, groupName: g.name, groupId: g.id, groupMode: g.mode });
       }
     }
+    if (group === null || group === 'ungrouped') {
+      for (const c of ungrouped)
+        out.push({ ...c, groupName: 'Ungrouped', groupId: null, groupMode: 'always' });
+    }
+    const text = query.trim().toLowerCase();
     return out
       .filter((c) => {
-        if (chanFilter === 'regex') return c.regexCount > 0;
-        if (chanFilter === 'nomatch')
-          return c.groupMode !== 'never' && c.hasRule && c.matched === 0;
-        if (chanFilter === 'dead') return deadFirstIds.has(c.id);
+        if (backups !== null && Math.max(0, c.assigned - 1) !== backups) return false;
+        if (text && !c.name.toLowerCase().includes(text)) return false;
+        if (filter === 'regex') return c.regexCount > 0;
+        if (filter === 'nomatch') return c.groupMode !== 'never' && c.hasRule && c.matched === 0;
+        if (filter === 'dead') return deadFirstIds.has(c.id);
         return true;
       })
-      .filter((c) => !filter || c.name.toLowerCase().includes(filter.toLowerCase()))
-      .sort((a, b) => a.name.localeCompare(b.name));
-  }, [groups, chanFilter, filter, showDisabled, deadFirstIds]);
+      .sort((a, b) => {
+        if (sort === 'assigned-desc' && a.assigned !== b.assigned) return b.assigned - a.assigned;
+        const byName = a.name.localeCompare(b.name);
+        return (sort === 'name-desc' ? -byName : byName) || a.id - b.id;
+      });
+  }, [groups, ungrouped, channelView, deadFirstIds]);
+
+  const viewGroup = channelView?.group;
+  const missingViewGroup = typeof viewGroup === 'number' && !groups.some((g) => g.id === viewGroup);
 
   const totals = useMemo(() => {
     const active = groups.filter((g) => g.mode !== 'never');
@@ -1179,21 +1224,21 @@ export default function Page() {
   // named for what it lists -- channels whose first stream is dead -- because
   // a bare "Dead" sat one row under the Dead tab and read as the same thing.
   const chanChips = useMemo(() => {
-    const chips: Array<[ChanFilter, string]> = [
+    const chips: Array<[ChannelView['filter'], string]> = [
       ['all', 'All'],
       ['nomatch', 'No match'],
     ];
-    if (totals.regex > 0 || chanFilter === 'regex') {
+    if (totals.regex > 0 || channelView?.filter === 'regex') {
       chips.push(['regex', `Legacy regex (${totals.regex})`]);
     }
-    if (deadSummary) {
+    if (deadSummary || channelView?.filter === 'dead') {
       chips.push([
         'dead',
         deadFirstIds.size > 0 ? `Dead first (${deadFirstIds.size})` : 'Dead first',
       ]);
     }
     return chips;
-  }, [deadSummary, deadFirstIds, totals.regex, chanFilter]);
+  }, [deadSummary, deadFirstIds, totals.regex, channelView?.filter]);
 
   const unifiedRows = useMemo(() => {
     if (!preview) return [];
@@ -1826,7 +1871,19 @@ export default function Page() {
               </div>
             )}
 
-            {tab === 'all' && (
+            {tab === 'all' && !channelView && (
+              <div className="space-y-3 p-5">
+                <p role="status">This link contains unsupported channel filters.</p>
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => changeChannelView(DEFAULT_CHANNEL_VIEW)}
+                >
+                  Clear filters
+                </button>
+              </div>
+            )}
+            {tab === 'all' && channelView && (
               <>
                 <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)] p-4">
                   <div className="flex flex-wrap gap-2">
@@ -1834,8 +1891,9 @@ export default function Page() {
                       <button
                         type="button"
                         key={v}
-                        onClick={() => setChanFilter(v)}
-                        className={chip(chanFilter === v)}
+                        onClick={() => changeChannelView({ ...channelView, filter: v })}
+                        aria-pressed={channelView.filter === v}
+                        className={chip(channelView.filter === v)}
                       >
                         {label}
                       </button>
@@ -1843,21 +1901,100 @@ export default function Page() {
                   </div>
                   <div className="mt-3 flex items-center gap-3">
                     <input
-                      value={filter}
-                      onChange={(e) => setFilter(e.target.value)}
+                      value={channelView.query}
+                      onChange={(e) =>
+                        changeChannelView({ ...channelView, query: e.target.value }, true)
+                      }
+                      aria-label="Filter channels"
                       placeholder="Filter channels…"
                       className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
                     />
                     <label className="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-[var(--color-muted)]">
                       <input
                         type="checkbox"
-                        checked={showDisabled}
-                        onChange={(e) => setShowDisabled(e.target.checked)}
+                        checked={channelView.showDisabled}
+                        onChange={(e) =>
+                          changeChannelView({ ...channelView, showDisabled: e.target.checked })
+                        }
                         className="contrast-checkbox h-4 w-4 shrink-0"
                       />
                       Show disabled
                     </label>
                   </div>
+                  <div className="mt-3 flex flex-wrap gap-3">
+                    <label className="flex items-center gap-2 text-sm">
+                      Group
+                      <select
+                        className={btn}
+                        value={channelView.group ?? ''}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          changeChannelView({
+                            ...channelView,
+                            group: value === 'ungrouped' ? value : value ? Number(value) : null,
+                          });
+                        }}
+                      >
+                        <option value="">All groups</option>
+                        <option value="ungrouped">Ungrouped</option>
+                        {missingViewGroup && (
+                          <option value={viewGroup ?? ''}>Missing group #{viewGroup}</option>
+                        )}
+                        {groups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      Assigned backups
+                      <input
+                        type="number"
+                        min="0"
+                        className={`${btn} w-24`}
+                        value={channelView.backups ?? ''}
+                        onChange={(event) => {
+                          const value = event.target.value;
+                          const count = event.target.valueAsNumber;
+                          if (value === '' || (Number.isSafeInteger(count) && count >= 0))
+                            changeChannelView({
+                              ...channelView,
+                              backups: value === '' ? null : count,
+                            });
+                        }}
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      Sort by
+                      <select
+                        className={btn}
+                        value={channelView.sort}
+                        onChange={(event) =>
+                          changeChannelView({
+                            ...channelView,
+                            sort: event.target.value as ChannelView['sort'],
+                          })
+                        }
+                      >
+                        <option value="name">Name A–Z</option>
+                        <option value="name-desc">Name Z–A</option>
+                        <option value="assigned-desc">Most streams assigned</option>
+                      </select>
+                    </label>
+                  </div>
+                  {missingViewGroup && (
+                    <p role="status" className="mt-2">
+                      The selected group no longer exists. Choose a group to change this filter.
+                    </p>
+                  )}
+                  {channelView.filter === 'dead' && !deadSummary && (
+                    <p role="status" className="mt-2">
+                      The Dead first filter needs cached measurements. No channels are shown until
+                      those measurements load.
+                    </p>
+                  )}
+                  <SavedChannelViews view={channelView} onOpen={changeChannelView} />
                   <p className="mt-2 text-sm tabular-nums text-[var(--color-muted)]">
                     {allChannels.length} channels
                     {allChannels.length > 500 && (
@@ -1881,7 +2018,7 @@ export default function Page() {
                       <button
                         type="button"
                         className={rowCls}
-                        onClick={() => openChannel(c, c.groupId)}
+                        onClick={() => openChannel(c, c.groupId ?? undefined)}
                       >
                         <span className="min-w-0">
                           <span className="block truncate text-[16px]">
