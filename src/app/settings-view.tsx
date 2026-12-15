@@ -82,12 +82,12 @@ const SECTIONS: Array<{
   {
     id: 'connection',
     title: 'Connections',
-    blurb: 'Set the server address and sign-in details Podium uses.',
+    blurb: 'Connect Podium to Dispatcharr.',
   },
   {
     id: 'automation',
     title: 'Scheduling & automation',
-    blurb: 'Choose what Podium can change and when it does the work.',
+    blurb: 'Choose when Podium runs and what it can change in Dispatcharr.',
   },
   {
     id: 'notifications',
@@ -107,7 +107,7 @@ const SECTIONS: Array<{
   {
     id: 'learning',
     title: 'Learning',
-    blurb: 'Choose which results shape learned rules.',
+    blurb: 'Choose which check results Podium uses to make quality rules.',
   },
 ];
 
@@ -342,7 +342,7 @@ export function SettingsView({
         const errors = body.errors as Array<{ key: string; message: string }> | undefined;
         if (errors?.length) {
           setFieldErrors(Object.fromEntries(errors.map((e) => [e.key, e.message])));
-          setError('Some fields need attention — see the notes under them.');
+          setError('Could not save settings. See the messages below the marked fields.');
           // Where the eye should go: the form is long, and the first bad
           // field is usually far below the fold. The scroll itself lands in
           // the effect above, after this render -- a collapsed advanced group
@@ -361,7 +361,7 @@ export function SettingsView({
       setFields(body.fields as Field[]);
       setEdits({});
       setFieldErrors({});
-      setNote('Saved — the worker starts a pass within half a minute.');
+      setNote('Settings saved. The worker reads them within 30 seconds.');
       setTimeout(() => setNote(''), 4000);
       void load();
     } finally {
@@ -479,7 +479,7 @@ export function SettingsView({
         setError(body.error ?? `HTTP ${resp.status}`);
         return;
       }
-      setNote('Cache and history have been cleared.');
+      setNote('Podium cleared the cache and history.');
       setShowResetConfirm(false);
       setTimeout(() => setNote(''), 4000);
     } catch (e) {
@@ -521,14 +521,11 @@ export function SettingsView({
       <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">
-            How Podium runs
+            App settings
             <span className="ml-2 align-middle text-sm font-normal tabular-nums text-[var(--color-muted)]">
               v{VERSION}
             </span>
           </h2>
-          <p className="mt-1 text-sm text-[var(--color-muted)]">
-            Connect services, choose what changes automatically, and tune how streams are checked.
-          </p>
         </div>
         <label className="block w-full max-w-xs">
           <input
@@ -549,15 +546,17 @@ export function SettingsView({
                 : 'bg-[var(--color-accent-solid)] text-[var(--color-on-accent)]'
             }`}
           >
-            {effective.dryRun ? 'dry run — not writing' : 'live — writing to Dispatcharr'}
+            {effective.dryRun
+              ? 'Dry run: no changes to Dispatcharr'
+              : 'Dispatcharr changes enabled'}
           </span>
           {!effective.hasCredentials && (
             <span className={`${pill} bg-[var(--color-bad)] text-[var(--color-on-bad)]`}>
-              no credentials set
+              Dispatcharr sign-in details missing
             </span>
           )}
           <span className="text-sm text-[var(--color-muted)] sm:ml-auto">
-            Saved changes reach the worker within half a minute; no restart needed.
+            The worker reads saved settings within 30 seconds. No restart needed.
           </span>
         </div>
       )}
@@ -594,7 +593,7 @@ export function SettingsView({
                   : `${visibleFields.length} setting${visibleFields.length === 1 ? '' : 's'} match.`}
               </span>
               <button type="button" className={btn} onClick={() => setQuery('')}>
-                Show everything
+                Clear search
               </button>
             </div>
           )}
@@ -679,7 +678,7 @@ export function SettingsView({
                                     // why "what is this actually set to?" was unanswerable.
                                     placeholder={
                                       f.kind === 'secret' && f.isSet
-                                        ? 'unchanged — type to replace'
+                                        ? 'Enter a new value to replace the current one'
                                         : f.defaultValue
                                           ? `${f.defaultValue} (default)`
                                           : ''
@@ -830,7 +829,7 @@ export function SettingsView({
 
           {searching && visibleFields.length === 0 && (
             <div className={`${card} mb-5 p-8 text-center text-sm text-[var(--color-muted)]`}>
-              Nothing matches “{query.trim()}” in any setting.
+              No settings match “{query.trim()}”.
             </div>
           )}
 
@@ -839,11 +838,11 @@ export function SettingsView({
             className={`${card} mb-5 scroll-mt-32 border-[var(--color-bad)] p-4 sm:p-6`}
           >
             <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-bad)]">
-              Danger Zone
+              Reset data
             </h3>
             <p className="mt-1 text-sm text-[var(--color-muted)]">
-              Clear all cached check results and run history. Podium will need to re-check every
-              stream from scratch on the next pass.
+              This deletes all saved check results and run history. Podium will need to check every
+              stream again.
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-3">
               {!showResetConfirm ? (
@@ -863,7 +862,7 @@ export function SettingsView({
                       Better to read it before clicking than in the error. */}
                   {effective?.dryRun && (
                     <p className="text-sm text-[var(--color-bad)]">
-                      The dry run is on, so the reset will be refused — turn it off above first.
+                      If Dry run is on, turn it off and save your changes before you clear the data.
                     </p>
                   )}
                   <button
@@ -872,7 +871,7 @@ export function SettingsView({
                     disabled={busy}
                     onClick={() => void runReset()}
                   >
-                    Yes, clear everything
+                    Yes, clear cache and history
                   </button>
                   <button
                     type="button"
@@ -929,7 +928,7 @@ export function SettingsView({
         )}
         {!dirty && !note && !error && (
           <span className="hidden text-sm text-[var(--color-muted)] sm:inline">
-            Clearing a field hands it back to the environment.
+            Clear a field and save to use its environment value or default.
           </span>
         )}
       </div>

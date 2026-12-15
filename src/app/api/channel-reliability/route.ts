@@ -72,7 +72,7 @@ export async function GET() {
     const snap = cachedCatalogue(cfg.cataloguePath);
     if (!snap) {
       return NextResponse.json(
-        { error: 'Reliability is available after Podium loads the channel catalogue.' },
+        { error: 'Channel reliability will appear after Podium loads the channel list.' },
         { status: 503 },
       );
     }
