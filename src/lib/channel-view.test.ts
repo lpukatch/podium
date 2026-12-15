@@ -9,6 +9,7 @@ describe('channel view links', () => {
       group: 42,
       backups: 0,
       filter: 'dead',
+      reliability: 'multi-provider',
       sort: 'name-desc',
       showDisabled: true,
     } as const;

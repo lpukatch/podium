@@ -3,6 +3,11 @@
 import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  matchesReliability,
+  RELIABILITY_METRICS,
+  RELIABILITY_STATES,
+} from '@/lib/channel-reliability';
+import {
   CHANNEL_VIEW_KEYS,
   type ChannelView,
   DEFAULT_CHANNEL_VIEW,
@@ -19,6 +24,7 @@ import { describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
+import { ChannelReliabilityView, useChannelReliability } from './channel-reliability-view';
 import { CheckPanel } from './check-panel';
 import { CommandPalette } from './command-palette';
 import { DeadView } from './dead-view';
@@ -433,6 +439,21 @@ export default function Page() {
   const [channelAction, setChannelAction] = useState<{ target: ChannelAction } | null>(null);
   const [filter, setFilter] = useState('');
   const [channelView, setChannelView] = useState<ChannelView | null>(DEFAULT_CHANNEL_VIEW);
+  const reliabilityFilter = channelView?.reliability ?? null;
+  const { report: reliabilityReport, error: reliabilityError } = useChannelReliability(
+    tab === 'all' && reliabilityFilter !== null,
+  );
+  const reliabilityIds = useMemo(
+    () =>
+      reliabilityFilter === null
+        ? null
+        : new Set(
+            reliabilityReport?.channels
+              .filter((row) => matchesReliability(row, reliabilityFilter))
+              .map((row) => row.id),
+          ),
+    [reliabilityFilter, reliabilityReport],
+  );
   const [showDisabled, setShowDisabled] = useState(false);
   // Dead streams with their channel attribution, for the Dead chip and the
   // Dead tab. Fetched on demand -- see the effect below -- because it joins
@@ -1188,6 +1209,7 @@ export default function Page() {
     const text = query.trim().toLowerCase();
     return out
       .filter((c) => {
+        if (reliabilityIds !== null && !reliabilityIds.has(c.id)) return false;
         if (backups !== null && Math.max(0, c.assigned - 1) !== backups) return false;
         if (text && !c.name.toLowerCase().includes(text)) return false;
         if (filter === 'regex') return c.regexCount > 0;
@@ -1200,7 +1222,7 @@ export default function Page() {
         const byName = a.name.localeCompare(b.name);
         return (sort === 'name-desc' ? -byName : byName) || a.id - b.id;
       });
-  }, [groups, ungrouped, channelView, deadFirstIds]);
+  }, [groups, ungrouped, channelView, deadFirstIds, reliabilityIds]);
 
   const viewGroup = channelView?.group;
   const missingViewGroup = typeof viewGroup === 'number' && !groups.some((g) => g.id === viewGroup);
@@ -1522,7 +1544,12 @@ export default function Page() {
           <>
             {tab === 'progress' && <ProgressView />}
 
-            {tab === 'stats' && <StatsView />}
+            {tab === 'stats' && (
+              <>
+                <ChannelReliabilityView />
+                <StatsView />
+              </>
+            )}
 
             {tab === 'dead' && (
               <DeadView
@@ -1982,7 +2009,41 @@ export default function Page() {
                         <option value="assigned-desc">Most streams assigned</option>
                       </select>
                     </label>
+                    <label className="flex items-center gap-2 text-sm">
+                      Reliability
+                      <select
+                        className={btn}
+                        value={channelView.reliability ?? ''}
+                        onChange={(event) =>
+                          changeChannelView({
+                            ...channelView,
+                            reliability: (event.target.value || null) as ChannelView['reliability'],
+                          })
+                        }
+                      >
+                        <option value="">Any reliability state</option>
+                        <optgroup label="Channel states">
+                          {Object.entries(RELIABILITY_STATES).map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </optgroup>
+                        <optgroup label="Coverage and checks">
+                          {Object.entries(RELIABILITY_METRICS).map(([value, label]) => (
+                            <option key={value} value={value}>
+                              {label}
+                            </option>
+                          ))}
+                        </optgroup>
+                      </select>
+                    </label>
                   </div>
+                  {reliabilityFilter !== null && !reliabilityReport && (
+                    <p role="status" className="mt-2">
+                      {reliabilityError || 'Loading cached reliability for this filter…'}
+                    </p>
+                  )}
                   {missingViewGroup && (
                     <p role="status" className="mt-2">
                       The selected group no longer exists. Choose a group to change this filter.

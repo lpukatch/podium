@@ -1,3 +1,5 @@
+import { isReliabilityFilter, type ReliabilityFilter } from './channel-reliability';
+
 export const CHANNEL_FILTERS = ['all', 'nomatch', 'regex', 'dead'] as const;
 export const CHANNEL_SORTS = ['name', 'name-desc', 'assigned-desc'] as const;
 
@@ -6,6 +8,7 @@ export interface ChannelView {
   filter: (typeof CHANNEL_FILTERS)[number];
   group: number | 'ungrouped' | null;
   backups: number | null;
+  reliability: ReliabilityFilter | null;
   sort: (typeof CHANNEL_SORTS)[number];
   showDisabled: boolean;
 }
@@ -15,11 +18,20 @@ export const DEFAULT_CHANNEL_VIEW: ChannelView = {
   filter: 'all',
   group: null,
   backups: null,
+  reliability: null,
   sort: 'name',
   showDisabled: false,
 };
 
-export const CHANNEL_VIEW_KEYS = ['q', 'filter', 'channelGroup', 'backups', 'sort', 'disabled'];
+export const CHANNEL_VIEW_KEYS = [
+  'q',
+  'filter',
+  'channelGroup',
+  'backups',
+  'reliability',
+  'sort',
+  'disabled',
+];
 
 const integer = (value: string) => {
   const number = /^\d+$/.test(value) ? Number(value) : NaN;
@@ -34,9 +46,11 @@ export function readChannelView(params: URLSearchParams): ChannelView | null {
   const rawBackups = params.get('backups');
   const backups = rawBackups === null ? null : integer(rawBackups);
   const disabled = params.get('disabled');
+  const reliability = params.get('reliability');
   if (
     !filter ||
     !sort ||
+    (reliability !== null && !isReliabilityFilter(reliability)) ||
     (rawGroup !== null && (group === null || group === '' || group === 0)) ||
     (rawBackups !== null && backups === null) ||
     (disabled !== null && disabled !== '1')
@@ -48,6 +62,7 @@ export function readChannelView(params: URLSearchParams): ChannelView | null {
     filter,
     group: group === '' ? null : group,
     backups,
+    reliability,
     sort,
     showDisabled: disabled === '1',
   };
@@ -59,6 +74,7 @@ export function writeChannelView(params: URLSearchParams, view: ChannelView) {
   if (view.filter !== 'all') params.set('filter', view.filter);
   if (view.group !== null) params.set('channelGroup', String(view.group));
   if (view.backups !== null) params.set('backups', String(view.backups));
+  if (view.reliability !== null) params.set('reliability', view.reliability);
   if (view.sort !== 'name') params.set('sort', view.sort);
   if (view.showDisabled) params.set('disabled', '1');
 }
