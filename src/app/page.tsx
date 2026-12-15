@@ -3,6 +3,7 @@
 import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { DeadResponse } from '@/lib/dead';
+import { DISPATCHARR_SETUP } from '@/lib/dispatcharr-setup';
 import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/palette-search';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
@@ -400,6 +401,7 @@ export default function Page() {
     needsSetup?: boolean;
   } | null>(null);
   const [loading, setLoading] = useState(false);
+  const [hasCredentials, setHasCredentials] = useState<boolean | null>(null);
   const [initialNavigationReady, setInitialNavigationReady] = useState(false);
   const catalogueRequest = useRef(false);
   const catalogueLoaded = useRef(false);
@@ -543,6 +545,26 @@ export default function Page() {
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, [applyUrl]);
+
+  useEffect(() => {
+    if (!initialNavigationReady || tab !== DEFAULT_TAB) return;
+    const controller = new AbortController();
+    const checkSetup = async () => {
+      try {
+        const response = await fetch('/api/settings', { signal: controller.signal });
+        if (!response.ok) return;
+        const { effective } = await response.json();
+        if (!controller.signal.aborted && typeof effective?.hasCredentials === 'boolean') {
+          setHasCredentials(effective.hasCredentials);
+          if (!effective.hasCredentials) setSettingsEverOpened(true);
+        }
+      } catch {
+        // An unreadable settings response does not mean setup is required.
+      }
+    };
+    void checkSetup();
+    return () => controller.abort();
+  }, [initialNavigationReady, tab]);
 
   useEffect(() => {
     if (initialNavigationReady && !catalogueLoaded.current && needsCatalogue(tab)) {
@@ -1242,7 +1264,12 @@ export default function Page() {
   // up by nothing: making them wait on the channel list meant the page you
   // open to ask "is the worker alive" was the slowest one to appear.
   const loadingCatalogue = loading && !catalogueLoaded.current && needsCatalogue(tab);
-  const catalogueError = needsCatalogue(tab) ? error : null;
+  const dashboardNeedsSetup = tab === DEFAULT_TAB && hasCredentials === false;
+  const catalogueError = dashboardNeedsSetup
+    ? { ...DISPATCHARR_SETUP, detail: '' }
+    : needsCatalogue(tab)
+      ? error
+      : null;
   const area = areaForTab(tab);
   const openTab = (next: Tab) => {
     probeAbortRef.current?.abort();
@@ -1437,9 +1464,11 @@ export default function Page() {
               {catalogueError.detail && catalogueError.hint && (
                 <p className="mt-1 text-sm text-[var(--color-muted)]">{catalogueError.hint}</p>
               )}
-              <button type="button" className={`${btn} mt-4`} onClick={() => void load()}>
-                {catalogueError.needsSetup ? 'Continue' : 'Retry'}
-              </button>
+              {!dashboardNeedsSetup && (
+                <button type="button" className={`${btn} mt-4`} onClick={() => void load()}>
+                  {catalogueError.needsSetup ? 'Continue' : 'Retry'}
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -3178,6 +3207,7 @@ export default function Page() {
             }
           >
             <SettingsView
+              onCredentialsChange={setHasCredentials}
               active={Boolean(
                 catalogueError || (!group && tab === 'settings' && section === 'general'),
               )}

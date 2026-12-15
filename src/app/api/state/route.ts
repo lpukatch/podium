@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { DISPATCHARR_SETUP } from '@/lib/dispatcharr-setup';
 import { ALWAYS, assignmentIsRule, Eligibility, type GroupPolicy } from '@/lib/eligibility';
 import { responseErrorText } from '@/lib/error-text';
 import {
@@ -173,11 +174,11 @@ export async function GET(request: Request) {
     const configured = config().hasCredentials;
     return NextResponse.json(
       {
-        error: configured ? 'Cannot reach Dispatcharr' : 'Podium is not set up yet',
+        error: configured ? 'Cannot reach Dispatcharr' : DISPATCHARR_SETUP.error,
         detail: configured ? responseErrorText(error) : '',
         hint: configured
           ? 'Check Dispatcharr is up, and the port-forward if running locally.'
-          : 'Add a Dispatcharr URL and an API key (or username and password) below.',
+          : DISPATCHARR_SETUP.hint,
         needsSetup: !configured,
       },
       { status: configured ? 502 : 503 },

@@ -208,7 +208,13 @@ function requireNote(
   return sentences.join(' ');
 }
 
-export function SettingsView({ active }: { active?: boolean } = {}) {
+export function SettingsView({
+  active,
+  onCredentialsChange,
+}: {
+  active?: boolean;
+  onCredentialsChange?: (hasCredentials: boolean) => void;
+} = {}) {
   const [fields, setFields] = useState<Field[]>([]);
   const [groups, setGroups] = useState<Group[]>([]);
   const [effective, setEffective] = useState<{ dryRun: boolean; hasCredentials: boolean } | null>(
@@ -259,12 +265,15 @@ export function SettingsView({ active }: { active?: boolean } = {}) {
       setFields(body.fields as Field[]);
       setGroups((body.groups ?? []) as Group[]);
       setEffective(body.effective);
+      if (typeof body.effective?.hasCredentials === 'boolean') {
+        onCredentialsChange?.(body.effective.hasCredentials);
+      }
       setEdits({});
       setFieldErrors({});
     } catch (e) {
       setError(String(e));
     }
-  }, []);
+  }, [onCredentialsChange]);
 
   useEffect(() => {
     void load();

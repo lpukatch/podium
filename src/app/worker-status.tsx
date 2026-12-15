@@ -8,17 +8,18 @@ interface WorkerHealth {
   dryRun: boolean;
 }
 
-function statusLabel(health: WorkerHealth | null) {
-  if (!health) return 'Worker status unavailable';
+export function statusLabel(health: WorkerHealth | null | undefined) {
+  if (health === undefined) return 'Checking worker…';
+  if (health === null) return 'Worker status unavailable';
   if (health.worker === 'disabled') return 'Worker disabled';
   if (health.worker === 'absent') return 'Worker offline';
   if (health.worker === 'stale') return 'Worker heartbeat stale';
-  const mode = health.dryRun ? 'Observing' : 'Writing enabled';
+  const mode = health.dryRun ? 'Dry run' : 'Writing enabled';
   return `${health.paused ? 'Paused' : 'Active'} · ${mode}`;
 }
 
 export function WorkerStatus({ onOpen }: { onOpen: () => void }) {
-  const [health, setHealth] = useState<WorkerHealth | null>(null);
+  const [health, setHealth] = useState<WorkerHealth | null>();
   useEffect(() => {
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
