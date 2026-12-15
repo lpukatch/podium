@@ -1252,10 +1252,14 @@ function runSoakLeg(
     }
 
     const monitor = new SoakProgressMonitor();
+    let servedMedia = false;
     const lines = createInterface({ input: child.stdout! });
     lines.on('line', (line) => {
       const match = /^out_time_us=(-?\d+)$/.exec(line);
-      if (match) monitor.sample(Number(match[1]) / 1_000, performance.now());
+      if (!match) return;
+      const mediaMs = Number(match[1]) / 1_000;
+      if (mediaMs > 0) servedMedia = true;
+      monitor.sample(mediaMs, performance.now());
     });
     let stderr = '';
     let settled = false;
@@ -1269,13 +1273,28 @@ function runSoakLeg(
       lines.close();
       runningChildren.delete(child);
       if (visual) samplingSoakVideo = false;
+      const progress = monitor.finish(performance.now());
+      // The transport copy and sampler share an exit code. Only retry for an
+      // error specific to sampler setup, before any media was served.
+      const samplerSetupFailed =
+        /Error opening output file pipe:3\b|Stream map '0:V:0' matches no streams|Unrecognized option 'fps_mode'/i.test(
+          stderr,
+        );
       resolve({
         error,
         stopped,
         ranOut,
-        progress: monitor.finish(performance.now()),
+        progress,
         visual: visual?.finding,
-        retryCopy: Boolean(visual && failed && !stopped && !ranOut),
+        retryCopy: Boolean(
+          visual &&
+            failed &&
+            !stopped &&
+            !ranOut &&
+            !servedMedia &&
+            !progress &&
+            samplerSetupFailed,
+        ),
       });
     };
 
