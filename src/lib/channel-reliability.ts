@@ -2,7 +2,7 @@ export const RELIABILITY_STATES = {
   healthy: 'Healthy',
   degraded: 'Degraded',
   failed: 'Failed',
-  awaiting: 'Waiting for checks',
+  awaiting: 'Checks incomplete',
   waiting: 'Waiting for programme',
   'missing-epg': 'Missing EPG',
   'schedule-unavailable': 'Programme status unavailable',
@@ -15,7 +15,7 @@ export const RELIABILITY_METRICS = {
   'single-feed': 'Only one healthy stream',
   unmeasured: 'No check results',
   'fresh-primary': 'Recent first-choice checks',
-  'long-check': 'Recent first-choice long checks',
+  'long-check': 'Recent first-choice soaks',
 } as const;
 
 type ReliabilityState = keyof typeof RELIABILITY_STATES;

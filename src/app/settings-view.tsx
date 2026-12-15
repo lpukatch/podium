@@ -862,7 +862,8 @@ export function SettingsView({
                       Better to read it before clicking than in the error. */}
                   {effective?.dryRun && (
                     <p className="text-sm text-[var(--color-bad)]">
-                      If Dry run is on, turn it off and save your changes before you clear the data.
+                      Dry run is on, so Podium will refuse the reset. Turn off Dry run and save your
+                      changes before you clear the data.
                     </p>
                   )}
                   <button
