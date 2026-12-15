@@ -337,15 +337,8 @@ export class Eligibility {
     // next programme that could actually pass this policy, plus the grace it
     // waits out anyway. Waking at the start itself would only re-hold it for
     // the length of the grace period and pay a second full pass to learn that.
-    //
-    // `requireLive` picks the index, and it matters: an event channel's grid is
-    // mostly countdown and postgame filler, so the next start of *any*
-    // programme is usually a block that will be held back again. Waking on the
-    // next start marked live is a wake-up per event rather than one per block.
     const grace = policy.graceMinutes * 60_000;
-    const nextStart = policy.requireLive
-      ? upcoming?.nextLive.get(tvgId)
-      : upcoming?.next.get(tvgId);
+    const nextStart = nextStartFor(policy, upcoming, tvgId);
     const opensNext = nextStart === undefined ? undefined : nextStart + grace;
 
     const programme = programmes.get(tvgId);
@@ -522,15 +515,27 @@ export function currentProgrammes(rows: EpgRow[], now: Date = new Date()): Map<s
 /**
  * When each channel's next programme starts, and when its next *live* one does.
  *
- * Two indexes because the answer depends on the policy asking. A group with
- * `requireLive` on is waiting for an event, and the next thing on an event
- * channel is usually another countdown block -- waking for that costs a full
- * pass to reach the same verdict. A group with it off is gated on start times
- * alone, so any programme will do.
+ * Keep both indexes so programme-gated groups can skip countdown and postgame
+ * filler when they require a live programme.
  */
 export interface UpcomingStarts {
   next: Map<string, number>;
   nextLive: Map<string, number>;
+}
+
+/**
+ * Pick the next programme for scheduler wake-ups and attention snoozes.
+ * Only programme-gated policies with `requireLive` skip non-live listings.
+ * The scheduler adds its grace period separately.
+ */
+export function nextStartFor(
+  policy: GroupPolicy,
+  upcoming: UpcomingStarts | undefined,
+  tvgId: string,
+): number | undefined {
+  const starts =
+    policy.mode === AFTER_EPG_START && policy.requireLive ? upcoming?.nextLive : upcoming?.next;
+  return starts?.get(tvgId);
 }
 
 /**
