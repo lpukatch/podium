@@ -5,7 +5,24 @@ import {
   probeableChannelsForGroup,
   renameFilterKey,
   resolveChannelSelection,
+  tabFromUrl,
 } from './page';
+
+describe('navigation links', () => {
+  it.each([
+    ['', 'stats'],
+    ['search=provider%3Aexample', 'stats'],
+    ['tab=groups', 'groups'],
+    ['group=8', 'groups'],
+    ['channel=7&action=history', 'groups'],
+    ['tab=all&channel=7', 'all'],
+    ['tab=settings&section=backup', 'settings'],
+    ['tab=streams', 'streams'],
+    ['tab=toString', 'stats'],
+  ])('resolves %s to %s', (query, expected) => {
+    expect(tabFromUrl(new URLSearchParams(query))).toBe(expected);
+  });
+});
 
 describe('initial catalogue fetch', () => {
   it('defers it for independently backed monitoring and settings pages', () => {
