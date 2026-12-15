@@ -20,6 +20,7 @@ import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
 import { describeSoakAudio } from '@/lib/soak-audio';
+import { describeSoakBlackout } from '@/lib/soak-blackout';
 import { describeSoakProgress } from '@/lib/soak-progress';
 import { describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredSoakResult } from '@/lib/store';
@@ -3581,6 +3582,14 @@ function StreamList({
                         {r.lastSoak.diagnostics?.audio && (
                           <span className="block">
                             {describeSoakAudio(r.lastSoak.diagnostics.audio)}
+                          </span>
+                        )}
+                        {r.lastSoak.diagnostics?.blackout && (
+                          <span className="block">
+                            {describeSoakBlackout(
+                              r.lastSoak.diagnostics.blackout,
+                              r.lastSoak.heldMs,
+                            )}
                           </span>
                         )}
                         {r.lastSoak.diagnostics?.samplerFailed && (

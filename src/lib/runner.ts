@@ -69,6 +69,7 @@ import type { Rules, RulesSource } from './rules-source';
 import { AbortFlag, laneKey, type ProbeJob, runLanes } from './scheduler';
 import { withRulesLock } from './server/state';
 import { describeSoakAudio } from './soak-audio';
+import { describeSoakBlackout } from './soak-blackout';
 import {
   laneQuotas,
   makeKickDetector,
@@ -545,6 +546,9 @@ export function describeSoak(result: SoakResult): string {
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
   if (result.diagnostics?.visual) parts.push(describeSoakVisual(result.diagnostics.visual));
   if (result.diagnostics?.audio) parts.push(describeSoakAudio(result.diagnostics.audio));
+  if (result.diagnostics?.blackout) {
+    parts.push(describeSoakBlackout(result.diagnostics.blackout, result.heldMs));
+  }
   if (result.diagnostics?.samplerFailed) {
     parts.push(
       result.diagnostics.audio ? 'media sampling unavailable' : 'video sampling unavailable',

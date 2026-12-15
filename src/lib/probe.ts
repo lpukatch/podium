@@ -13,6 +13,12 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { type ChildProcess, spawn } from 'child_process';
 import { mergeSoakAudio, SOAK_AUDIO_FILTER, type SoakAudio, SoakAudioMonitor } from './soak-audio';
+import {
+  mergeSoakBlackout,
+  SOAK_BLACKOUT_FILTER,
+  type SoakBlackout,
+  SoakBlackoutMonitor,
+} from './soak-blackout';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import { SOAK_VISUAL_FILTER, type SoakVisual, SoakVisualMonitor } from './soak-visual';
 
@@ -906,6 +912,7 @@ export interface SoakLeg {
 
 export interface SoakDiagnostics {
   audio?: SoakAudio;
+  blackout?: SoakBlackout;
   progress?: SoakProgress;
   visual?: SoakVisual;
   samplerFailed?: true;
@@ -1070,11 +1077,18 @@ export async function soakStream(
   let progress: SoakProgress | undefined;
   let visual: SoakVisual | undefined;
   let audio: SoakAudio | undefined;
+  let blackout: SoakBlackout | undefined;
   let retryCopy = false;
 
   const summarise = (): SoakResult => ({
-    ...((progress || visual || audio || retryCopy) && {
-      diagnostics: { progress, visual, audio, ...(retryCopy && { samplerFailed: true as const }) },
+    ...((progress || visual || audio || blackout || retryCopy) && {
+      diagnostics: {
+        progress,
+        visual,
+        audio,
+        blackout,
+        ...(retryCopy && { samplerFailed: true as const }),
+      },
     }),
     legs,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
@@ -1142,6 +1156,7 @@ export async function soakStream(
       // Retry transport-only after the normal gap before recording a verdict.
       retryCopy = true;
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
+      if (leg.blackout) blackout = mergeSoakBlackout(blackout, leg.blackout);
       onSamplerFailure?.(deadDetail(error));
       continue;
     }
@@ -1156,6 +1171,7 @@ export async function soakStream(
       progress = mergeSoakProgress(progress, leg.progress);
       if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
+      if (leg.blackout) blackout = mergeSoakBlackout(blackout, leg.blackout);
     }
 
     if (ranOut) break;
@@ -1199,9 +1215,11 @@ function runSoakLeg(
   progress?: SoakProgress;
   visual?: SoakVisual;
   audio?: SoakAudio;
+  blackout?: SoakBlackout;
   retryCopy?: boolean;
 }> {
   const visual = options.sampleVideo && !samplingSoakMedia ? new SoakVisualMonitor() : undefined;
+  const blackout = visual ? new SoakBlackoutMonitor() : undefined;
   const audioTrack = options.audioTrack;
   const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
   const audioMap = `0:a:${audioTrack}`;
@@ -1239,7 +1257,7 @@ function runSoakLeg(
           '-map',
           '0:V:0',
           '-vf',
-          SOAK_VISUAL_FILTER,
+          `${SOAK_VISUAL_FILTER},${SOAK_BLACKOUT_FILTER}`,
           '-filter_threads',
           '1',
           '-fps_mode',
@@ -1261,7 +1279,14 @@ function runSoakLeg(
   return new Promise((resolve) => {
     // See `sampleStream` for why the path is opted out of Turbopack's tracing.
     const child = spawn(/*turbopackIgnore: true*/ options.ffmpegPath, args, {
-      stdio: ['ignore', 'pipe', 'pipe', visual ? 'pipe' : 'ignore', audio ? 'pipe' : 'ignore'],
+      stdio: [
+        'ignore',
+        'pipe',
+        'pipe',
+        visual ? 'pipe' : 'ignore',
+        audio ? 'pipe' : 'ignore',
+        blackout ? 'pipe' : 'ignore',
+      ],
     });
     runningChildren.add(child);
     if (visual || audio) samplingSoakMedia = true;
@@ -1270,6 +1295,14 @@ function runSoakLeg(
     const audioLines =
       audio && audioPipe instanceof Readable ? createInterface({ input: audioPipe }) : null;
     audioLines?.on('line', (line) => audio?.line(line));
+    // The Node types model up to five descriptors, but spawn accepts more.
+    const pipes: ReadonlyArray<unknown> = child.stdio;
+    const blackoutPipe = pipes[5];
+    const blackoutLines =
+      blackout && blackoutPipe instanceof Readable
+        ? createInterface({ input: blackoutPipe })
+        : null;
+    blackoutLines?.on('line', (line) => blackout?.line(line));
 
     const monitor = new SoakProgressMonitor();
     let servedMedia = false;
@@ -1292,6 +1325,7 @@ function runSoakLeg(
       clearTimeout(deadline);
       lines.close();
       audioLines?.close();
+      blackoutLines?.close();
       runningChildren.delete(child);
       if (visual || audio) samplingSoakMedia = false;
       const progress = monitor.finish(performance.now());
@@ -1304,7 +1338,7 @@ function runSoakLeg(
             /No such filter: '(?:astats|aresample|asetnsamples|ametadata)'|Error initializing filters|Error opening output file pipe:4\b/i.test(
               stderr,
             ))) ||
-        /Error opening output file pipe:3\b|Stream map '0:V:0' matches no streams|Unrecognized option 'fps_mode'/i.test(
+        /Error opening output file pipe:3\b|Stream map '0:V:0' matches no streams|Unrecognized option 'fps_mode'|No such filter: '(?:blackframe|metadata)'/i.test(
           stderr,
         );
       resolve({
@@ -1313,6 +1347,7 @@ function runSoakLeg(
         ranOut,
         progress,
         visual: visual?.finding,
+        blackout: blackout?.finish(),
         audio:
           audio && audioTrack !== undefined
             ? audioTrackMissing && audioTrack === 0
