@@ -26,6 +26,7 @@ import { QUALITY_FIT_DEFAULTS } from '@/lib/quality-fit-defaults';
 import type { StoredRuleCheckRow, StoredRuleMiss } from '@/lib/store';
 import type { RuleCheck } from '@/lib/teamarr';
 import type { MatchCoverage } from '@/lib/teamarr-match';
+import { SummaryBar } from './summary-bar';
 
 /** What `/api/quality-profile` returns: the profile, with the miner's findings. */
 type Profile = QualityProfile & {
@@ -631,11 +632,7 @@ export function QualityView() {
       <section className={`${card} p-5`}>
         <h3 className="text-base">Label accuracy</h3>
         <p className={`mt-1 max-w-[80ch] text-sm ${muted}`}>
-          Podium measures the picture each account actually delivers, so it can check the resolution
-          each one claims. <span className="whitespace-nowrap">Labels</span> is how often an account
-          names a tier; <span className="whitespace-nowrap">Correct</span> is how often that name
-          matched the measurement. Low accuracy means a tier regex is not worth exporting. Accounts
-          that never label get no row.
+          How often resolution labels match what Podium measures.
         </p>
         <LabelAccuracyTable rows={profile?.labelAccuracy ?? []} />
       </section>
@@ -1428,14 +1425,15 @@ function LabelAccuracyTable({ rows }: { rows: LabelAccuracy[] }) {
         <thead className={`text-left ${muted}`}>
           <tr className="border-b border-[var(--color-line)]">
             <th className="py-2 pr-3 font-normal">Account</th>
-            <th className="py-2 pr-3 text-right font-normal">Labels</th>
-            <th className="py-2 pr-3 text-right font-normal">Correct</th>
+            <th className="py-2 pr-3 text-right font-normal">Streams labelled</th>
+            <th className="py-2 pr-3 text-right font-normal">Labels correct</th>
             <th className="py-2 font-normal">Commonest miss</th>
           </tr>
         </thead>
         <tbody>
           {checked.map((row) => {
             const accuracy = row.accuracy ?? 0;
+            const tone = accuracy >= 0.8 ? 'good' : accuracy >= 0.5 ? 'warn' : 'bad';
             return (
               <tr key={row.providerId} className="border-b border-[var(--color-line)]">
                 <td className="py-2 pr-3">{row.providerName}</td>
@@ -1446,7 +1444,7 @@ function LabelAccuracyTable({ rows }: { rows: LabelAccuracy[] }) {
                   </span>
                 </td>
                 <td
-                  className={`py-2 pr-3 text-right tabular-nums ${
+                  className={`min-w-24 py-2 pr-3 text-right tabular-nums ${
                     accuracy >= 0.8
                       ? 'text-[var(--color-accent)]'
                       : accuracy >= 0.5
@@ -1454,7 +1452,8 @@ function LabelAccuracyTable({ rows }: { rows: LabelAccuracy[] }) {
                         : 'text-[var(--color-bad)]'
                   }`}
                 >
-                  {pct(accuracy)}
+                  <div className="mb-1">{pct(accuracy)}</div>
+                  <SummaryBar total={1} segments={[{ count: accuracy, tone }]} />
                 </td>
                 <td className={`py-2 ${muted}`}>
                   {row.commonestMiss ? (

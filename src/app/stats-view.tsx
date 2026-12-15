@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { BarSwatch, type BarTone, SummaryBar } from './summary-bar';
 
 interface Stats {
   worker: 'active' | 'stale' | 'absent' | 'disabled';
@@ -26,6 +27,13 @@ interface Stats {
 }
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
+const streamStates = [
+  ['alive', 'Live', 'good'],
+  ['dead', 'Dead', 'bad'],
+  ['black', 'Black screen', 'ink'],
+  ['low_bitrate', 'Low bitrate', 'warn'],
+  ['unmeasured', 'Not checked', 'soft'],
+] as const satisfies ReadonlyArray<[keyof Stats['streams']['states'], string, BarTone]>;
 const percent = (value: number, total: number) =>
   total ? `${Math.round((value / total) * 100)}%` : '—';
 const duration = (seconds: number) => {
@@ -70,20 +78,48 @@ export function StatsView() {
     absent: 'Offline',
     disabled: 'Disabled',
   }[stats.worker];
+  const streamSegments = streamStates.map(([state, label, tone]) => ({
+    label,
+    tone,
+    count: stats.streams.states[state],
+  }));
   return (
     <div className="space-y-5 p-5">
-      <h2 className="text-lg font-semibold tracking-tight">Stream and provider details</h2>
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <section className={`${card} p-4`}>
-          <p className="text-sm text-[var(--color-muted)]">Healthy streams among those checked</p>
-          <p className="mt-1 text-3xl font-semibold tabular-nums">
-            {percent(stats.streams.healthy, stats.streams.measured)}
-          </p>
-          <p className="mt-1 text-sm text-[var(--color-muted)]">
-            {stats.streams.healthy.toLocaleString()} healthy ·{' '}
-            {percent(stats.streams.measured, stats.streams.total)} of all streams checked
-          </p>
-        </section>
+      <section className={`${card} space-y-3 p-4`}>
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 className="font-semibold">Stream health</h2>
+          {stats.streams.total > 0 && (
+            <p className="text-sm text-[var(--color-muted)]">
+              {percent(stats.streams.measured, stats.streams.total)} checked
+              {stats.streams.measured > 0 && (
+                <>
+                  {' · '}
+                  {percent(stats.streams.healthy, stats.streams.measured)} healthy among checked
+                </>
+              )}
+            </p>
+          )}
+        </div>
+        {stats.streams.total > 0 ? (
+          <>
+            <SummaryBar total={stats.streams.total} segments={streamSegments} />
+            <ul className="flex flex-wrap gap-x-5 gap-y-1 text-sm tabular-nums">
+              {streamSegments.map(({ label, count, tone }) => (
+                <li key={label} className="flex items-center gap-2">
+                  <BarSwatch tone={tone} /> {label} <strong>{count.toLocaleString()}</strong>
+                  <span className="text-[var(--color-muted)]">
+                    ({percent(count, stats.streams.total)})
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : (
+          <p className="text-sm text-[var(--color-muted)]">No streams in the saved channel list.</p>
+        )}
+      </section>
+
+      <div className="grid gap-3 sm:grid-cols-3">
         <section className={`${card} p-4`}>
           <p className="text-sm text-[var(--color-muted)]">Healthy first-choice streams</p>
           <p className="mt-1 text-3xl font-semibold tabular-nums">
@@ -122,31 +158,19 @@ export function StatsView() {
         </section>
       </div>
 
-      <section
-        className={`${card} grid divide-y divide-[var(--color-line)] sm:grid-cols-5 sm:divide-x sm:divide-y-0`}
-      >
-        {[
-          ['Live', stats.streams.states.alive],
-          ['Dead', stats.streams.states.dead],
-          ['Black screen', stats.streams.states.black],
-          ['Low bitrate', stats.streams.states.low_bitrate],
-          ['Not checked', stats.streams.states.unmeasured],
-        ].map(([label, count]) => (
-          <div key={String(label)} className="px-4 py-3">
-            <p className="text-sm text-[var(--color-muted)]">{label}</p>
-            <p className="mt-1 text-xl font-semibold tabular-nums">
-              {Number(count).toLocaleString()}
-            </p>
-          </div>
-        ))}
-      </section>
-
       <section className={card}>
         <div className="border-b border-[var(--color-line)] px-4 py-3">
           <h2 className="font-semibold">First-choice streams by provider</h2>
-          <p className="mt-1 text-sm text-[var(--color-muted)]">
-            See each provider’s share of first-choice streams and what percentage are healthy.
-          </p>
+          {stats.primary.total > 0 && (
+            <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--color-muted)]">
+              <li className="flex items-center gap-2">
+                <BarSwatch tone="good" /> Healthy
+              </li>
+              <li className="flex items-center gap-2">
+                <BarSwatch tone="muted" /> Not confirmed healthy
+              </li>
+            </ul>
+          )}
         </div>
         {stats.primary.total === 0 ? (
           <p className="p-4 text-sm text-[var(--color-muted)]">
@@ -155,28 +179,21 @@ export function StatsView() {
         ) : (
           <ul className="divide-y divide-[var(--color-line)]">
             {stats.providers.map((provider) => (
-              <li
-                key={provider.name}
-                className="grid grid-cols-[minmax(0,1fr)_auto] gap-x-4 px-4 py-3"
-              >
-                <div className="min-w-0">
-                  <p className="truncate font-medium">{provider.name}</p>
-                  <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-line)]">
-                    <div
-                      className="h-full rounded-full bg-[var(--color-accent)]"
-                      style={{ width: `${(provider.primary / stats.primary.total) * 100}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="text-right text-sm tabular-nums">
-                  <p>
-                    {percent(provider.primary, stats.primary.total)} of first-choice streams
-                    {provider.primary / stats.primary.total > 0.5 ? ' · majority' : ''}
-                  </p>
-                  <p className="mt-1 text-[var(--color-muted)]">
+              <li key={provider.name} className="space-y-2 px-4 py-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                  <p className="min-w-0 wrap-anywhere font-medium">{provider.name}</p>
+                  <p className="text-sm text-[var(--color-muted)] tabular-nums">
+                    {percent(provider.primary, stats.primary.total)} share ·{' '}
                     {percent(provider.healthy, provider.primary)} healthy
                   </p>
                 </div>
+                <SummaryBar
+                  total={stats.primary.total}
+                  segments={[
+                    { count: provider.healthy, tone: 'good' },
+                    { count: provider.primary - provider.healthy, tone: 'muted' },
+                  ]}
+                />
               </li>
             ))}
           </ul>
