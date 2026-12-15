@@ -163,7 +163,7 @@ describe('soakStream', () => {
       drops: 0,
       failedDials: 0,
       unreachable: false,
-      diagnostics: { samplerFailed: true },
+      diagnostics: { samplerFailed: 'video' },
     });
     expect(failures).toEqual(['video output failed']);
     expect(result.legs).toHaveLength(1);
@@ -194,8 +194,33 @@ describe('soakStream', () => {
       diagnostics: {
         audio: { kind: 'missing', track: 0, observedSeconds: 0 },
         visual: { kind: 'freeze', seconds: 12 },
-        samplerFailed: true,
+        samplerFailed: 'audio',
       },
+    });
+    expect(result.legs).toHaveLength(1);
+  });
+
+  it.runIf(usable)('records both sampler failures when each needs a separate retry', async () => {
+    const ffmpeg = stub('both-samplers-fail', [
+      'for arg in "$@"; do',
+      '  case "$arg" in',
+      "    pipe:3) printf '%s\\n' 'Error opening output file pipe:3.' >&2; exit 1 ;;",
+      "    0:a:0) printf '%s\\n' 'Error initializing filters' >&2; exit 1 ;;",
+      '  esac',
+      'done',
+      'exec sleep 60',
+    ]);
+    const result = await soakStream(URL_, {
+      seconds: 3,
+      ffmpegPath: ffmpeg,
+      audioTrack: 0,
+      sampleVideo: true,
+      backoffMs: [0],
+    });
+    expect(result).toMatchObject({
+      failedDials: 0,
+      unreachable: false,
+      diagnostics: { samplerFailed: 'both' },
     });
     expect(result.legs).toHaveLength(1);
   });
@@ -253,7 +278,7 @@ describe('soakStream', () => {
     expect(result).toMatchObject({
       failedDials: 0,
       unreachable: false,
-      diagnostics: { audio: { kind: 'unavailable' }, samplerFailed: true },
+      diagnostics: { audio: { kind: 'unavailable' }, samplerFailed: 'audio' },
     });
   });
 

@@ -20,6 +20,7 @@ import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
 import { describeSoakAudio } from '@/lib/soak-audio';
+import { describeSoakSamplerFailure } from '@/lib/soak-diagnostics';
 import { describeSoakProgress } from '@/lib/soak-progress';
 import { describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredSoakResult } from '@/lib/store';
@@ -3584,7 +3585,9 @@ function StreamList({
                           </span>
                         )}
                         {r.lastSoak.diagnostics?.samplerFailed && (
-                          <span className="block">A media sampler was unavailable</span>
+                          <span className="block">
+                            {describeSoakSamplerFailure(r.lastSoak.diagnostics.samplerFailed)}
+                          </span>
                         )}
                       </span>
                     )}

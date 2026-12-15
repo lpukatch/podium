@@ -13,6 +13,7 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { type ChildProcess, spawn } from 'child_process';
 import { mergeSoakAudio, SOAK_AUDIO_FILTER, type SoakAudio, SoakAudioMonitor } from './soak-audio';
+import type { SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import { SOAK_VISUAL_FILTER, type SoakVisual, SoakVisualMonitor } from './soak-visual';
 
@@ -908,7 +909,7 @@ export interface SoakDiagnostics {
   audio?: SoakAudio;
   progress?: SoakProgress;
   visual?: SoakVisual;
-  samplerFailed?: true;
+  samplerFailed?: SoakSamplerFailure;
 }
 
 export interface SoakResult {
@@ -1070,7 +1071,7 @@ export async function soakStream(
   let audio: SoakAudio | undefined;
   let sampleVideo = options.sampleVideo ?? false;
   let audioTrack = options.audioTrack;
-  let samplerFailed = false;
+  let samplerFailed: Exclude<SoakSamplerFailure, true> | undefined;
 
   const summarise = (): SoakResult => ({
     ...((progress || visual || audio || samplerFailed) && {
@@ -1078,7 +1079,7 @@ export async function soakStream(
         progress,
         visual,
         audio,
-        ...(samplerFailed && { samplerFailed: true as const }),
+        ...(samplerFailed && { samplerFailed }),
       },
     }),
     legs,
@@ -1145,7 +1146,7 @@ export async function soakStream(
     if (leg.retryWithout) {
       // A sampler can fail even if the input works. Keep the other sampler
       // on the next leg and wait the normal gap before recording a verdict.
-      samplerFailed = true;
+      samplerFailed = samplerFailed ? 'both' : leg.retryWithout;
       if (leg.retryWithout === 'audio') audioTrack = undefined;
       else sampleVideo = false;
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
