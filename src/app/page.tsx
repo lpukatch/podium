@@ -3593,7 +3593,7 @@ function StreamList({
                           </span>
                         )}
                         {r.lastSoak.diagnostics?.samplerFailed && (
-                          <span className="block">Media sampling fell back to transport only</span>
+                          <span className="block">A media sampler was unavailable</span>
                         )}
                       </span>
                     )}

@@ -769,6 +769,15 @@ can look like a freeze or loop. Small changes and longer loops can escape
 detection. Repeated audio alone cannot tell whether video is frozen, and a
 frozen picture can have live audio. This sampler uses video for both findings.
 
+The same soak can sample one audio track. The result shows which track Podium sampled
+and for how long. Podium reports sustained silence after at least 15 consecutive seconds
+below the sound threshold. Short quiet passages, missing tracks, and failed analysis
+have separate results. Podium stores no audio samples, and these findings do not change ranking.
+
+To skip audio analysis where silence is expected, use **Skip soak audio analysis for groups**
+in the soak settings. Enter comma-separated Dispatcharr group IDs.
+Podium still checks a stream if it is also assigned to a channel in a group without an exemption.
+
 ### Needs attention
 
 Open **Needs attention** to see playback problems, missing evidence, and backup
