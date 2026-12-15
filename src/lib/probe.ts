@@ -19,6 +19,7 @@ import {
   type SoakBlackout,
   SoakBlackoutMonitor,
 } from './soak-blackout';
+import type { SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import { SOAK_VISUAL_FILTER, type SoakVisual, SoakVisualMonitor } from './soak-visual';
 
@@ -915,7 +916,7 @@ export interface SoakDiagnostics {
   blackout?: SoakBlackout;
   progress?: SoakProgress;
   visual?: SoakVisual;
-  samplerFailed?: true;
+  samplerFailed?: SoakSamplerFailure;
 }
 
 export interface SoakResult {
@@ -1078,7 +1079,7 @@ export async function soakStream(
   let blackout: SoakBlackout | undefined;
   let sampleVideo = options.sampleVideo ?? false;
   let audioTrack = options.audioTrack;
-  let samplerFailed = false;
+  let samplerFailed: Exclude<SoakSamplerFailure, true> | undefined;
 
   const summarise = (): SoakResult => ({
     ...((progress || visual || audio || blackout || samplerFailed) && {
@@ -1087,7 +1088,7 @@ export async function soakStream(
         visual,
         audio,
         blackout,
-        ...(samplerFailed && { samplerFailed: true as const }),
+        ...(samplerFailed && { samplerFailed }),
       },
     }),
     legs,
@@ -1154,7 +1155,7 @@ export async function soakStream(
     if (leg.retryWithout) {
       // A sampler can fail even if the input works. Keep the other sampler
       // on the next leg and wait the normal gap before recording a verdict.
-      samplerFailed = true;
+      samplerFailed = samplerFailed ? 'both' : leg.retryWithout;
       if (leg.retryWithout === 'audio') audioTrack = undefined;
       else sampleVideo = false;
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);

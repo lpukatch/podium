@@ -70,6 +70,7 @@ import { AbortFlag, laneKey, type ProbeJob, runLanes } from './scheduler';
 import { withRulesLock } from './server/state';
 import { describeSoakAudio } from './soak-audio';
 import { describeSoakBlackout } from './soak-blackout';
+import { describeSoakSamplerFailure } from './soak-diagnostics';
 import {
   laneQuotas,
   makeKickDetector,
@@ -550,9 +551,7 @@ export function describeSoak(result: SoakResult): string {
     parts.push(describeSoakBlackout(result.diagnostics.blackout, result.heldMs));
   }
   if (result.diagnostics?.samplerFailed) {
-    parts.push(
-      result.diagnostics.audio ? 'media sampling unavailable' : 'video sampling unavailable',
-    );
+    parts.push(describeSoakSamplerFailure(result.diagnostics.samplerFailed));
   }
   return parts.join(', ');
 }
