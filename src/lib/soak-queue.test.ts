@@ -106,8 +106,22 @@ describe('the soak queue', () => {
       ]),
     );
     store.clearSoaks([20]);
+    expect(store.pendingSoaks()).toEqual([]);
+    expect(store.reportPlayback(report)).toBe(known);
+    expect(store.pendingSoaks()).toMatchObject([
+      { streamId: 20, source: 'diagnostic', seconds: 240 },
+    ]);
+    expect(store.playbackReports(10).find((item) => item.id === known)).toMatchObject({
+      status: 'queued',
+      occurrences: 3,
+    });
+    store.clearSoaks([20]);
     store.queueSoaks([{ streamId: 20 }]);
     expect(store.playbackReports(10).find((item) => item.id === known)?.status).toBe('cleared');
+    expect(store.reportPlayback(report)).toBe(known);
+    expect(store.pendingSoaks()).toMatchObject([
+      { streamId: 20, source: 'diagnostic', seconds: 240 },
+    ]);
   });
 });
 

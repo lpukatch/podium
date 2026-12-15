@@ -832,8 +832,8 @@ make a stream outrank an identical one by having been watched more, and an
 unwatched stream cannot out-score its way past a measured one either: once the
 weight is on, the ordering sinks never-observed streams below every measured
 one, the same "unmeasured is not better" rule it already applied to unmeasured
-bitrates. The way out of that bucket is a measurement — the soak sweep takes
-never-observed streams first.
+bitrates. Viewer playback and full-length soaks can add stability evidence for
+an unmeasured stream. A clean backup screening does not count.
 
 The weight is seeded at 0.15 on new installs and 0 on existing ones, like every
 other term added since the first release. On the H.264 1080p feed it was
@@ -978,9 +978,13 @@ leave one request each.
 
 **Settings → App settings → Checking streams → Stability and long checks → Soak during these hours** turns on the automatic version.
 Give it a range like `03:00-06:00` (ranges that cross midnight are fine) and
-Podium fills whatever capacity is spare inside it, measuring streams it knows
-least about first: never-observed before stale, oldest before newest, slot 0
-before the rest.
+Podium uses spare capacity for recently promoted primaries, primaries with
+reliability problems or no backup, upcoming live events, and first backups.
+It reserves every fourth place for routine coverage when both groups have work.
+
+Primaries use the configured soak length. The sweep checks backups for up to
+45 seconds and records any drops in the stability ledger. A clean screening
+still appears in the soak results. It does not earn stability credit for ranking.
 
 It cannot cover everything, and the arithmetic is worth seeing before you widen
 it. On a 449-channel install with 3,318 matched streams and 13 provider

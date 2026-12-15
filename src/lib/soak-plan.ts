@@ -33,6 +33,10 @@
  * served to anybody, so measuring whether it holds changes nothing. The top
  * few per channel are where a demotion can actually alter what a viewer gets.
  * At the default of three that is ~1,350 streams, or about three nights.
+ *
+ * The sweep gives primaries a full-length soak and screens backups for up to
+ * 45 seconds. A screening drop is stability evidence; a clean screening
+ * does not replace the longer observation needed to earn stability credit.
  */
 
 import type { StabilityRecord } from './stability';
@@ -149,14 +153,14 @@ export interface SoakPlanOptions {
 }
 
 /**
- * The streams worth soaking next, best use of a slot first.
+ * Order due streams by risk, with every fourth place reserved for routine
+ * coverage when both groups have work. Candidates without a reason are
+ * grouped with priority work.
  *
- * Never-observed before stale, then oldest-first, then by slot. Coverage leads
- * because the term this feeds gives full marks to a stream it knows nothing
- * about: an unmeasured stream is not merely unranked, it is ranked *as though
- * it holds*, so the first measurement of a stream is worth more than the
- * hundredth of another. Slot breaks the ties that remain, which keeps a
- * channel's own order meaningful inside a night that cannot finish it.
+ * Within each group, start with SOAK_REASONS order. Each extra day that a
+ * measured stream waits past maxAgeMs improves its priority by one step.
+ * Break ties by favoring unobserved streams, then older observations, then
+ * earlier slots in the channel's order.
  */
 export function planSoaks(options: SoakPlanOptions): number[] {
   const { candidates, records, maxPerChannel, maxAgeMs, now, limit } = options;
@@ -174,7 +178,7 @@ export function planSoaks(options: SoakPlanOptions): number[] {
   });
 
   const ordered = eligible.sort((a, b) => {
-    const priority = (candidate: SoakCandidate): number => {
+    const score = (candidate: SoakCandidate): number => {
       const reason = candidate.reason ? SOAK_REASONS.indexOf(candidate.reason) : 0;
       const last = Math.max(
         records.get(candidate.streamId)?.lastSeenAt ?? 0,
@@ -186,7 +190,7 @@ export function planSoaks(options: SoakPlanOptions): number[] {
       return reason - age;
     };
     if (a.reason || b.reason) {
-      const risk = priority(a) - priority(b);
+      const risk = score(a) - score(b);
       if (risk !== 0) return risk;
     }
     const ra = records.get(a.streamId);
