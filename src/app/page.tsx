@@ -29,6 +29,7 @@ import { ProgressView } from './progress-view';
 import { ProviderGroupFilterEditor } from './provider-group-filter';
 import { QualityView } from './quality-view';
 import { RankingPreview } from './ranking-preview';
+import { SavedChannelViews } from './saved-channel-views';
 import { SettingsView } from './settings-view';
 import { StatsView } from './stats-view';
 import { StreamGroupsView } from './stream-groups-view';
@@ -1993,6 +1994,7 @@ export default function Page() {
                       those measurements load.
                     </p>
                   )}
+                  <SavedChannelViews view={channelView} onOpen={changeChannelView} />
                   <p className="mt-2 text-sm tabular-nums text-[var(--color-muted)]">
                     {allChannels.length} channels
                     {allChannels.length > 500 && (
