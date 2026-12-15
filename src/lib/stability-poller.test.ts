@@ -194,6 +194,64 @@ describe('the session poller', () => {
     );
   };
 
+  it('queues a failed viewer source but leaves a probe-only source out', async () => {
+    stubWithConnect([]);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 14, 12));
+    const cfg = config();
+    storeSettings(cfg, {
+      PODIUM_STABILITY: 'true',
+      PODIUM_STABILITY_POLL_MS: '10000',
+      PODIUM_CONNECT_EVENTS: 'true',
+      PODIUM_CONNECT_URL: 'http://podium:3456',
+      PODIUM_SOAK_WINDOW: '01:00-02:00',
+    });
+    const viewerKey = '8a678579-3333-4455-8765-bafabafabafa';
+    const probeKey = '1e561567-3333-4455-8765-bafabafabafa';
+    status = [
+      live({ channel_id: viewerKey, clients: [{ user_agent: 'TV player' }] }),
+      live({
+        channel_id: probeKey,
+        stream_id: 88013,
+        clients: [{ user_agent: 'Podium-Probe/1' }],
+      }),
+    ];
+    stop = await startWorker(cfg, () => {});
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const writer = new Store(cfg.dbPath);
+    try {
+      const receivedAt = Date.now() + 1000;
+      writer.recordConnectEvents([
+        {
+          event: 'stream_switch',
+          channelKey: viewerKey,
+          streamId: 77177,
+          previousStreamId: 77013,
+          reason: 'max_retries_exceeded',
+          receivedAt,
+        },
+        {
+          event: 'channel_error',
+          channelKey: probeKey,
+          streamId: 88013,
+          previousStreamId: null,
+          reason: 'buffering_timeout',
+          receivedAt,
+        },
+      ]);
+      status = [];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(writer.pendingSoaks()).toMatchObject([
+        { streamId: 77013, source: 'viewer_failure', seconds: 240 },
+      ]);
+      expect(writer.pendingSoaks(10, { excludeSweep: true })).toEqual([]);
+      expect(writer.lastViewerDiagnosticAt()).not.toBeNull();
+    } finally {
+      writer.close();
+    }
+  });
+
   it('folds a queued switch into the ledger at the instant the delivery arrived', async () => {
     stubWithConnect([]);
     vi.useFakeTimers();

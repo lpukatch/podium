@@ -397,6 +397,26 @@ describes a channel whose legs have moved on, and folding it late would close a
 leg that is serving fine now. The failures it named are lost to the ledger,
 which is the same undercount a sample that could not read the channel makes.
 
+#### Queue diagnostics from viewer failures
+
+When Connect is active and `PODIUM_SOAK_WINDOW` is set, Podium can queue a four-minute soak after a viewer failure.
+The soak waits for quiet hours and spare provider capacity. Its results are advisory and do not change rankings.
+
+[Dispatcharr's live proxy](https://github.com/Dispatcharr/Dispatcharr/blob/d45a431b93767724915403ce7ca9409f87b57298/apps/proxy/live_proxy/input/manager.py)
+names the old stream in `stream_switch.previous_stream_id`. When a buffering timeout cannot switch streams,
+it sends `channel_error` with `error_type: buffering_timeout` and the stalled `stream_id` when known.
+Podium accepts automatic switch reasons `buffering_timeout`, `health_monitor`, and `max_retries_exceeded`.
+
+The webhook does not identify the viewer or give an event time. Podium matches the delivery time, channel,
+and failed stream against a prior `/proxy/ts/status` sample at most 30 seconds old.
+The sample must show a client with a user agent different from `PODIUM_PROBE_CLIENT_USER_AGENT`.
+Podium skips older builds that omit the required fields, preview streams, and failures that occur between polls without a match.
+It ignores ordinary viewer stops, manual switches, and duplicate signals for the same stream within ten minutes.
+The scheduling record retains only the stream ID and match time.
+
+The Connect activity panel shows whether Podium has matched a failure to viewer playback. A working subscription
+can remain in the waiting state if nobody experiences a matching failure.
+
 **Settings → Checking streams → Dispatcharr live event activity** shows the
 subscription check status, last accepted event, accepted delivery and receiver
 error totals, subscription sync errors, and pending queue size. It refreshes

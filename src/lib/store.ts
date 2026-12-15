@@ -653,6 +653,11 @@ CREATE INDEX IF NOT EXISTS playback_reports_channel ON playback_reports (channel
 CREATE INDEX IF NOT EXISTS playback_reports_stream ON playback_reports (stream_id);
 CREATE INDEX IF NOT EXISTS playback_reports_time ON playback_reports (last_seen_at);
 
+CREATE TABLE IF NOT EXISTS viewer_diagnostic_signals (
+    stream_id  INTEGER PRIMARY KEY,
+    matched_at INTEGER NOT NULL
+);
+
 -- The latest completed active measurement for each stream. The stability ledger
 -- keeps every leg for ranking; this small summary lets the channel editor show
 -- the result of one soak without guessing its boundaries from those legs.
@@ -792,7 +797,7 @@ export const STABILITY_HISTORY_MS = 14 * 86_400_000;
  * apply, because those are decided by `laneLimits` long before the queue is
  * read. The only thing it overrides is the clock.
  */
-export type SoakSource = 'manual' | 'now' | 'sweep' | 'diagnostic';
+export type SoakSource = 'manual' | 'now' | 'sweep' | 'diagnostic' | 'viewer_failure';
 
 /** One stream waiting to be soaked. */
 export interface SoakRequest {
@@ -2207,6 +2212,9 @@ export class Store {
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM playback_reports WHERE last_seen_at < ?').run(now - 30 * 86_400_000);
+      this.sql('DELETE FROM viewer_diagnostic_signals WHERE matched_at < ?').run(
+        now - 30 * 86_400_000,
+      );
     })();
     // A failed transaction must leave maintenance due for the next attempt.
     if (maintenance) {
@@ -4116,10 +4124,20 @@ export class Store {
            source  = CASE WHEN excluded.source = 'now' THEN excluded.source
                           WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
                             THEN excluded.source
+                          WHEN excluded.source = 'viewer_failure' AND soak_requests.source = 'sweep'
+                            THEN excluded.source
+                          WHEN excluded.source = 'manual' AND soak_requests.source = 'viewer_failure'
+                            THEN excluded.source
                           ELSE soak_requests.source END,
            seconds = CASE WHEN excluded.source = 'diagnostic'
                             THEN MAX(COALESCE(soak_requests.seconds, 0), excluded.seconds)
+                          WHEN excluded.source = 'viewer_failure' AND soak_requests.source = 'sweep'
+                            THEN MAX(COALESCE(soak_requests.seconds, 0), excluded.seconds)
+                          WHEN excluded.source = 'viewer_failure'
+                            THEN soak_requests.seconds
                           WHEN soak_requests.source = 'diagnostic' AND excluded.source <> 'now'
+                            THEN soak_requests.seconds
+                          WHEN soak_requests.source = 'viewer_failure' AND excluded.source = 'sweep'
                             THEN soak_requests.seconds
                           ELSE excluded.seconds END`,
         );
@@ -4129,6 +4147,34 @@ export class Store {
         return this.pendingSoakCount().total - before;
       })
       .immediate();
+  }
+
+  /** Persist only the failed stream and the time, including across worker restarts. */
+  queueViewerDiagnostics(streamIds: number[], now = Date.now()): void {
+    if (streamIds.length === 0) return;
+    this.db
+      .transaction(() => {
+        const upsert = this.sql(
+          `INSERT INTO viewer_diagnostic_signals (stream_id, matched_at) VALUES (?, ?)
+         ON CONFLICT(stream_id) DO UPDATE SET matched_at = excluded.matched_at
+         WHERE matched_at <= ?`,
+        );
+        const rows = [];
+        for (const streamId of streamIds) {
+          if (upsert.run(streamId, now, now - REPORT_REPEAT_MS).changes) {
+            rows.push({ streamId, seconds: TARGETED_SOAK_SECONDS });
+          }
+        }
+        this.queueSoaks(rows, 'viewer_failure');
+      })
+      .immediate();
+  }
+
+  lastViewerDiagnosticAt(): number | null {
+    const row = this.sql('SELECT MAX(matched_at) AS at FROM viewer_diagnostic_signals').get() as {
+      at: number | null;
+    };
+    return row.at;
   }
 
   reportPlayback(report: PlaybackReport): number {
@@ -4242,14 +4288,15 @@ export class Store {
       options.excludeSweep
         ? this.sql(
             `SELECT stream_id, channel_id, queued_at, source, seconds
-               FROM soak_requests WHERE source <> 'sweep'
+               FROM soak_requests WHERE source NOT IN ('sweep', 'viewer_failure')
               ORDER BY queued_at - CASE WHEN source = 'diagnostic' THEN 86400000 ELSE 0 END,
                        stream_id LIMIT ?`,
           ).all(limit)
         : this.sql(
             `SELECT stream_id, channel_id, queued_at, source, seconds
                FROM soak_requests
-              ORDER BY queued_at - CASE WHEN source = 'diagnostic' THEN 86400000 ELSE 0 END,
+              ORDER BY queued_at - CASE source WHEN 'diagnostic' THEN 86400000
+                                               WHEN 'viewer_failure' THEN 43200000 ELSE 0 END,
                        stream_id LIMIT ?`,
           ).all(limit)
     ) as Array<{
@@ -4264,7 +4311,10 @@ export class Store {
       channelId: row.channel_id,
       queuedAt: row.queued_at,
       source:
-        row.source === 'sweep' || row.source === 'now' || row.source === 'diagnostic'
+        row.source === 'sweep' ||
+        row.source === 'now' ||
+        row.source === 'diagnostic' ||
+        row.source === 'viewer_failure'
           ? row.source
           : 'manual',
       seconds: row.seconds,
@@ -4884,6 +4934,7 @@ export class Store {
       this.sql('DELETE FROM soak_requests').run();
       this.sql('DELETE FROM soak_results').run();
       this.sql('DELETE FROM playback_reports').run();
+      this.sql('DELETE FROM viewer_diagnostic_signals').run();
       // Records of past passes and state derived from them. A reset that kept
       // any of these would leave the UI and the metrics narrating data the
       // reset just disowned.
