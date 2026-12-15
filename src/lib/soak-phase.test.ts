@@ -14,12 +14,13 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config';
-import type { ProbeResult, SoakResult } from './probe';
+import { type ProbeResult, parsePayload, type SoakResult } from './probe';
 import { RulesSource } from './rules-source';
 import { Runner } from './runner';
 import { Store } from './store';
 
 type SoakOptions = {
+  audioTrack?: number;
   seconds?: number;
   minGapMs?: number;
   onConnect?: (at: number) => void;
@@ -173,6 +174,29 @@ describe('the soak phase', () => {
     });
     expect(store.stabilityLegs(101)).toEqual([]);
     expect(store.pendingSoaks()).toEqual([]);
+  });
+
+  it('samples the cached surround track when the stereo track has the same language', async () => {
+    store.clearSoaks();
+    store.queueSoaks([{ streamId: 101 }]);
+    store.put(101, 'h101', {
+      ...parsePayload({
+        streams: [
+          { codec_type: 'video', width: 1920, height: 1080 },
+          { codec_type: 'audio', channels: 2, tags: { language: 'eng' } },
+          { codec_type: 'audio', channels: 6, tags: { language: 'eng' } },
+        ],
+      }),
+      elapsedMs: 100,
+      error: '',
+    });
+    const sampled: Array<number | undefined> = [];
+    script.run = async (_url, options) => {
+      sampled.push(options.audioTrack);
+      return clean();
+    };
+    await runner({ PODIUM_SOAK_COOLDOWN_MS: '0' }).runOnce();
+    expect(sampled).toEqual([1]);
   });
 
   it('leaves a connection spare on the account', async () => {
