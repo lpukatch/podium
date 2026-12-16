@@ -120,3 +120,28 @@ it('keeps a diagnostic running when an older poll returns queued after a newer p
     expect(container.textContent).toContain('Diagnostic running');
   });
 });
+
+it('applies an older successful poll after a newer poll fails', async () => {
+  const older = Promise.withResolvers<Response>();
+  const newer = Promise.withResolvers<Response>();
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockReturnValueOnce(older.promise)
+    .mockReturnValueOnce(newer.promise);
+
+  await withReports(fetchReports, async (container) => {
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(fetchReports).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      newer.resolve(new Response(null, { status: 503 }));
+    });
+    expect(container.textContent).toContain('Diagnostic queued');
+
+    await act(async () => {
+      older.resolve(Response.json({ reports: [{ ...report, status: 'running' }] }));
+    });
+    expect(container.textContent).toContain('Diagnostic running');
+  });
+});
