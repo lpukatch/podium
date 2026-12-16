@@ -5,22 +5,19 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { PlaybackReports } from './playback-reports';
 
-it('keeps a newly queued diagnostic visible when the initial report list arrives late', async () => {
-  const initial = Promise.withResolvers<Response>();
-  const poll = Promise.withResolvers<Response>();
-  const report = {
-    id: 1,
-    symptom: 'looping',
-    streamId: 2,
-    lastSeenAt: '2026-12-15T00:00:00Z',
-    occurrences: 1,
-    status: 'queued',
-  };
-  const fetchReports = vi
-    .fn<typeof fetch>()
-    .mockReturnValueOnce(initial.promise)
-    .mockResolvedValueOnce(Response.json({ reports: [report] }))
-    .mockReturnValueOnce(poll.promise);
+const report = {
+  id: 1,
+  symptom: 'looping',
+  streamId: 2,
+  lastSeenAt: '2026-12-15T00:00:00Z',
+  occurrences: 1,
+  status: 'queued',
+};
+
+async function withReports(
+  fetchReports: typeof fetch,
+  test: (container: HTMLElement) => Promise<void>,
+) {
   vi.stubGlobal('fetch', fetchReports);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.useFakeTimers();
@@ -33,6 +30,24 @@ it('keeps a newly queued diagnostic visible when the initial report list arrives
         createElement(PlaybackReports, { channelId: 1, streams: [{ id: 2, name: 'HD' }] }),
       );
     });
+    await test(container);
+  } finally {
+    await act(async () => root.unmount());
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+}
+
+it('keeps a newly queued diagnostic visible when the initial report list arrives late', async () => {
+  const initial = Promise.withResolvers<Response>();
+  const poll = Promise.withResolvers<Response>();
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockReturnValueOnce(initial.promise)
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockReturnValueOnce(poll.promise);
+
+  await withReports(fetchReports, async (container) => {
     await act(async () => {
       container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
     });
@@ -50,9 +65,83 @@ it('keeps a newly queued diagnostic visible when the initial report list arrives
       poll.resolve(Response.json({ reports: [{ ...report, status: 'running' }] }));
     });
     expect(container.textContent).toContain('Diagnostic running');
-  } finally {
-    await act(async () => root.unmount());
-    vi.useRealTimers();
-    vi.unstubAllGlobals();
-  }
+  });
+});
+
+it('keeps a saved report when an in-flight poll returns an older list', async () => {
+  const submission = Promise.withResolvers<Response>();
+  const poll = Promise.withResolvers<Response>();
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockReturnValueOnce(submission.promise)
+    .mockReturnValueOnce(poll.promise);
+
+  await withReports(fetchReports, async (container) => {
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(fetchReports).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      submission.resolve(Response.json({ reports: [{ ...report, occurrences: 2 }] }));
+    });
+    expect(container.textContent).toContain('2 reports');
+
+    await act(async () => {
+      poll.resolve(Response.json({ reports: [report] }));
+    });
+    expect(container.textContent).toContain('2 reports');
+  });
+});
+
+it('keeps a diagnostic running when an older poll returns queued after a newer poll', async () => {
+  const older = Promise.withResolvers<Response>();
+  const newer = Promise.withResolvers<Response>();
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockReturnValueOnce(older.promise)
+    .mockReturnValueOnce(newer.promise);
+
+  await withReports(fetchReports, async (container) => {
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(fetchReports).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      newer.resolve(Response.json({ reports: [{ ...report, status: 'running' }] }));
+    });
+    expect(container.textContent).toContain('Diagnostic running');
+
+    await act(async () => {
+      older.resolve(Response.json({ reports: [report] }));
+    });
+    expect(container.textContent).toContain('Diagnostic running');
+  });
+});
+
+it('applies an older successful poll after a newer poll fails', async () => {
+  const older = Promise.withResolvers<Response>();
+  const newer = Promise.withResolvers<Response>();
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockReturnValueOnce(older.promise)
+    .mockReturnValueOnce(newer.promise);
+
+  await withReports(fetchReports, async (container) => {
+    await act(async () => vi.advanceTimersByTimeAsync(10000));
+    expect(fetchReports).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      newer.resolve(new Response(null, { status: 503 }));
+    });
+    expect(container.textContent).toContain('Diagnostic queued');
+
+    await act(async () => {
+      older.resolve(Response.json({ reports: [{ ...report, status: 'running' }] }));
+    });
+    expect(container.textContent).toContain('Diagnostic running');
+  });
 });
