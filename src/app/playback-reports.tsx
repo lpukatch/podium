@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useEffect, useRef, useState } from 'react';
 import { PLAYBACK_SYMPTOMS } from '@/lib/playback-reports';
 import { describeSoakAudio } from '@/lib/soak-audio';
 import { describeSoakBlackout } from '@/lib/soak-blackout';
@@ -32,6 +32,7 @@ export function PlaybackReports({
   const [reports, setReports] = useState<StoredPlaybackReport[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
+  const submissionVersion = useRef(0);
   const hasQueued = reports.some(
     (report) => report.status === 'queued' || report.status === 'running',
   );
@@ -39,12 +40,16 @@ export function PlaybackReports({
   useEffect(() => {
     const abort = new AbortController();
     const refresh = async () => {
+      const version = submissionVersion.current;
       try {
         const response = await fetch(`/api/playback-reports?channelId=${channelId}`, {
           cache: 'no-store',
           signal: abort.signal,
         });
-        if (response.ok) setReports((await response.json()).reports);
+        if (!response.ok) return;
+        const { reports } = await response.json();
+        // A read started before a successful submission may hold an older list.
+        if (!abort.signal.aborted && version === submissionVersion.current) setReports(reports);
       } catch {
         // A later poll or submission can still update the list.
       }
@@ -77,6 +82,7 @@ export function PlaybackReports({
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Could not submit report.');
+      submissionVersion.current++;
       setReports(body.reports);
       setMessage('Report saved.');
     } catch (error) {
