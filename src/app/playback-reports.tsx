@@ -39,7 +39,10 @@ export function PlaybackReports({
 
   useEffect(() => {
     const abort = new AbortController();
+    let nextRead = 0;
+    let lastAppliedRead = 0;
     const refresh = async () => {
+      const read = ++nextRead;
       const version = submissionVersion.current;
       try {
         const response = await fetch(`/api/playback-reports?channelId=${channelId}`, {
@@ -48,8 +51,15 @@ export function PlaybackReports({
         });
         if (!response.ok) return;
         const { reports } = await response.json();
-        // A read started before a successful submission may hold an older list.
-        if (!abort.signal.aborted && version === submissionVersion.current) setReports(reports);
+        // Don't replace the list from a successful submission or a newer read with stale data.
+        if (
+          abort.signal.aborted ||
+          version !== submissionVersion.current ||
+          read <= lastAppliedRead
+        )
+          return;
+        lastAppliedRead = read;
+        setReports(reports);
       } catch {
         // A later poll or submission can still update the list.
       }
