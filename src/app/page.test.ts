@@ -17,7 +17,7 @@ describe('navigation links', () => {
     ['channel=7&action=history', 'groups'],
     ['tab=all&channel=7', 'all'],
     ['tab=settings&section=backup', 'settings'],
-    ['tab=streams', 'streams'],
+    ['tab=streams', 'all'],
     ['tab=toString', 'stats'],
   ])('resolves %s to %s', (query, expected) => {
     expect(tabFromUrl(new URLSearchParams(query))).toBe(expected);

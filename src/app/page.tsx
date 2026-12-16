@@ -290,7 +290,6 @@ const TAB_LABELS = {
   all: 'All channels',
   groups: 'Groups',
   rules: 'Rules',
-  streams: 'Stream search',
   progress: 'Live progress',
   providers: 'Providers',
   ranking: 'Ranking',
@@ -301,7 +300,7 @@ const TAB_LABELS = {
 
 const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
   { id: 'overview', label: 'Overview', views: ['stats', 'dead'] },
-  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules', 'streams'] },
+  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules'] },
   { id: 'reliability', label: 'Reliability', views: ['progress', 'providers'] },
   {
     id: 'optimization',
@@ -323,6 +322,7 @@ const CHANNEL_ACTION_LABELS: Record<ChannelAction, string> = {
 
 export function tabFromUrl(params: URLSearchParams): Tab {
   const tab = params.get('tab');
+  if (tab === 'streams') return 'all'; // Bookmarks for the retired Stream search tab.
   if (tab && Object.hasOwn(TAB_LABELS, tab)) return tab as Tab;
   // Older links to a group or channel omitted the tab entirely.
   return ['group', 'channel'].some((key) => {
@@ -443,6 +443,7 @@ export default function Page() {
   const [channelAction, setChannelAction] = useState<{ target: ChannelAction } | null>(null);
   const [filter, setFilter] = useState('');
   const [channelView, setChannelView] = useState<ChannelView | null>(DEFAULT_CHANNEL_VIEW);
+  const [channelPanel, setChannelPanel] = useState<'filters' | 'views' | null>(null);
   const reliabilityFilter = channelView?.reliability ?? null;
   const { report: reliabilityReport, error: reliabilityError } = useChannelReliability(
     tab === 'all' && reliabilityFilter !== null,
@@ -649,11 +650,11 @@ export default function Page() {
     [tab, section, groupId, channelId],
   );
 
-  const changeChannelView = (view: ChannelView, replace = false) => {
+  const changeChannelView = (view: ChannelView) => {
     const url = new URL(window.location.href);
+    url.searchParams.set('tab', 'all');
     writeChannelView(url.searchParams, view);
-    if (replace) window.history.replaceState(window.history.state, '', url);
-    else window.history.pushState(null, '', url);
+    window.history.pushState(null, '', url);
     setChannelView(view);
     setShowAllChannels(false);
   };
@@ -1196,7 +1197,7 @@ export default function Page() {
 
   const allChannels = useMemo(() => {
     if (!channelView) return [];
-    const { filter, group, backups, query, sort, showDisabled } = channelView;
+    const { filter, group, backups, sort, showDisabled } = channelView;
     const out: Array<ChannelRow & { groupName: string; groupId: number | null; groupMode: Mode }> =
       [];
     for (const g of groups) {
@@ -1210,12 +1211,10 @@ export default function Page() {
       for (const c of ungrouped)
         out.push({ ...c, groupName: 'Ungrouped', groupId: null, groupMode: 'always' });
     }
-    const text = query.trim().toLowerCase();
     return out
       .filter((c) => {
         if (reliabilityIds !== null && !reliabilityIds.has(c.id)) return false;
         if (backups !== null && Math.max(0, c.assigned - 1) !== backups) return false;
-        if (text && !c.name.toLowerCase().includes(text)) return false;
         if (filter === 'regex') return c.regexCount > 0;
         if (filter === 'nomatch') return c.groupMode !== 'never' && c.hasRule && c.matched === 0;
         if (filter === 'dead') return deadFirstIds.has(c.id);
@@ -1230,6 +1229,15 @@ export default function Page() {
 
   const viewGroup = channelView?.group;
   const missingViewGroup = typeof viewGroup === 'number' && !groups.some((g) => g.id === viewGroup);
+  const channelOptionsCount = channelView
+    ? [
+        channelView.group !== null,
+        channelView.backups !== null,
+        channelView.reliability !== null,
+        channelView.sort !== DEFAULT_CHANNEL_VIEW.sort,
+        channelView.showDisabled,
+      ].filter(Boolean).length
+    : 0;
 
   const totals = useMemo(() => {
     const active = groups.filter((g) => g.mode !== 'never');
@@ -1583,12 +1591,6 @@ export default function Page() {
                 <StreamGroupsView />
               </div>
             )}
-            {tab === 'streams' && (
-              <div className="p-5">
-                <StreamSearch />
-              </div>
-            )}
-
             {tab === 'settings' && (
               <>
                 <nav
@@ -1916,132 +1918,197 @@ export default function Page() {
             )}
             {tab === 'all' && channelView && (
               <>
-                <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)] p-4">
-                  <div className="flex flex-wrap gap-2">
-                    {chanChips.map(([v, label]) => (
-                      <button
-                        type="button"
-                        key={v}
-                        onClick={() => changeChannelView({ ...channelView, filter: v })}
-                        aria-pressed={channelView.filter === v}
-                        className={chip(channelView.filter === v)}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="mt-3 flex items-center gap-3">
-                    <input
-                      value={channelView.query}
-                      onChange={(e) =>
-                        changeChannelView({ ...channelView, query: e.target.value }, true)
-                      }
-                      aria-label="Filter channels"
-                      placeholder="Filter channels…"
-                      className="min-w-0 flex-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-canvas)] px-3 py-2 outline-none focus:border-[var(--color-accent)]"
-                    />
-                    <label className="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-[var(--color-muted)]">
-                      <input
-                        type="checkbox"
-                        checked={channelView.showDisabled}
-                        onChange={(e) =>
-                          changeChannelView({ ...channelView, showDisabled: e.target.checked })
-                        }
-                        className="contrast-checkbox h-4 w-4 shrink-0"
-                      />
-                      Show disabled
-                    </label>
-                  </div>
-                  <div className="mt-3 flex flex-wrap gap-3">
-                    <label className="flex items-center gap-2 text-sm">
-                      Group
-                      <select
-                        className={btn}
-                        value={channelView.group ?? ''}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          changeChannelView({
-                            ...channelView,
-                            group: value === 'ungrouped' ? value : value ? Number(value) : null,
-                          });
-                        }}
-                      >
-                        <option value="">All groups</option>
-                        <option value="ungrouped">Ungrouped</option>
-                        {missingViewGroup && (
-                          <option value={viewGroup ?? ''}>Missing group #{viewGroup}</option>
+                <div className="border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+                    <fieldset className="flex min-w-0 flex-wrap gap-2">
+                      <legend className="sr-only">Channel status</legend>
+                      {chanChips.map(([v, label]) => (
+                        <button
+                          type="button"
+                          key={v}
+                          onClick={() => changeChannelView({ ...channelView, filter: v })}
+                          aria-pressed={channelView.filter === v}
+                          className={chip(channelView.filter === v)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </fieldset>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <p className="text-sm tabular-nums text-[var(--color-muted)]">
+                        {allChannels.length > 500 && !showAllChannels
+                          ? `500 of ${allChannels.length} channels`
+                          : `${allChannels.length} ${allChannels.length === 1 ? 'channel' : 'channels'}`}
+                        {allChannels.length > 500 && (
+                          <>
+                            {' · '}
+                            <button
+                              type="button"
+                              className="underline"
+                              onClick={() => setShowAllChannels(!showAllChannels)}
+                            >
+                              {showAllChannels ? 'Show fewer' : 'Show all'}
+                            </button>
+                          </>
                         )}
-                        {groups.map((g) => (
-                          <option key={g.id} value={g.id}>
-                            {g.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-2 text-sm">
-                      Assigned backups
-                      <input
-                        type="number"
-                        min="0"
-                        className={`${btn} w-24`}
-                        value={channelView.backups ?? ''}
-                        onChange={(event) => {
-                          const value = event.target.value;
-                          const count = event.target.valueAsNumber;
-                          if (value === '' || (Number.isSafeInteger(count) && count >= 0))
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          aria-expanded={channelPanel === 'filters'}
+                          aria-controls="channel-filters"
+                          className={chip(channelPanel === 'filters')}
+                          onClick={() =>
+                            setChannelPanel(channelPanel === 'filters' ? null : 'filters')
+                          }
+                        >
+                          Filters &amp; sort
+                          {channelOptionsCount > 0 ? ` (${channelOptionsCount})` : ''}
+                        </button>
+                        <button
+                          type="button"
+                          aria-expanded={channelPanel === 'views'}
+                          aria-controls="channel-saved-views"
+                          className={chip(channelPanel === 'views')}
+                          onClick={() => setChannelPanel(channelPanel === 'views' ? null : 'views')}
+                        >
+                          Saved views
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                  <div
+                    id="channel-filters"
+                    hidden={channelPanel !== 'filters'}
+                    className="mt-3 border-t border-[var(--color-line)] pt-3"
+                  >
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <label className="flex min-w-0 flex-col gap-1 text-sm">
+                        Group
+                        <select
+                          className={btn}
+                          value={channelView.group ?? ''}
+                          onChange={(event) => {
+                            const value = event.target.value;
                             changeChannelView({
                               ...channelView,
-                              backups: value === '' ? null : count,
+                              group: value === 'ungrouped' ? value : value ? Number(value) : null,
                             });
-                        }}
-                      />
-                    </label>
-                    <label className="flex items-center gap-2 text-sm">
-                      Sort by
-                      <select
-                        className={btn}
-                        value={channelView.sort}
-                        onChange={(event) =>
-                          changeChannelView({
-                            ...channelView,
-                            sort: event.target.value as ChannelView['sort'],
-                          })
-                        }
-                      >
-                        <option value="name">Name A–Z</option>
-                        <option value="name-desc">Name Z–A</option>
-                        <option value="assigned-desc">Most streams assigned</option>
-                      </select>
-                    </label>
-                    <label className="flex items-center gap-2 text-sm">
-                      Reliability
-                      <select
-                        className={btn}
-                        value={channelView.reliability ?? ''}
-                        onChange={(event) =>
-                          changeChannelView({
-                            ...channelView,
-                            reliability: (event.target.value || null) as ChannelView['reliability'],
-                          })
-                        }
-                      >
-                        <option value="">Any reliability state</option>
-                        <optgroup label="Channel states">
-                          {Object.entries(RELIABILITY_STATES).map(([value, label]) => (
-                            <option key={value} value={value}>
-                              {label}
+                          }}
+                        >
+                          <option value="">All groups</option>
+                          <option value="ungrouped">Ungrouped</option>
+                          {missingViewGroup && (
+                            <option value={viewGroup ?? ''}>Missing group #{viewGroup}</option>
+                          )}
+                          {groups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name}
                             </option>
                           ))}
-                        </optgroup>
-                        <optgroup label="Coverage and checks">
-                          {Object.entries(RELIABILITY_METRICS).map(([value, label]) => (
-                            <option key={value} value={value}>
-                              {label}
-                            </option>
-                          ))}
-                        </optgroup>
-                      </select>
-                    </label>
+                        </select>
+                      </label>
+                      <label className="flex min-w-0 flex-col gap-1 text-sm">
+                        Assigned backups
+                        <input
+                          type="number"
+                          min="0"
+                          placeholder="Any"
+                          className={`${btn} w-full`}
+                          value={channelView.backups ?? ''}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            const count = event.target.valueAsNumber;
+                            if (value === '' || (Number.isSafeInteger(count) && count >= 0))
+                              changeChannelView({
+                                ...channelView,
+                                backups: value === '' ? null : count,
+                              });
+                          }}
+                        />
+                      </label>
+                      <label className="flex min-w-0 flex-col gap-1 text-sm">
+                        Sort by
+                        <select
+                          className={btn}
+                          value={channelView.sort}
+                          onChange={(event) =>
+                            changeChannelView({
+                              ...channelView,
+                              sort: event.target.value as ChannelView['sort'],
+                            })
+                          }
+                        >
+                          <option value="name">Name A–Z</option>
+                          <option value="name-desc">Name Z–A</option>
+                          <option value="assigned-desc">Most streams assigned</option>
+                        </select>
+                      </label>
+                      <label className="flex min-w-0 flex-col gap-1 text-sm">
+                        Reliability
+                        <select
+                          className={btn}
+                          value={channelView.reliability ?? ''}
+                          onChange={(event) =>
+                            changeChannelView({
+                              ...channelView,
+                              reliability: (event.target.value ||
+                                null) as ChannelView['reliability'],
+                            })
+                          }
+                        >
+                          <option value="">Any reliability state</option>
+                          <optgroup label="Channel states">
+                            {Object.entries(RELIABILITY_STATES).map(([value, label]) => (
+                              <option key={value} value={value}>
+                                {label}
+                              </option>
+                            ))}
+                          </optgroup>
+                          <optgroup label="Coverage and checks">
+                            {Object.entries(RELIABILITY_METRICS).map(([value, label]) => (
+                              <option key={value} value={value}>
+                                {label}
+                              </option>
+                            ))}
+                          </optgroup>
+                        </select>
+                      </label>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex cursor-pointer items-center gap-2 text-sm">
+                        <input
+                          type="checkbox"
+                          checked={channelView.showDisabled}
+                          onChange={(e) =>
+                            changeChannelView({ ...channelView, showDisabled: e.target.checked })
+                          }
+                          className="contrast-checkbox h-4 w-4 shrink-0"
+                        />
+                        Show disabled
+                      </label>
+                      {channelOptionsCount > 0 && (
+                        <button
+                          type="button"
+                          className="text-sm text-[var(--color-accent)] underline"
+                          onClick={() =>
+                            changeChannelView({
+                              ...DEFAULT_CHANNEL_VIEW,
+                              filter: channelView.filter,
+                            })
+                          }
+                        >
+                          Reset filters and sort
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div
+                    id="channel-saved-views"
+                    hidden={channelPanel !== 'views'}
+                    className="mt-3 border-t border-[var(--color-line)] pt-3"
+                  >
+                    <SavedChannelViews view={channelView} onOpen={changeChannelView} />
                   </div>
                   {reliabilityFilter !== null && !reliabilityReport && (
                     <p role="status" className="mt-2">
@@ -2059,23 +2126,6 @@ export default function Page() {
                       those measurements load.
                     </p>
                   )}
-                  <SavedChannelViews view={channelView} onOpen={changeChannelView} />
-                  <p className="mt-2 text-sm tabular-nums text-[var(--color-muted)]">
-                    {allChannels.length} channels
-                    {allChannels.length > 500 && (
-                      <span>
-                        {' '}
-                        · {showAllChannels ? 'Showing all' : 'Showing first 500'}{' '}
-                        <button
-                          type="button"
-                          className="underline"
-                          onClick={() => setShowAllChannels(!showAllChannels)}
-                        >
-                          {showAllChannels ? 'Show fewer' : 'Show all'}
-                        </button>
-                      </span>
-                    )}
-                  </p>
                 </div>
                 <ul>
                   {(showAllChannels ? allChannels : allChannels.slice(0, 500)).map((c) => (
