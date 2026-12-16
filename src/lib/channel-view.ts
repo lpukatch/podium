@@ -4,7 +4,6 @@ export const CHANNEL_FILTERS = ['all', 'nomatch', 'regex', 'dead'] as const;
 export const CHANNEL_SORTS = ['name', 'name-desc', 'assigned-desc'] as const;
 
 export interface ChannelView {
-  query: string;
   filter: (typeof CHANNEL_FILTERS)[number];
   group: number | 'ungrouped' | null;
   backups: number | null;
@@ -14,7 +13,6 @@ export interface ChannelView {
 }
 
 export const DEFAULT_CHANNEL_VIEW: ChannelView = {
-  query: '',
   filter: 'all',
   group: null,
   backups: null,
@@ -23,8 +21,18 @@ export const DEFAULT_CHANNEL_VIEW: ChannelView = {
   showDisabled: false,
 };
 
+/** Count the active options in Filters & sort, excluding the visible status shortcuts. */
+export function countChannelOptions(view: ChannelView): number {
+  return [
+    view.group !== null,
+    view.backups !== null,
+    view.reliability !== null,
+    view.sort !== DEFAULT_CHANNEL_VIEW.sort,
+    view.showDisabled,
+  ].filter(Boolean).length;
+}
+
 export const CHANNEL_VIEW_KEYS = [
-  'q',
   'filter',
   'channelGroup',
   'backups',
@@ -58,7 +66,6 @@ export function readChannelView(params: URLSearchParams): ChannelView | null {
     return null;
   }
   return {
-    query: params.get('q') ?? '',
     filter,
     group: group === '' ? null : group,
     backups,
@@ -69,8 +76,8 @@ export function readChannelView(params: URLSearchParams): ChannelView | null {
 }
 
 export function writeChannelView(params: URLSearchParams, view: ChannelView) {
+  params.delete('q'); // Retired channel name filter.
   for (const key of CHANNEL_VIEW_KEYS) params.delete(key);
-  if (view.query) params.set('q', view.query);
   if (view.filter !== 'all') params.set('filter', view.filter);
   if (view.group !== null) params.set('channelGroup', String(view.group));
   if (view.backups !== null) params.set('backups', String(view.backups));
