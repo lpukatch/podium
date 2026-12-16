@@ -10,6 +10,7 @@ import {
 import {
   CHANNEL_VIEW_KEYS,
   type ChannelView,
+  countChannelOptions,
   DEFAULT_CHANNEL_VIEW,
   readChannelView,
   writeChannelView,
@@ -557,8 +558,11 @@ export default function Page() {
   // Written with the History API rather than the router so that typing in the
   // alias box never triggers a Next navigation.
   const applyUrl = useCallback((params: URLSearchParams) => {
-    setTab(tabFromUrl(params));
-    setChannelView(readChannelView(params));
+    const tab = tabFromUrl(params);
+    const view = readChannelView(params);
+    setTab(tab);
+    setChannelView(view);
+    setChannelPanel(tab === 'all' && view && countChannelOptions(view) > 0 ? 'filters' : null);
     setShowAllChannels(false);
     const s = params.get('section');
     setSection(isSettingsSection(s) ? s : 'general');
@@ -1229,15 +1233,7 @@ export default function Page() {
 
   const viewGroup = channelView?.group;
   const missingViewGroup = typeof viewGroup === 'number' && !groups.some((g) => g.id === viewGroup);
-  const channelOptionsCount = channelView
-    ? [
-        channelView.group !== null,
-        channelView.backups !== null,
-        channelView.reliability !== null,
-        channelView.sort !== DEFAULT_CHANNEL_VIEW.sort,
-        channelView.showDisabled,
-      ].filter(Boolean).length
-    : 0;
+  const channelOptionsCount = channelView ? countChannelOptions(channelView) : 0;
 
   const totals = useMemo(() => {
     const active = groups.filter((g) => g.mode !== 'never');
@@ -2108,7 +2104,13 @@ export default function Page() {
                     hidden={channelPanel !== 'views'}
                     className="mt-3 border-t border-[var(--color-line)] pt-3"
                   >
-                    <SavedChannelViews view={channelView} onOpen={changeChannelView} />
+                    <SavedChannelViews
+                      view={channelView}
+                      onOpen={(view) => {
+                        changeChannelView(view);
+                        if (countChannelOptions(view) > 0) setChannelPanel('filters');
+                      }}
+                    />
                   </div>
                   {reliabilityFilter !== null && !reliabilityReport && (
                     <p role="status" className="mt-2">

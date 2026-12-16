@@ -1,5 +1,23 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CHANNEL_VIEW, readChannelView, writeChannelView } from './channel-view';
+import {
+  countChannelOptions,
+  DEFAULT_CHANNEL_VIEW,
+  readChannelView,
+  writeChannelView,
+} from './channel-view';
+
+describe('channel options', () => {
+  it('does not count defaults or the visible status shortcut', () => {
+    expect(countChannelOptions({ ...DEFAULT_CHANNEL_VIEW, filter: 'dead' })).toBe(0);
+  });
+
+  it('counts filters from reliability links and a zero-backup filter', () => {
+    const view = readChannelView(
+      new URLSearchParams('tab=all&reliability=multi-provider&disabled=1&backups=0'),
+    );
+    expect(view && countChannelOptions(view)).toBe(3);
+  });
+});
 
 describe('channel view links', () => {
   it('round trips combined criteria and leaves navigation parameters alone', () => {

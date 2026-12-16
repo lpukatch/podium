@@ -21,6 +21,17 @@ export const DEFAULT_CHANNEL_VIEW: ChannelView = {
   showDisabled: false,
 };
 
+/** Count the active options in Filters & sort, excluding the visible status shortcuts. */
+export function countChannelOptions(view: ChannelView): number {
+  return [
+    view.group !== null,
+    view.backups !== null,
+    view.reliability !== null,
+    view.sort !== DEFAULT_CHANNEL_VIEW.sort,
+    view.showDisabled,
+  ].filter(Boolean).length;
+}
+
 export const CHANNEL_VIEW_KEYS = [
   'filter',
   'channelGroup',
