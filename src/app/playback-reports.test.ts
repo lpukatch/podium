@@ -68,6 +68,38 @@ it('keeps a newly queued diagnostic visible when the initial report list arrives
   });
 });
 
+it('recovers a queued diagnostic after the initial report list request fails', async () => {
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockResolvedValueOnce(Response.json({ reports: [{ ...report, status: 'running' }] }));
+
+  await withReports(fetchReports, async (container) => {
+    expect(fetchReports).toHaveBeenCalledTimes(1);
+    expect(container.textContent).not.toContain('Diagnostic queued');
+
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(container.textContent).toContain('Diagnostic queued');
+
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(fetchReports).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain('Diagnostic running');
+  });
+});
+
+it('stops retrying after the report list loads successfully with no diagnostics', async () => {
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockRejectedValueOnce(new TypeError('Network error'))
+    .mockResolvedValueOnce(Response.json({ reports: [] }));
+
+  await withReports(fetchReports, async () => {
+    await act(async () => vi.advanceTimersByTimeAsync(15000));
+    expect(fetchReports).toHaveBeenCalledTimes(2);
+  });
+});
+
 it('keeps a saved report when an in-flight poll returns an older list', async () => {
   const submission = Promise.withResolvers<Response>();
   const poll = Promise.withResolvers<Response>();
