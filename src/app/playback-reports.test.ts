@@ -100,6 +100,53 @@ it('stops retrying after the report list loads successfully with no diagnostics'
   });
 });
 
+it('finds a saved diagnostic after losing the submission response without resubmitting', async () => {
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [] }))
+    .mockRejectedValueOnce(new TypeError('Network error'))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ reports: [report] }))
+    .mockResolvedValueOnce(Response.json({ reports: [{ ...report, status: 'running' }] }));
+
+  await withReports(fetchReports, async (container) => {
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
+    });
+    expect(fetchReports).toHaveBeenNthCalledWith(
+      3,
+      '/api/playback-reports?channelId=1',
+      expect.objectContaining({ cache: 'no-store' }),
+    );
+    expect(container.textContent).toContain('Could not confirm that the report was saved.');
+
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(container.textContent).toContain('Diagnostic queued');
+
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(container.textContent).toContain('Diagnostic running');
+    expect(
+      fetchReports.mock.calls.filter(([, options]) => options?.method === 'POST'),
+    ).toHaveLength(1);
+  });
+});
+
+it('shows a rejected submission without reloading the report list', async () => {
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [] }))
+    .mockResolvedValueOnce(Response.json({ error: 'Invalid playback report.' }, { status: 400 }));
+
+  await withReports(fetchReports, async (container) => {
+    await act(async () => {
+      container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
+    });
+    expect(container.textContent).toContain('Invalid playback report.');
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(fetchReports).toHaveBeenCalledTimes(2);
+  });
+});
+
 it('keeps a saved report when an in-flight poll returns an older list', async () => {
   const submission = Promise.withResolvers<Response>();
   const poll = Promise.withResolvers<Response>();

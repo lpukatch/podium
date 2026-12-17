@@ -34,10 +34,13 @@ export function PlaybackReports({
   const [reports, setReports] = useState<StoredPlaybackReport[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
+  const [unconfirmedSubmissions, setUnconfirmedSubmissions] = useState(0);
   const submissionVersion = useRef(0);
   const hasQueued = reports.some(
     (report) => report.status === 'queued' || report.status === 'running',
   );
+  // Active diagnostics already poll. Only restart the idle list load.
+  const idleLoadVersion = hasQueued ? 0 : unconfirmedSubmissions;
 
   useEffect(() => {
     const abort = new AbortController();
@@ -86,7 +89,7 @@ export function PlaybackReports({
       abort.abort();
       clearInterval(timer);
     };
-  }, [channelId, hasQueued]);
+  }, [channelId, hasQueued, idleLoadVersion]);
 
   async function report(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -104,12 +107,19 @@ export function PlaybackReports({
         }),
       });
       const body = await response.json();
-      if (!response.ok) throw new Error(body.error || 'Could not submit report.');
+      if (!response.ok) {
+        setMessage(body.error || 'Could not submit report.');
+        return;
+      }
       submissionVersion.current++;
       setReports(body.reports);
       setMessage('Report saved.');
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Could not submit report.');
+    } catch {
+      // The server may have saved the report before the response failed.
+      setUnconfirmedSubmissions((count) => count + 1);
+      setMessage(
+        'Could not confirm that the report was saved. Check the list before trying again.',
+      );
     } finally {
       setPending(false);
     }
