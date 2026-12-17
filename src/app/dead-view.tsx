@@ -296,12 +296,22 @@ export function DeadView({
         onOpenRanking={onOpenRanking}
       />
       <h3 className="mt-6 text-lg font-semibold">Dead stream verdicts</h3>
+      {data.guideUnavailable && (
+        <p className="mt-1 text-sm text-[var(--color-warn)]">
+          The programme guide is unavailable. Cached event verdicts are included.
+        </p>
+      )}
+      {data.excludedEventStreams > 0 && (
+        <p className="mt-1 text-sm text-[var(--color-muted)]">
+          Hidden event streams: {n(data.excludedEventStreams)}. The event is off air, still in its
+          kickoff grace period, or the last check predates kickoff.
+        </p>
+      )}
       {nothing ? (
         <div className={`${card} mt-4 p-5`}>
-          <h3 className={heading}>Nothing is dead</h3>
+          <h3 className={heading}>No dead streams listed</h3>
           <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-            Every verdict in the cache reads live. The worker keeps rechecking on its usual
-            schedule.
+            The worker keeps rechecking on its usual schedule.
           </p>
         </div>
       ) : (
@@ -340,8 +350,8 @@ export function DeadView({
                 </h3>
                 <p className="mt-1 text-sm text-[var(--color-muted)]">
                   {totals.channelsAffected > 0
-                    ? "Every channel carrying a dead or black-screened stream. A check re-checks all of a channel's streams, so this refreshes every dead verdict in the list."
-                    : 'No channel is currently carrying a dead or black-screened stream.'}
+                    ? 'Check all rechecks the streams on the channels listed here.'
+                    : 'No channels match the dead verdicts shown here.'}
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-3">
