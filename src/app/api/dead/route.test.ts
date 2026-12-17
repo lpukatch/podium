@@ -111,4 +111,25 @@ describe('dead verdicts for scheduled events', () => {
       expect(out.channels.map((channel) => channel.id)).toEqual([10, 20]);
     },
   );
+
+  it('returns cached verdicts after ten seconds if the guide is still loading', async () => {
+    vi.setSystemTime(new Date('2026-12-16T16:00:00Z'));
+    const guide = Promise.withResolvers<unknown>();
+    mocks.guide.mockReturnValueOnce(guide.promise);
+
+    const response = report();
+    const completed = vi.fn();
+    void response.then(completed);
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(completed).toHaveBeenCalledOnce();
+    const out = await response;
+
+    expect(mocks.guide).toHaveBeenCalledWith(expect.anything(), { allowStale: false });
+    expect(out.guideUnavailable).toBe(true);
+    expect(out.excludedEventStreams).toBe(0);
+    expect(out.entries.map((entry) => entry.streamId).sort((a, b) => a - b)).toEqual([1, 2, 3, 4]);
+    guide.resolve([]);
+  });
 });

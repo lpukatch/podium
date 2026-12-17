@@ -311,7 +311,9 @@ export function DeadView({
         <div className={`${card} mt-4 p-5`}>
           <h3 className={heading}>No dead streams listed</h3>
           <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-            The worker keeps rechecking on its usual schedule.
+            {data.excludedEventStreams > 0
+              ? 'The worker rechecks event streams only during their scheduled check windows.'
+              : 'The worker keeps rechecking on its usual schedule.'}
           </p>
         </div>
       ) : (

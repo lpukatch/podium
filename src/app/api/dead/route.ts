@@ -9,6 +9,23 @@ import { Store } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
 
+const GUIDE_WAIT_MS = 10_000;
+
+async function readGuideForDeadView(cfg: ReturnType<typeof config>) {
+  // Limit the wait for this response without stopping the shared guide refresh.
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      readProgrammeGuide(cfg, { allowStale: false }),
+      new Promise<null>((resolve) => {
+        timeout = setTimeout(() => resolve(null), GUIDE_WAIT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 /**
  * Everything the dead view and the All-channels Dead chip read, in one round
  * trip: the folded dead list joined against the catalogue, with channel
@@ -47,7 +64,7 @@ export async function GET() {
       }))
       .filter(({ policy }) => policy.mode === AFTER_EPG_START);
 
-    const guide = scheduled.length > 0 ? await readProgrammeGuide(cfg, { allowStale: false }) : [];
+    const guide = scheduled.length > 0 ? await readGuideForDeadView(cfg) : [];
     const now = new Date();
     const programmes = currentProgrammes(guide ?? [], now);
     const liveSince = new Map<number, number | null>();
