@@ -8,6 +8,8 @@ import { describeSoakProgress } from '@/lib/soak-progress';
 import { describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredPlaybackReport, StoredSoakResult } from '@/lib/store';
 
+const REPORT_REFRESH_MS = 5000;
+
 function findings(result: StoredSoakResult): string[] {
   const { heldMs, drops, failedDials, unreachable, diagnostics } = result;
   const transport = unreachable
@@ -49,26 +51,37 @@ export function PlaybackReports({
           cache: 'no-store',
           signal: abort.signal,
         });
-        if (!response.ok) return;
+        if (!response.ok) return false;
         const { reports } = await response.json();
         // Don't replace the list from a successful submission or a newer read with stale data.
         if (
-          abort.signal.aborted ||
-          version !== submissionVersion.current ||
-          read <= lastAppliedRead
-        )
-          return;
-        lastAppliedRead = read;
-        setReports(reports);
+          !abort.signal.aborted &&
+          version === submissionVersion.current &&
+          read > lastAppliedRead
+        ) {
+          lastAppliedRead = read;
+          setReports(reports);
+        }
+        return true;
       } catch {
-        // A later poll or submission can still update the list.
+        return false;
       }
     };
     if (!hasQueued) {
-      void refresh();
-      return () => abort.abort();
+      // Until a read succeeds, we don't know whether there are diagnostics to poll.
+      let retry: ReturnType<typeof setTimeout> | undefined;
+      const load = async () => {
+        if (!(await refresh()) && !abort.signal.aborted) {
+          retry = setTimeout(() => void load(), REPORT_REFRESH_MS);
+        }
+      };
+      void load();
+      return () => {
+        abort.abort();
+        clearTimeout(retry);
+      };
     }
-    const timer = setInterval(() => void refresh(), 5000);
+    const timer = setInterval(() => void refresh(), REPORT_REFRESH_MS);
     return () => {
       abort.abort();
       clearInterval(timer);
