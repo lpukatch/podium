@@ -106,6 +106,11 @@ it.each([
     'an HTML gateway error',
     () => Promise.resolve(new Response('<h1>Bad Gateway</h1>', { status: 502 })),
   ],
+  [
+    'a JSON service error',
+    () => Promise.resolve(Response.json({ error: 'Service unavailable' }, { status: 503 })),
+  ],
+  ['a success response missing the report list', () => Promise.resolve(Response.json({}))],
 ] as const)('finds a saved diagnostic after %s without resubmitting', async (_reason, submit) => {
   const fetchReports = vi
     .fn<typeof fetch>()
@@ -153,9 +158,11 @@ it.each([
     });
     expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
     await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(fetchReports.mock.calls.map(([url]) => url)).toEqual([
-      '/api/playback-reports?channelId=1',
-      '/api/playback-reports',
+    expect(
+      fetchReports.mock.calls.map(([url, options]) => [url, options?.method ?? 'GET']),
+    ).toEqual([
+      ['/api/playback-reports?channelId=1', 'GET'],
+      ['/api/playback-reports', 'POST'],
     ]);
   });
 });

@@ -106,14 +106,19 @@ export function PlaybackReports({
           symptom: data.get('symptom'),
         }),
       });
-      const body = await response.json().catch((error: unknown) => {
-        if (response.status >= 400 && response.status < 500) return null;
-        // A gateway can lose the upstream response after the report was saved.
-        throw error;
-      });
       if (!response.ok) {
-        setMessage(body?.error || 'Could not submit report.');
+        // A server or gateway error may occur after the report was saved.
+        if (response.status < 400 || response.status >= 500) {
+          throw new Error(`Unexpected playback report response: ${response.status}`);
+        }
+        const body: { error?: unknown } | null = await response.json().catch(() => null);
+        const error = body?.error;
+        setMessage(typeof error === 'string' && error ? error : 'Could not submit report.');
         return;
+      }
+      const body: { reports?: unknown } | null = await response.json();
+      if (!Array.isArray(body?.reports)) {
+        throw new Error('Playback report response is missing the report list.');
       }
       submissionVersion.current++;
       setReports(body.reports);
