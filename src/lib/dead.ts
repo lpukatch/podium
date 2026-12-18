@@ -53,6 +53,9 @@ export interface DeadResponse {
   fetchedAt: number;
   /** The cache would not open: the list is empty because it is unknown. */
   cacheUnavailable?: boolean;
+  guideUnavailable?: boolean;
+  /** Dead or black streams whose assignments are all outside the current event. */
+  excludedEventStreams: number;
   totals: {
     dead: number;
     black: number;
@@ -94,6 +97,8 @@ export function summarizeDead(
   rows: DeadStreamRow[],
   catalog: DeadCatalog,
   fetchedAt: number,
+  /** Channel ID to current event start, or null when the channel is off air. */
+  liveSince: ReadonlyMap<number, number | null> = new Map(),
 ): DeadResponse {
   const streamById = new Map(catalog.streams.map((s) => [s.id, s]));
   const providerNames = new Map(catalog.providers.map((p) => [p.id, p.name]));
@@ -113,9 +118,50 @@ export function summarizeDead(
     deadSet.set(row.streamId, row);
   }
 
+  // One pass over every channel's ordered stream array answers everything
+  // channel-shaped: where each dead stream sits, which channels are affected,
+  // and -- the question that motivated the Dead chip -- which ones are
+  // serving a dead stream first.
+  const assigned = new Set<number>();
+  const visibleAssignments = new Map<number, DeadEntry['channels']>();
+  const channels: DeadResponse['channels'] = [];
+  for (const channel of catalog.channels) {
+    const start = liveSince.get(channel.id);
+    let deadCount = 0;
+    let servedFirstDead = false;
+    for (const [i, id] of channel.streams.entries()) {
+      const row = deadSet.get(id);
+      if (!row) continue;
+      assigned.add(id);
+      if (start === null || (start !== undefined && row.probedAt < start)) continue;
+      deadCount += 1;
+      if (i === 0) servedFirstDead = true;
+      const slots = visibleAssignments.get(id) ?? [];
+      slots.push({
+        id: channel.id,
+        name: channel.name,
+        groupId: channel.groupId,
+        rank: i + 1,
+      });
+      visibleAssignments.set(id, slots);
+    }
+    if (deadCount > 0) {
+      channels.push({
+        id: channel.id,
+        name: channel.name,
+        groupId: channel.groupId,
+        deadCount,
+        assigned: channel.streams.length,
+        servedFirstDead,
+      });
+    }
+  }
+
   const entries: DeadEntry[] = [];
   const byProvider = new Map<number, { dead: number; black: number }>();
   for (const [streamId, row] of deadSet) {
+    const slots = visibleAssignments.get(streamId);
+    if (!slots && assigned.has(streamId)) continue;
     const stream = streamById.get(streamId);
     if (!stream) continue; // unreachable: deadSet only holds catalogued ids
     const status = verdictStatus(row.result);
@@ -131,44 +177,12 @@ export function summarizeDead(
       error: row.result.error ?? '',
       bitrateKbps: row.result.bitrateKbps ?? 0,
       height: row.result.height ?? 0,
-      channels: [],
+      channels: slots ?? [],
     });
     const tally = byProvider.get(stream.providerId) ?? { dead: 0, black: 0 };
     if (status === 'dead') tally.dead += 1;
     else tally.black += 1;
     byProvider.set(stream.providerId, tally);
-  }
-
-  // One pass over every channel's ordered stream array answers everything
-  // channel-shaped: where each dead stream sits, which channels are affected,
-  // and -- the question that motivated the Dead chip -- which ones are
-  // serving a dead stream first.
-  const entryById = new Map(entries.map((e) => [e.streamId, e]));
-  const channels: DeadResponse['channels'] = [];
-  for (const channel of catalog.channels) {
-    let deadCount = 0;
-    let servedFirstDead = false;
-    for (const [i, id] of channel.streams.entries()) {
-      if (!deadSet.has(id)) continue;
-      deadCount += 1;
-      if (i === 0) servedFirstDead = true;
-      entryById.get(id)?.channels.push({
-        id: channel.id,
-        name: channel.name,
-        groupId: channel.groupId,
-        rank: i + 1,
-      });
-    }
-    if (deadCount > 0) {
-      channels.push({
-        id: channel.id,
-        name: channel.name,
-        groupId: channel.groupId,
-        deadCount,
-        assigned: channel.streams.length,
-        servedFirstDead,
-      });
-    }
   }
 
   const providerStreams = new Map<number, number>();
@@ -204,6 +218,7 @@ export function summarizeDead(
 
   return {
     fetchedAt,
+    excludedEventStreams: deadSet.size - entries.length,
     totals,
     providers,
     channels,

@@ -109,6 +109,36 @@ describe('summarizeDead', () => {
     expect(out.entries[0]?.channels).toEqual([]);
   });
 
+  it('drops off-air attribution but keeps the same verdict on a live event channel', () => {
+    const liveSince = new Map<number, number | null>([
+      [100, null],
+      [101, 1_500],
+    ]);
+    const out = summarizeDead([row(10), row(12, { probedAt: 2_000 })], CATALOG, 3_000, liveSince);
+
+    expect(out.excludedEventStreams).toBe(1);
+    expect(out.entries.map((entry) => entry.streamId)).toEqual([12]);
+    expect(out.entries[0]?.channels).toEqual([
+      { id: 101, name: 'Serves Dead Second', groupId: 5, rank: 2 },
+    ]);
+    expect(out.channels).toEqual([
+      expect.objectContaining({ id: 101, deadCount: 1, servedFirstDead: false }),
+    ]);
+    expect(out.totals.channelsServedFirst).toBe(0);
+  });
+
+  it('counts a pre-kickoff verdict hidden on two event channels only once', () => {
+    const liveSince = new Map<number, number | null>([
+      [100, null],
+      [101, 1_500],
+    ]);
+    const out = summarizeDead([row(12)], CATALOG, 3_000, liveSince);
+
+    expect(out.excludedEventStreams).toBe(1);
+    expect(out.entries).toEqual([]);
+    expect(out.channels).toEqual([]);
+  });
+
   it('tallies providers with catalogue denominators, worst first', () => {
     const out = summarize(ROWS, CATALOG);
 
