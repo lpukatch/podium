@@ -100,11 +100,17 @@ it('stops retrying after the report list loads successfully with no diagnostics'
   });
 });
 
-it('finds a saved diagnostic after losing the submission response without resubmitting', async () => {
+it.each([
+  ['a network failure', () => Promise.reject(new TypeError('Network error'))],
+  [
+    'an HTML gateway error',
+    () => Promise.resolve(new Response('<h1>Bad Gateway</h1>', { status: 502 })),
+  ],
+] as const)('finds a saved diagnostic after %s without resubmitting', async (_reason, submit) => {
   const fetchReports = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ reports: [] }))
-    .mockRejectedValueOnce(new TypeError('Network error'))
+    .mockImplementationOnce(submit)
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(Response.json({ reports: [report] }))
     .mockResolvedValueOnce(Response.json({ reports: [{ ...report, status: 'running' }] }));
@@ -131,19 +137,26 @@ it('finds a saved diagnostic after losing the submission response without resubm
   });
 });
 
-it('shows a rejected submission without reloading the report list', async () => {
+const invalidReport = 'Invalid playback report.';
+it.each([
+  ['JSON', Response.json({ error: invalidReport }, { status: 400 }), invalidReport],
+  ['HTML', new Response('<h1>Bad Request</h1>', { status: 400 }), 'Could not submit report.'],
+] as const)('shows a %s rejection without a reload', async (_format, response, message) => {
   const fetchReports = vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(Response.json({ reports: [] }))
-    .mockResolvedValueOnce(Response.json({ error: 'Invalid playback report.' }, { status: 400 }));
+    .mockResolvedValueOnce(response);
 
   await withReports(fetchReports, async (container) => {
     await act(async () => {
       container.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true }));
     });
-    expect(container.textContent).toContain('Invalid playback report.');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(message);
     await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(fetchReports).toHaveBeenCalledTimes(2);
+    expect(fetchReports.mock.calls.map(([url]) => url)).toEqual([
+      '/api/playback-reports?channelId=1',
+      '/api/playback-reports',
+    ]);
   });
 });
 
