@@ -106,9 +106,13 @@ export function PlaybackReports({
           symptom: data.get('symptom'),
         }),
       });
-      const body = await response.json();
+      const body = await response.json().catch((error: unknown) => {
+        if (response.status >= 400 && response.status < 500) return null;
+        // A gateway can lose the upstream response after the report was saved.
+        throw error;
+      });
       if (!response.ok) {
-        setMessage(body.error || 'Could not submit report.');
+        setMessage(body?.error || 'Could not submit report.');
         return;
       }
       submissionVersion.current++;
