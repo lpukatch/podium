@@ -55,7 +55,8 @@ export function PlaybackReports({
           signal: abort.signal,
         });
         if (!response.ok) return false;
-        const { reports } = await response.json();
+        const body: { reports?: unknown } | null = await response.json();
+        if (!Array.isArray(body?.reports)) return false;
         // Don't replace the list from a successful submission or a newer read with stale data.
         if (
           !abort.signal.aborted &&
@@ -63,7 +64,7 @@ export function PlaybackReports({
           read > lastAppliedRead
         ) {
           lastAppliedRead = read;
-          setReports(reports);
+          setReports(body.reports);
         }
         return true;
       } catch {
