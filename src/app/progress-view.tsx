@@ -47,6 +47,7 @@ interface Progress {
   soaked?: number;
   soakTotal?: number;
   soakDrops?: number;
+  soakVideo?: { checked: number; suspected: number; incomplete: number };
   dead: number;
   reordered: number;
   /** Optional: a progress row written by an older worker will not have it. */
@@ -537,6 +538,12 @@ export function ProgressView() {
                 </span>
               )}
             </p>
+            {p.soakVideo && (
+              <p className="mt-1 text-sm tabular-nums text-[var(--color-muted)]">
+                Video: {n(p.soakVideo.checked)} no repeat observed · {n(p.soakVideo.suspected)}{' '}
+                suspected · {n(p.soakVideo.incomplete)} incomplete or unknown
+              </p>
+            )}
             <p className="mt-1 text-sm text-[var(--color-muted)]">
               Holding each stream open to see how long it lasts. This is minutes per stream, not
               seconds — it runs at the provider limits and stops the moment anyone starts watching.

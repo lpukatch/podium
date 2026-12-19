@@ -14,6 +14,8 @@ export interface SoakBlackout {
 
 /** Count time only between adjacent samples; gaps and reconnects close a run. */
 export class SoakBlackoutMonitor {
+  constructor(private readonly onSample?: (time: number) => void) {}
+
   private timestamp = NaN;
   private previous = NaN;
   private previousBlack = false;
@@ -33,7 +35,9 @@ export class SoakBlackoutMonitor {
       return;
     }
     const darkness = /^lavfi\.blackframe\.pblack=(\d+)$/.exec(line);
-    if (!darkness || !Number.isFinite(this.timestamp)) return;
+    if (!darkness) return;
+    this.onSample?.(this.timestamp);
+    if (!Number.isFinite(this.timestamp)) return;
 
     const gap = this.timestamp - this.previous;
     if (gap > 0 && gap <= MAX_SAMPLE_GAP_SECONDS) {

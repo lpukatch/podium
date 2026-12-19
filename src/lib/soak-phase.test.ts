@@ -535,7 +535,9 @@ describe('the soak phase', () => {
     };
     const instance = runner({ PODIUM_SOAK_COOLDOWN_MS: '0' });
     await instance.runOnce();
-    expect(store.getProgress().soakTotal).toBeGreaterThan(0);
+    const { soaked, soakVideo } = store.getProgress();
+    expect(soaked).toBeGreaterThan(0);
+    expect(soakVideo).toEqual({ incomplete: soaked, checked: 0, suspected: 0 });
 
     // Once the queue is empty, the next pass does not enter the soak phase and
     // must not carry the previous pass's soak counters in progress.
@@ -545,5 +547,6 @@ describe('the soak phase', () => {
     expect(after.soaked).toBeUndefined();
     expect(after.soakTotal).toBeUndefined();
     expect(after.soakDrops).toBeUndefined();
+    expect(after.soakVideo).toBeUndefined();
   });
 });

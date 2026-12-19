@@ -27,6 +27,16 @@ function stub(name: string, body: string[]): string {
   return path;
 }
 
+function videoFrames(count: number): string[] {
+  return [
+    `dd if=/dev/zero bs=72 count=${count} >&3 2>/dev/null || exit 1`,
+    `i=0; while [ "$i" -lt ${count} ]; do
+       printf 'frame:%s pts:%s pts_time:%s\\nlavfi.blackframe.pblack=100\\n' "$i" "$i" "$i" >&5
+       i=$((i + 1))
+     done`,
+  ];
+}
+
 describe('soakStream', () => {
   let holds: string;
   let drops: string;
@@ -137,13 +147,18 @@ describe('soakStream', () => {
     expect(result.legs[0]?.error).toContain('spawn failed');
   });
 
-  it.runIf(usable)('retries without the sampler when the video output fails', async () => {
+  it
+    .runIf(usable)
+    .each([
+      'Error opening output file pipe:3.',
+      'Error while opening decoder for input stream #0:0',
+    ])('retries without the sampler after a video failure: %s', async (message) => {
     const marker = join(dir, 'video-output-failed');
     const ffmpeg = stub('video-output-fails', [
       'for arg in "$@"; do',
       '  if [ "$arg" = pipe:3 ]; then',
       `    touch '${marker}'`,
-      "    printf '%s\\n' 'Error opening output file pipe:3.' 'https://provider.example/private-stream: video output failed' >&2",
+      `    printf '%s\\n' '${message}' 'https://provider.example/private-stream: video output failed' >&2`,
       '    exit 1',
       '  fi',
       'done',
@@ -163,7 +178,7 @@ describe('soakStream', () => {
       drops: 0,
       failedDials: 0,
       unreachable: false,
-      diagnostics: { samplerFailed: 'video' },
+      diagnostics: { samplerFailed: 'video', videoCoverage: { reason: 'decoder_error' } },
     });
     expect(failures).toEqual(['video output failed']);
     expect(result.legs).toHaveLength(1);
@@ -177,7 +192,7 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'dd if=/dev/zero bs=72 count=13 >&3 2>/dev/null || exit 1',
+      ...videoFrames(13),
       'exec sleep 60',
     ]);
     const result = await soakStream(URL_, {
@@ -199,6 +214,105 @@ describe('soakStream', () => {
     });
     expect(result.legs).toHaveLength(1);
   });
+
+  it
+    .runIf(usable)
+    .each([
+      '[aist#0:1/aac @ 0x1] Error submitting packet to decoder',
+      '[h264 @ 0x1] error while decoding MB 4 9',
+    ])('keeps burst coverage despite a recoverable error: %s', async (message) => {
+    const ffmpeg = stub('video-burst', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = pipe:3 ]; then',
+      `    printf '%s\\n' '${message}' >&2`,
+      ...videoFrames(46),
+      '    break',
+      '  fi',
+      'done',
+      'exec sleep 60',
+    ]);
+    const options = { seconds: 3, ffmpegPath: ffmpeg, sampleVideo: true, audioTrack: 0 };
+    const [sampled, busy, unknown] = await Promise.all([
+      soakStream(URL_, options),
+      soakStream(URL_, options),
+      soakStream(URL_, { ...options, sampleVideo: false }),
+    ]);
+    expect(sampled.heldMs).toBeLessThan(10_000);
+    expect(sampled.diagnostics?.videoCoverage).toMatchObject({
+      sampledSeconds: 45,
+      usableFrames: 46,
+      longestWindowSeconds: 45,
+      maxTestedPeriodSeconds: 23,
+    });
+    expect(sampled.diagnostics?.videoCoverage?.reason).toBeUndefined();
+    expect(busy.diagnostics?.videoCoverage).toMatchObject({
+      reason: 'sampler_busy',
+      usableFrames: 0,
+    });
+    expect(unknown.diagnostics?.videoCoverage).toMatchObject({ reason: 'no_known_video' });
+  });
+
+  it.runIf(usable)(
+    'adds sampled time without joining runs across reconnects',
+    async () => {
+      const marker = join(dir, 'video-reconnected');
+      const ffmpeg = stub('video-reconnect', [
+        ...videoFrames(7),
+        `[ ! -e '${marker}' ] || exec sleep 60`,
+        `touch '${marker}'`,
+        'exec sleep 2.1',
+      ]);
+      const result = await soakStream(URL_, {
+        seconds: 4.7,
+        ffmpegPath: ffmpeg,
+        sampleVideo: true,
+        backoffMs: [0],
+      });
+      expect(result.legs).toHaveLength(2);
+      expect(result.diagnostics?.visual).toBeUndefined();
+      expect(result.diagnostics?.videoCoverage).toEqual({
+        sampledSeconds: 12,
+        usableFrames: 14,
+        longestWindowSeconds: 6,
+        maxTestedPeriodSeconds: 0,
+        reason: 'insufficient_coverage',
+      });
+    },
+    10_000,
+  );
+
+  it.runIf(usable)(
+    'keeps the tested range when an incomplete leg with a decode error precedes a clean reconnect',
+    async () => {
+      const marker = join(dir, 'video-recovered');
+      const ffmpeg = stub('video-recovery', [
+        `if [ -e '${marker}' ]; then`,
+        ...videoFrames(9),
+        '  exec sleep 60',
+        'fi',
+        `touch '${marker}'`,
+        ...videoFrames(5),
+        'printf "%s\\n" out_time_us=4000000',
+        "printf '%s\\n' '[h264 @ 0x1] error while decoding MB 4 9' >&2",
+        'sleep 2.1',
+        'exit 1',
+      ]);
+      const result = await soakStream(URL_, {
+        seconds: 5,
+        ffmpegPath: ffmpeg,
+        sampleVideo: true,
+        backoffMs: [0],
+      });
+      expect(result.legs).toHaveLength(2);
+      expect(result.diagnostics?.videoCoverage).toEqual({
+        usableFrames: 14,
+        sampledSeconds: 12,
+        longestWindowSeconds: 8,
+        maxTestedPeriodSeconds: 4,
+      });
+    },
+    10_000,
+  );
 
   it.runIf(usable)('records both sampler failures when each needs a separate retry', async () => {
     const ffmpeg = stub('both-samplers-fail', [

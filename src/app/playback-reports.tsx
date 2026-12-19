@@ -5,7 +5,7 @@ import { PLAYBACK_SYMPTOMS } from '@/lib/playback-reports';
 import { describeSoakAudio } from '@/lib/soak-audio';
 import { describeSoakBlackout } from '@/lib/soak-blackout';
 import { describeSoakProgress } from '@/lib/soak-progress';
-import { describeSoakVisual } from '@/lib/soak-visual';
+import { describeSoakVideoCoverage, describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredPlaybackReport, StoredSoakResult } from '@/lib/store';
 
 const REPORT_REFRESH_MS = 5000;
@@ -19,6 +19,7 @@ function findings(result: StoredSoakResult): string[] {
     failedDials ? `${transport}; ${failedDials} failed connections` : transport,
     diagnostics?.progress && describeSoakProgress(diagnostics.progress),
     diagnostics?.visual && describeSoakVisual(diagnostics.visual),
+    describeSoakVideoCoverage(diagnostics?.videoCoverage, diagnostics?.visual),
     diagnostics?.blackout && describeSoakBlackout(diagnostics.blackout, heldMs),
     diagnostics?.audio && describeSoakAudio(diagnostics.audio),
   ].filter((line): line is string => Boolean(line));

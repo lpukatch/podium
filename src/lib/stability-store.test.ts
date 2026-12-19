@@ -145,4 +145,59 @@ describe('the stability ledger', () => {
     });
     expect(store.soakResults([77177])).toEqual(new Map());
   });
+
+  it('keeps earlier video evidence through skips of the same stream identity only', () => {
+    const streamId = 77013;
+    const soak = {
+      legs: [],
+      heldMs: 45_000,
+      drops: 0,
+      failedDials: 0,
+      unreachable: false,
+      stopped: false,
+    };
+    store.recordSoakResult(streamId, soak);
+    expect(store.soakResults([streamId]).get(streamId)?.diagnostics?.videoCoverage).toBeUndefined();
+
+    const coverage = {
+      usableFrames: 46,
+      sampledSeconds: 45,
+      longestWindowSeconds: 45,
+      maxTestedPeriodSeconds: 23,
+    };
+    store.recordSoakResult(
+      streamId,
+      { ...soak, diagnostics: { videoCoverage: coverage } },
+      'hash-a',
+    );
+    const sampled = store.soakResults([streamId]).get(streamId);
+    expect(sampled?.observationId).toBeTruthy();
+    expect(sampled?.previousVideo).toBeUndefined();
+
+    const skipped = {
+      ...soak,
+      diagnostics: {
+        videoCoverage: {
+          usableFrames: 0,
+          sampledSeconds: 0,
+          longestWindowSeconds: 0,
+          maxTestedPeriodSeconds: 0,
+          reason: 'sampler_busy' as const,
+        },
+      },
+    };
+    vi.setSystemTime(NOW + HOUR);
+    store.recordSoakResult(streamId, skipped, 'hash-a');
+    const latest = store.soakResults([streamId]).get(streamId);
+    expect(latest?.observationId).not.toBe(sampled?.observationId);
+    expect(latest?.diagnostics?.videoCoverage?.reason).toBe('sampler_busy');
+    expect(latest?.previousVideo).toEqual({
+      observationId: sampled?.observationId,
+      completedAt: NOW,
+      coverage,
+    });
+
+    store.recordSoakResult(streamId, skipped, 'hash-b');
+    expect(store.soakResults([streamId]).get(streamId)?.previousVideo).toBeUndefined();
+  });
 });
