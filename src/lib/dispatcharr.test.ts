@@ -778,6 +778,15 @@ describe('resource mapping', () => {
 });
 
 describe('writes', () => {
+  it('reads a legacy double-encoded stream_stats object', async () => {
+    const stats = { height: 1080 };
+    stubFetch(() => ({
+      body: { stream_hash: 'original', stream_stats: JSON.stringify(JSON.stringify(stats)) },
+    }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.streamStats(9)).resolves.toEqual({ streamHash: 'original', stats });
+  });
+
   it('sends the stream order as a PATCH on the channel', async () => {
     const { calls } = stubFetch(() => ({ body: {} }));
     await new DispatcharrClient('http://d', { apiKey: 'k' }).setStreamOrder(5, [3, 1, 2]);

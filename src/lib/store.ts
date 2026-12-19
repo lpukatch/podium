@@ -311,6 +311,14 @@ CREATE TABLE IF NOT EXISTS channel_order_locks (
   expires_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS stream_stats_locks (
+  source     TEXT    NOT NULL,
+  stream_id  INTEGER NOT NULL,
+  owner      TEXT    NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (source, stream_id)
+);
+
 CREATE TABLE IF NOT EXISTS reorder_history (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_id    INTEGER NOT NULL,
@@ -700,6 +708,19 @@ CREATE TABLE IF NOT EXISTS soak_results (
     unreachable  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS soak_results_completed_at ON soak_results (completed_at);
+CREATE TABLE IF NOT EXISTS scoped_content_evidence (
+    stream_id    INTEGER PRIMARY KEY,
+    stream_hash  TEXT NOT NULL,
+    scope        TEXT NOT NULL,
+    observed_at  INTEGER NOT NULL,
+    evidence     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS scoped_content_observed_at ON scoped_content_evidence (observed_at);
+CREATE TABLE IF NOT EXISTS published_content_stats (
+    source    TEXT NOT NULL,
+    stream_id INTEGER NOT NULL,
+    PRIMARY KEY (source, stream_id)
+);
 CREATE TABLE IF NOT EXISTS attention_holds (
     channel_key TEXT NOT NULL,
     kind        TEXT NOT NULL,
@@ -1124,6 +1145,7 @@ export const REORDER_HISTORY_PER_CHANNEL = 20;
 // Longer than a Dispatcharr channel read (including retries and JWT refresh)
 // plus one write. Renew immediately before the write, in case the read stalled.
 const CHANNEL_ORDER_LOCK_MS = 15 * 60_000;
+const STREAM_STATS_LOCK_MS = 5 * 60_000;
 
 interface ReorderHistoryRow {
   id: number;
@@ -2270,8 +2292,10 @@ export class Store {
       this.sql('DELETE FROM reorder_history WHERE written_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM primary_retention WHERE updated_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
+      this.sql('DELETE FROM stream_stats_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
+      this.sql('DELETE FROM scoped_content_evidence WHERE observed_at < ?').run(now - 86_400_000);
       this.sql('DELETE FROM playback_reports WHERE last_seen_at < ?').run(now - 30 * 86_400_000);
       this.sql(
         'UPDATE playback_reports SET holding_sample = NULL, holding_sample_at = NULL WHERE holding_sample_at <= ?',
@@ -4604,7 +4628,12 @@ export class Store {
     this.db.transaction(() => this.saveSoakResult(streamId, result, streamHash)).immediate();
   }
 
-  private saveSoakResult(streamId: number, result: SoakResult, streamHash?: string): void {
+  private saveSoakResult(
+    streamId: number,
+    result: SoakResult,
+    streamHash?: string,
+    contentScope?: string,
+  ): void {
     const completedAt = Date.now();
     const coverage = result.diagnostics?.videoCoverage;
     const observation = result.stopped ? undefined : result.contentObservation;
@@ -4643,6 +4672,23 @@ export class Store {
             'UPDATE holding_screen_references SET last_matched_at = MAX(COALESCE(last_matched_at, 0), ?) WHERE id = ?',
           ).run(completedAt, holdingReferenceId);
         }
+      }
+    }
+    if (!contentScope || !streamHash || holdingReferenceId !== undefined) {
+      this.sql('DELETE FROM scoped_content_evidence WHERE stream_id = ?').run(streamId);
+    } else if (observation) {
+      const row = this.sql(
+        'SELECT evidence FROM scoped_content_evidence WHERE stream_id = ? AND stream_hash = ? AND scope = ?',
+      ).get(streamId, streamHash, contentScope) as { evidence: string } | undefined;
+      const previous = row ? (JSON.parse(row.evidence) as SoakContentEvidence) : undefined;
+      const scoped = observeSoakContent(previous, observation);
+      if (scoped && scoped !== previous) {
+        this.sql(
+          `INSERT INTO scoped_content_evidence (stream_id, stream_hash, scope, observed_at, evidence)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(stream_id) DO UPDATE SET stream_hash = excluded.stream_hash,
+             scope = excluded.scope, observed_at = excluded.observed_at, evidence = excluded.evidence`,
+        ).run(streamId, streamHash, contentScope, scoped.endedAt, JSON.stringify(scoped));
       }
     }
     this.sql(
@@ -4694,11 +4740,17 @@ export class Store {
     result: SoakResult,
     request: StoredSoakRequest | undefined,
     streamHash?: string,
-    reportMatches: (channelId: number) => boolean = () => true,
+    {
+      contentScope,
+      reportMatches = () => true,
+    }: {
+      contentScope?: string;
+      reportMatches?: (channelId: number) => boolean;
+    } = {},
   ): void {
     this.db
       .transaction(() => {
-        this.saveSoakResult(streamId, result, streamHash);
+        this.saveSoakResult(streamId, result, streamHash, contentScope);
         if (!request) return;
         const spent = this.sql(
           `DELETE FROM soak_requests
@@ -4761,6 +4813,69 @@ export class Store {
         }
       })
       .immediate();
+  }
+
+  scopedContent(streamId: number, streamHash: string, scope: string, now: number) {
+    const row = this.sql(
+      'SELECT evidence FROM scoped_content_evidence WHERE stream_id = ? AND stream_hash = ? AND scope = ?',
+    ).get(streamId, streamHash, scope) as { evidence: string } | undefined;
+    return row && summarizeSoakContent(JSON.parse(row.evidence) as SoakContentEvidence, now);
+  }
+
+  discardMismatchedContent(
+    streamId: number,
+    streamHash: string,
+    scope: string | null,
+    checkedAt: number,
+  ): void {
+    this.sql(
+      `DELETE FROM scoped_content_evidence WHERE stream_id = ? AND observed_at <= ?
+         AND (stream_hash != ? OR scope IS NOT ?)`,
+    ).run(streamId, checkedAt, streamHash, scope);
+  }
+
+  contentPublicationIds(source: string, since: number | null): number[] {
+    const rows = this.sql(
+      `SELECT stream_id FROM published_content_stats WHERE source = ?
+       UNION SELECT stream_id FROM scoped_content_evidence WHERE observed_at > ?`,
+    ).all(source, since) as Array<{ stream_id: number }>;
+    return rows.map((row) => row.stream_id);
+  }
+
+  hasContentPublication(source: string, streamId: number): boolean {
+    return !!this.sql(
+      'SELECT 1 FROM published_content_stats WHERE source = ? AND stream_id = ?',
+    ).get(source, streamId);
+  }
+
+  /** Serialize whole-object stats writes across the worker and web processes. */
+  tryStreamStatsLock(source: string, streamId: number): (() => void) | null {
+    const owner = randomUUID();
+    const now = Date.now();
+    const result = this.sql(
+      `INSERT INTO stream_stats_locks (source, stream_id, owner, expires_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(source, stream_id) DO UPDATE
+         SET owner = excluded.owner, expires_at = excluded.expires_at
+         WHERE stream_stats_locks.expires_at <= ?`,
+    ).run(source, streamId, owner, now + STREAM_STATS_LOCK_MS, now);
+    if (result.changes === 0) return null;
+    return () => {
+      try {
+        this.sql(
+          'DELETE FROM stream_stats_locks WHERE source = ? AND stream_id = ? AND owner = ?',
+        ).run(source, streamId, owner);
+      } catch {
+        this.warn(`Could not release the stats lock for stream ${streamId}`);
+      }
+    };
+  }
+
+  trackContentPublication(source: string, streamId: number, pending: boolean): void {
+    this.sql(
+      pending
+        ? 'INSERT OR IGNORE INTO published_content_stats (source, stream_id) VALUES (?, ?)'
+        : 'DELETE FROM published_content_stats WHERE source = ? AND stream_id = ?',
+    ).run(source, streamId);
   }
 
   /** Latest completed soak summaries, keyed by stream id for channel displays. */
@@ -5277,6 +5392,8 @@ export class Store {
       // probing against a catalogue that no longer exists.
       this.sql('DELETE FROM soak_requests').run();
       this.sql('DELETE FROM soak_results').run();
+      // Keep the publication ledger so the worker can withdraw remote evidence.
+      this.sql('DELETE FROM scoped_content_evidence').run();
       this.sql('DELETE FROM playback_reports').run();
       this.sql('DELETE FROM holding_screen_references').run();
       this.sql('DELETE FROM viewer_diagnostic_signals').run();
@@ -5419,6 +5536,9 @@ export class Store {
       ).run();
       this.sql(
         'DELETE FROM soak_results WHERE stream_id NOT IN (SELECT id FROM _podium_keep)',
+      ).run();
+      this.sql(
+        'DELETE FROM scoped_content_evidence WHERE stream_id NOT IN (SELECT id FROM _podium_keep)',
       ).run();
       return this.sql(
         'DELETE FROM probe_cache WHERE stream_id NOT IN (SELECT id FROM _podium_keep)',

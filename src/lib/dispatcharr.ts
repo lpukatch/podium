@@ -1305,6 +1305,37 @@ export class DispatcharrClient {
     );
   }
 
+  /** Read the current identity and stats before changing only the content fields. */
+  async streamStats(streamId: number): Promise<{
+    streamHash: string;
+    stats: Record<string, unknown>;
+  } | null> {
+    const path = `/api/channels/streams/${streamId}/`;
+    const resp = await this.request('GET', path);
+    if (resp.status === 404) return null;
+    if (!resp.ok) throw new DispatcharrError(`GET ${path} -> ${resp.status}`, resp.status);
+    const row = (await resp.json()) as {
+      stream_hash?: string;
+      is_stale?: boolean;
+      stream_stats?: unknown;
+    };
+    let parsed = row.stream_stats;
+    try {
+      // Older writers could leave a double-encoded object in this field.
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+    } catch {
+      throw new Error('Unexpected stream stats format');
+    }
+    if (parsed != null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+      throw new Error('Unexpected stream stats format');
+    }
+    return {
+      streamHash: row.is_stale ? '' : (row.stream_hash ?? ''),
+      stats: (parsed as Record<string, unknown> | null | undefined) ?? {},
+    };
+  }
+
   /**
    * Publish probe results to a stream's `stream_stats`.
    *
@@ -1326,9 +1357,7 @@ export class DispatcharrClient {
       stream_stats_updated_at: new Date().toISOString(),
     });
     if (!resp.ok) {
-      throw new DispatcharrError(
-        `PATCH stream ${streamId} stats -> ${resp.status}: ${(await resp.text()).slice(0, 200)}`,
-      );
+      throw new DispatcharrError(`PATCH stream ${streamId} stats -> ${resp.status}`, resp.status);
     }
   }
 

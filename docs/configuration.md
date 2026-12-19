@@ -762,6 +762,39 @@ alias right — check a channel or two in the UI before turning this on across a
 install. `podium_streams_assigned_total` counts what it has done, and every
 assignment is logged with the stream ids and their providers.
 | `PODIUM_WRITE_STATS` | `true` | publish results to Dispatcharr `stream_stats` |
+| `PODIUM_PUBLISH_CONTENT_STATS` | `false` | publish advisory video-content evidence to Dispatcharr; requires stats publishing |
+
+### Advisory content stats
+
+When enabled, Podium adds three fields to Dispatcharr's stream stats:
+
+- `content_fault`: `1` for an independently confirmed loop or freeze, `0` for a
+  sufficiently long clean check, or `null` for unknown. Treat a missing key as
+  unknown too. Suspicions and faults with recovery pending are unknown.
+- `content_observed_at_ms` and `content_expires_at_ms`: Unix milliseconds. Both
+  are `null` for unknown. At or after expiry, treat the evidence as unknown
+  even if a cached copy still says `1`.
+
+Podium collects separate evidence for streams assigned to one eligible video
+channel. It excludes shared streams, `after_epg_start` groups, intentional
+loops, suppressed content findings, and recognized holding-screen samples.
+It does not reuse observations from another stream identity or channel
+context. These fields do not change technical stats such as `alive`,
+`blank_detected`, `stability_score`, or `quality_score`.
+
+The worker reconciles evidence on its 30-second heartbeat, even if no probe
+is due. It reuses channel and group assignments for up to one minute.
+Turn off **Publish advisory content evidence** to withdraw the fields'
+values on the next successful sync. Disabling **Write stats** or enabling dry
+run pauses all stats writes, including withdrawals. Pending withdrawals resume
+when stats writes are allowed again.
+Dispatcharr receives a fresh stats update timestamp when the values change.
+Teamarr may still have an older copy in its own cache.
+
+Use this setting for advisory verification only. A plain
+`content_fault|>=|1` rule cannot expire cached evidence if Podium is offline.
+Leave the rule out of Teamarr automation until Teamarr checks the evidence
+timestamp and stream identity when scoring.
 
 ## Concurrency
 
