@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_POLICY } from './eligibility';
 import type { ProbeResult } from './probe';
-import { checkInputs } from './rule-check-inputs';
+import { checkInputs, confirmedContentFault } from './rule-check-inputs';
 import type { Snapshot } from './server/state';
 import { Store } from './store';
 
@@ -12,6 +12,23 @@ vi.mock('./server/state', () => ({
   channelFloors: () => new Map(),
   channelCeilings: () => new Map(),
 }));
+
+it('only previews current confirmed evidence and rejects clock skew', () => {
+  const health = {
+    state: 'confirmed' as const,
+    lastObservedAt: 10,
+    lastObservationId: 'obs',
+    loop: { state: 'confirmed' as const, observedAt: 10, retryAt: 15, expiresAt: 20 },
+  };
+  expect(confirmedContentFault(health, 9)).toBe(false);
+  expect(confirmedContentFault(health, 10)).toBe(true);
+  expect(confirmedContentFault(health, 20)).toBe(false);
+  for (const state of ['suspected', 'recovering'] as const) {
+    expect(confirmedContentFault({ ...health, state, loop: { ...health.loop, state } }, 12)).toBe(
+      false,
+    );
+  }
+});
 
 describe('checkInputs audio classification', () => {
   it.each([

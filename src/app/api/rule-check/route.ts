@@ -2,7 +2,12 @@ import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
-import { applyMatches, checkInputs, scoredChannelIds } from '@/lib/rule-check-inputs';
+import {
+  applyMatches,
+  attachContentPreview,
+  checkInputs,
+  scoredChannelIds,
+} from '@/lib/rule-check-inputs';
 import { snapshot } from '@/lib/server/state';
 import { resolveEnv } from '@/lib/settings';
 import { Store } from '@/lib/store';
@@ -102,6 +107,13 @@ export async function POST(request: Request) {
     // Saturday fixture at all.
     store.saveTeamarrRules(rules);
 
+    if (
+      !rules.some(
+        (rule) => rule.type === 'stats_metric' && String(rule.value).includes('content_fault'),
+      )
+    ) {
+      attachContentPreview(snap, channels, store, config.DISPATCHARR_URL);
+    }
     const check = checkRules(channels, rules, strategy, { matchKnown: Boolean(match?.known) });
     return NextResponse.json({
       ...check,

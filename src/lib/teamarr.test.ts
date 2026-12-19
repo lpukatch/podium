@@ -85,6 +85,37 @@ const facts = (
     DEFAULT_STRATEGY,
   );
 
+describe('manual content trial', () => {
+  it.each([
+    [20, 2, 130],
+    [150, 1, 0],
+    [170, 1, 20],
+  ])('keeps a %i-point rule result separate from the trial', (points, winner, margin) => {
+    const channel = {
+      channelId: 42,
+      channelName: 'Fixture',
+      managed: true,
+      streams: [
+        { facts: facts(1, { providerName: 'Provider B' }), stepOrder: 0 },
+        { facts: facts(2), stepOrder: 1 },
+      ],
+    };
+    const rules = [{ type: 'm3u', value: 'Provider B', mode: 'score', points }];
+    const normal = checkRules([channel], rules, DEFAULT_STRATEGY);
+    const trial = checkRules(
+      [{ ...channel, preview: { catalogueFirst: 3, catalogueAt: 100, faults: new Set([1]) } }],
+      rules,
+      DEFAULT_STRATEGY,
+    );
+    expect(trial.summary).toEqual(normal.summary);
+    expect(normal.channels[0]?.contentPreview).toBeUndefined();
+    expect(trial.channels[0]).toMatchObject({
+      teamarr: { streamId: 1, points },
+      contentPreview: { catalogueFirst: 3, faults: [1], winner, margin, beforeMargin: points },
+    });
+  });
+});
+
 describe('toJsRegExp', () => {
   it('reads the inline flag JavaScript has no syntax for', () => {
     // Podium's own exported rules carry `(?i)`, so failing here would mean the

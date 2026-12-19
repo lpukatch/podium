@@ -1884,6 +1884,19 @@ it against every channel **Teamarr orders** that it has measured, reporting per
 channel the stream those rules put first beside the stream the measurements say
 should be first. The Quality tab has it behind **Check my Teamarr rules…**.
 
+Open **Catalogue order and content penalty preview** to compare the first stream
+in the timestamped Dispatcharr snapshot with the winner among measured streams.
+The section appears for differences or eligible faults on managed video channels.
+An unmeasured first stream, a later reorder or a live-event pin can all explain
+a difference. The snapshot does not tell you what an existing viewer is playing.
+
+The trial subtracts 150 points once per stream with a current confirmed loop or
+freeze. It shows the resulting winner and lead over second place, including ties.
+It skips shared streams, intentional loops, held findings and event-gated groups.
+An artwork match alone has no penalty. If the file already references `content_fault`
+in a Stream Stats rule, the trial is omitted. The check does not publish a fault,
+change the saved rule scores or release a live pin.
+
 Channels Teamarr does not order are left out entirely. Its stream-priority rules
 are only ever evaluated on the channels it manages, so a disagreement anywhere
 else is a verdict on a population the rules will never see. It is not a small
