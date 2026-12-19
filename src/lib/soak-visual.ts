@@ -41,12 +41,24 @@ export function emptySoakVideoCoverage(reason: SoakVideoReason): SoakVideoCovera
   };
 }
 
-interface Signature {
+export interface SoakFrameSignature {
   rows: number[];
   brightness: number;
 }
 
-function signature(frame: Uint8Array): Signature {
+export interface SoakVisualCandidates {
+  freeze?: { seconds: number; signature: SoakFrameSignature; windowSeconds: number };
+  loop?: {
+    periodSeconds: number;
+    confidence: number;
+    cycle: SoakFrameSignature[];
+    windowSeconds: number;
+  };
+}
+
+export const SOAK_CONTENT_MIN_WINDOW_SECONDS = 24;
+
+function signature(frame: Uint8Array): SoakFrameSignature {
   const rows = new Array<number>(HEIGHT).fill(0);
   let sum = 0;
   for (let y = 0; y < HEIGHT; y += 1) {
@@ -59,7 +71,7 @@ function signature(frame: Uint8Array): Signature {
   return { rows, brightness: sum / FRAME_BYTES };
 }
 
-function similar(a: Signature, b: Signature): boolean {
+export function similarSoakFrames(a: SoakFrameSignature, b: SoakFrameSignature): boolean {
   if (Math.abs(a.brightness - b.brightness) > 6) return false;
   let distance = 0;
   for (const [i, row] of a.rows.entries()) {
@@ -72,16 +84,29 @@ function similar(a: Signature, b: Signature): boolean {
 export class SoakVisualMonitor {
   private frame = new Uint8Array(FRAME_BYTES);
   private offset = 0;
-  private history: { signature: Signature; time: number }[] = [];
-  private still: Signature | undefined;
+  private history: { signature: SoakFrameSignature; time: number }[] = [];
+  private still: SoakFrameSignature | undefined;
   private stillSince = 0;
   private previous = NaN;
   private windowSeconds = 0;
   private coverage = emptySoakVideoCoverage('insufficient_coverage');
-  private frames: Signature[] = [];
+  private frames: SoakFrameSignature[] = [];
   private timestamps: number[] = [];
   private overflow = false;
-  finding: SoakVisual | undefined;
+  readonly candidates: SoakVisualCandidates = {};
+
+  get finding(): SoakVisual | undefined {
+    const { freeze, loop } = this.candidates;
+    if (freeze) return { kind: 'freeze', seconds: freeze.seconds };
+    if (loop) {
+      return {
+        kind: 'loop',
+        periodSeconds: Math.round(loop.periodSeconds),
+        confidence: loop.confidence,
+      };
+    }
+    return undefined;
+  }
 
   // Both pipes carry one entry per selected frame, in order. Only pairs
   // count: a kill can leave metadata that never became a complete raw frame.
@@ -126,7 +151,7 @@ export class SoakVisualMonitor {
     };
   }
 
-  private sample(current: Signature, time: number): void {
+  private sample(current: SoakFrameSignature, time: number): void {
     const gap = time - this.previous;
     if (gap > 0 && gap <= MAX_SAMPLE_GAP_SECONDS) {
       this.coverage.sampledSeconds += gap;
@@ -143,14 +168,25 @@ export class SoakVisualMonitor {
     this.previous = time;
     if (!Number.isFinite(time)) return;
     this.coverage.usableFrames += 1;
-    if (!this.still || !similar(this.still, current)) {
+    if (!this.still || !similarSoakFrames(this.still, current)) {
       this.still = current;
       this.stillSince = time;
     }
     if (time - this.stillSince >= FREEZE_FRAMES - 1) {
       const seconds = Math.floor(time - this.stillSince);
-      if (this.finding?.kind !== 'freeze' || seconds > this.finding.seconds) {
-        this.finding = { kind: 'freeze', seconds };
+      const previous = this.candidates.freeze;
+      const adequate = this.windowSeconds >= SOAK_CONTENT_MIN_WINDOW_SECONDS;
+      const previousAdequate = (previous?.windowSeconds ?? 0) >= SOAK_CONTENT_MIN_WINDOW_SECONDS;
+      if (
+        !previous ||
+        (adequate && !previousAdequate) ||
+        (adequate === previousAdequate && seconds > previous.seconds)
+      ) {
+        this.candidates.freeze = {
+          seconds,
+          signature: this.still,
+          windowSeconds: this.windowSeconds,
+        };
       }
     }
     this.history.push({ signature: current, time });
@@ -159,7 +195,7 @@ export class SoakVisualMonitor {
     if (tested >= MIN_PERIOD) {
       this.coverage.maxTestedPeriodSeconds = Math.max(this.coverage.maxTestedPeriodSeconds, tested);
     }
-    if (this.finding?.kind === 'freeze') return;
+    if (this.stillSince <= this.history[0]!.time) return;
     for (let period = MIN_PERIOD; period * 2 <= this.history.length; period += 1) {
       const first = this.history.length - period * 2;
       const anchor = this.history[first]!.signature;
@@ -167,16 +203,27 @@ export class SoakVisualMonitor {
       let changes = 0;
       for (let i = 0; i < period; i += 1) {
         const older = this.history[first + i]!.signature;
-        if (similar(older, this.history[first + i + period]!.signature)) matches += 1;
-        if (!similar(anchor, older)) changes += 1;
+        if (similarSoakFrames(older, this.history[first + i + period]!.signature)) matches += 1;
+        if (!similarSoakFrames(anchor, older)) changes += 1;
       }
       if (changes < 2 || matches / period < 0.9) continue;
       const confidence = Math.round((100 * matches) / period);
-      if (!this.finding || confidence > this.finding.confidence) {
-        const periodSeconds = Math.round(
-          this.history[first + period]!.time - this.history[first]!.time,
-        );
-        this.finding = { kind: 'loop', periodSeconds, confidence };
+      const periodSeconds = this.history[first + period]!.time - this.history[first]!.time;
+      if (periodSeconds > SOAK_VIDEO_MAX_PERIOD_SECONDS + 1) continue;
+      const previous = this.candidates.loop;
+      const adequate = this.windowSeconds >= SOAK_CONTENT_MIN_WINDOW_SECONDS;
+      const previousAdequate = (previous?.windowSeconds ?? 0) >= SOAK_CONTENT_MIN_WINDOW_SECONDS;
+      if (
+        !previous ||
+        (adequate && !previousAdequate) ||
+        (adequate === previousAdequate && confidence > previous.confidence)
+      ) {
+        this.candidates.loop = {
+          periodSeconds,
+          confidence,
+          cycle: this.history.slice(first, first + period).map((sample) => sample.signature),
+          windowSeconds: this.windowSeconds,
+        };
       }
       break;
     }

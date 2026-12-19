@@ -9,6 +9,7 @@
  * advisory findings while it already holds the connection.
  */
 
+import { randomUUID } from 'node:crypto';
 import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 import { type ChildProcess, spawn } from 'child_process';
@@ -19,6 +20,7 @@ import {
   type SoakBlackout,
   SoakBlackoutMonitor,
 } from './soak-blackout';
+import type { SoakContentObservation } from './soak-content';
 import type { SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import {
@@ -28,6 +30,7 @@ import {
   type SoakVideoCoverage,
   type SoakVideoReason,
   type SoakVisual,
+  type SoakVisualCandidates,
   SoakVisualMonitor,
 } from './soak-visual';
 
@@ -932,6 +935,8 @@ export interface SoakDiagnostics {
 export interface SoakResult {
   /** Advisory evidence. Missing fields mean that no usable telemetry arrived. */
   diagnostics?: SoakDiagnostics;
+  /** Internal visual evidence from one completed connection; never sent to the UI. */
+  contentObservation?: SoakContentObservation;
   /** Each connection the soak made, in order. */
   legs: SoakLeg[];
   /** Total time connections were serving. */
@@ -1085,6 +1090,7 @@ export async function soakStream(
   let unreachable = false;
   let progress: SoakProgress | undefined;
   let visual: SoakVisual | undefined;
+  let contentObservation: SoakContentObservation | undefined;
   let videoCoverage: SoakVideoCoverage | undefined;
   let audio: SoakAudio | undefined;
   let blackout: SoakBlackout | undefined;
@@ -1104,6 +1110,7 @@ export async function soakStream(
       ...(samplerFailed && { samplerFailed }),
     },
     legs,
+    contentObservation,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
     drops: legs.filter((leg) => leg.dropped).length,
     failedDials: legs.filter((leg) => leg.failedDial).length,
@@ -1167,6 +1174,16 @@ export async function soakStream(
     if (leg.videoCoverage) {
       videoCoverage = mergeSoakVideoCoverage(videoCoverage, leg.videoCoverage);
       if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
+      if (ranOut && !leg.videoCoverage.reason && leg.candidates) {
+        contentObservation = {
+          id: randomUUID(),
+          startedAt,
+          endedAt: startedAt + heldMs,
+          coverage: leg.videoCoverage,
+          candidates: leg.candidates,
+          reconnected: legs.length > 0 || Boolean(samplerFailed),
+        };
+      }
     }
 
     if (leg.retryWithout) {
@@ -1261,6 +1278,7 @@ function runSoakLeg(
   ranOut: boolean;
   progress?: SoakProgress;
   visual?: SoakVisual;
+  candidates?: SoakVisualCandidates;
   videoCoverage?: SoakVideoCoverage;
   audio?: SoakAudio;
   blackout?: SoakBlackout;
@@ -1437,6 +1455,7 @@ function runSoakLeg(
         ranOut,
         progress,
         visual: visual?.finding,
+        candidates: !videoDecodeFailed && !pixelLimit ? visual?.candidates : undefined,
         videoCoverage: videoCoverage
           ? { ...videoCoverage, reason: videoReason }
           : deferredVideo
