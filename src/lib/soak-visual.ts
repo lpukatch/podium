@@ -182,7 +182,10 @@ export function describeSoakVideoCoverage(
   if (!coverage) return 'Video coverage unknown';
   const { usableFrames, sampledSeconds, longestWindowSeconds, maxTestedPeriodSeconds, reason } =
     coverage;
-  const detail = `${usableFrames} frames, ${sampledSeconds.toFixed(1)}s of media, longest continuous window ${longestWindowSeconds.toFixed(1)}s`;
+  const detail =
+    usableFrames === 0
+      ? 'no usable frames'
+      : `${usableFrames} frames, ${sampledSeconds.toFixed(1)}s of media, longest continuous window ${longestWindowSeconds.toFixed(1)}s`;
   if (reason) {
     const labels: Record<SoakVideoReason, string> = {
       sampler_busy: 'video sampler busy',

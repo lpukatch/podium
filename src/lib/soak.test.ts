@@ -215,40 +215,42 @@ describe('soakStream', () => {
     expect(result.legs).toHaveLength(1);
   });
 
-  it.runIf(usable)(
-    'measures media time in a burst and reports concurrent sampler contention',
-    async () => {
-      const ffmpeg = stub('video-burst', [
-        'for arg in "$@"; do',
-        '  if [ "$arg" = pipe:3 ]; then',
-        "    printf '%s\\n' '[aist#0:1/aac @ 0x1] Error submitting packet to decoder' >&2",
-        ...videoFrames(46),
-        '    break',
-        '  fi',
-        'done',
-        'exec sleep 60',
-      ]);
-      const options = { seconds: 3, ffmpegPath: ffmpeg, sampleVideo: true, audioTrack: 0 };
-      const [sampled, busy, unknown] = await Promise.all([
-        soakStream(URL_, options),
-        soakStream(URL_, options),
-        soakStream(URL_, { ...options, sampleVideo: false }),
-      ]);
-      expect(sampled.heldMs).toBeLessThan(10_000);
-      expect(sampled.diagnostics?.videoCoverage).toMatchObject({
-        sampledSeconds: 45,
-        usableFrames: 46,
-        longestWindowSeconds: 45,
-        maxTestedPeriodSeconds: 23,
-      });
-      expect(sampled.diagnostics?.videoCoverage?.reason).toBeUndefined();
-      expect(busy.diagnostics?.videoCoverage).toMatchObject({
-        reason: 'sampler_busy',
-        usableFrames: 0,
-      });
-      expect(unknown.diagnostics?.videoCoverage).toMatchObject({ reason: 'no_known_video' });
-    },
-  );
+  it
+    .runIf(usable)
+    .each([
+      '[aist#0:1/aac @ 0x1] Error submitting packet to decoder',
+      '[h264 @ 0x1] error while decoding MB 4 9',
+    ])('keeps burst coverage despite a recoverable error: %s', async (message) => {
+    const ffmpeg = stub('video-burst', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = pipe:3 ]; then',
+      `    printf '%s\\n' '${message}' >&2`,
+      ...videoFrames(46),
+      '    break',
+      '  fi',
+      'done',
+      'exec sleep 60',
+    ]);
+    const options = { seconds: 3, ffmpegPath: ffmpeg, sampleVideo: true, audioTrack: 0 };
+    const [sampled, busy, unknown] = await Promise.all([
+      soakStream(URL_, options),
+      soakStream(URL_, options),
+      soakStream(URL_, { ...options, sampleVideo: false }),
+    ]);
+    expect(sampled.heldMs).toBeLessThan(10_000);
+    expect(sampled.diagnostics?.videoCoverage).toMatchObject({
+      sampledSeconds: 45,
+      usableFrames: 46,
+      longestWindowSeconds: 45,
+      maxTestedPeriodSeconds: 23,
+    });
+    expect(sampled.diagnostics?.videoCoverage?.reason).toBeUndefined();
+    expect(busy.diagnostics?.videoCoverage).toMatchObject({
+      reason: 'sampler_busy',
+      usableFrames: 0,
+    });
+    expect(unknown.diagnostics?.videoCoverage).toMatchObject({ reason: 'no_known_video' });
+  });
 
   it.runIf(usable)(
     'adds sampled time without joining runs across reconnects',
@@ -274,6 +276,39 @@ describe('soakStream', () => {
         longestWindowSeconds: 6,
         maxTestedPeriodSeconds: 0,
         reason: 'insufficient_coverage',
+      });
+    },
+    10_000,
+  );
+
+  it.runIf(usable)(
+    'keeps the tested range when an incomplete leg with a decode error precedes a clean reconnect',
+    async () => {
+      const marker = join(dir, 'video-recovered');
+      const ffmpeg = stub('video-recovery', [
+        `if [ -e '${marker}' ]; then`,
+        ...videoFrames(9),
+        '  exec sleep 60',
+        'fi',
+        `touch '${marker}'`,
+        ...videoFrames(5),
+        'printf "%s\\n" out_time_us=4000000',
+        "printf '%s\\n' '[h264 @ 0x1] error while decoding MB 4 9' >&2",
+        'sleep 2.1',
+        'exit 1',
+      ]);
+      const result = await soakStream(URL_, {
+        seconds: 5,
+        ffmpegPath: ffmpeg,
+        sampleVideo: true,
+        backoffMs: [0],
+      });
+      expect(result.legs).toHaveLength(2);
+      expect(result.diagnostics?.videoCoverage).toEqual({
+        usableFrames: 14,
+        sampledSeconds: 12,
+        longestWindowSeconds: 8,
+        maxTestedPeriodSeconds: 4,
       });
     },
     10_000,

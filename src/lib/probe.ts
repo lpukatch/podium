@@ -1229,10 +1229,13 @@ function mergeSoakVideoCoverage(
     usableFrames: previous.usableFrames + leg.usableFrames,
     longestWindowSeconds: Math.max(previous.longestWindowSeconds, leg.longestWindowSeconds),
     maxTestedPeriodSeconds: Math.max(previous.maxTestedPeriodSeconds, leg.maxTestedPeriodSeconds),
+    // A failed connection does not invalidate the range another leg tested.
     reason:
-      previous.reason === 'decoder_error' || leg.reason === 'decoder_error'
+      previous.reason &&
+      leg.reason &&
+      (previous.reason === 'decoder_error' || leg.reason === 'decoder_error'
         ? 'decoder_error'
-        : previous.reason && leg.reason,
+        : leg.reason),
   };
 }
 
@@ -1393,18 +1396,19 @@ function runSoakLeg(
           /\[(?:Parsed_)?ametadata(?:_\d+)? @ [^\]]+\][^\r\n]*(?:error|fail|not found|cannot|could not|invalid)/i.test(
             stderr,
           ));
+      const videoCoverage = visual?.result();
       const retryWithout =
         failed && !stopped && !ranOut && !servedMedia && !progress
-          ? videoSetupFailed || decoderError
+          ? videoSetupFailed || (decoderError && videoCoverage?.reason)
             ? 'video'
             : audioSetupFailed
               ? 'audio'
               : undefined
           : undefined;
-      const videoCoverage = visual?.result();
+      // FFmpeg can log decode errors even when enough usable frames arrived.
       const videoReason: SoakVideoReason | undefined = videoTrackMissing
         ? 'no_known_video'
-        : videoDecodeFailed
+        : videoDecodeFailed && videoCoverage?.reason
           ? 'decoder_error'
           : videoCoverage?.reason;
       resolve({

@@ -63,4 +63,10 @@ describe('soak visual evidence', () => {
     );
     expect(describeSoakVideoCoverage(undefined)).toBe('Video coverage unknown');
   });
+
+  it('omits durations when there were no usable frames', () => {
+    expect(describeSoakVideoCoverage(new SoakVisualMonitor().result())).toBe(
+      'Video check incomplete: insufficient continuous video (no usable frames)',
+    );
+  });
 });
