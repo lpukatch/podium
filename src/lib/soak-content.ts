@@ -7,6 +7,7 @@ import {
 
 export const SOAK_CONTENT_RETRY_MS = 5 * 60_000;
 export const SOAK_CONTENT_EXPIRY_MS = 30 * 60_000;
+const PERSISTENT_FAULT_RETRY_MS = 10 * 60_000;
 
 export interface SoakContentObservation {
   id: string;
@@ -25,6 +26,7 @@ type Candidate =
 interface Finding {
   candidate: Candidate;
   observedAt: number;
+  confirmedAt?: number;
   confirmed: boolean;
   cleanChecks: number;
 }
@@ -41,6 +43,8 @@ export interface SoakContentEvidence {
 interface FaultSummary {
   state: 'suspected' | 'confirmed' | 'recovering';
   observedAt: number;
+  expiresAt: number;
+  retryAt: number;
   periodSeconds?: number;
   confidence?: number;
   seconds?: number;
@@ -52,6 +56,7 @@ export interface SoakContentSummary {
   freeze?: FaultSummary;
   clear?: SoakContentEvidence['clear'];
   lastObservedAt: number;
+  lastObservationId: string;
 }
 
 function matching(a: Candidate, b: Candidate): boolean {
@@ -73,8 +78,15 @@ function matching(a: Candidate, b: Candidate): boolean {
   });
 }
 
-function current<T extends { observedAt: number }>(entry: T | undefined, now: number) {
-  return entry && now - entry.observedAt < SOAK_CONTENT_EXPIRY_MS ? entry : undefined;
+function expiresAt(entry: { observedAt: number; confirmedAt?: number }): number {
+  return (entry.confirmedAt ?? entry.observedAt) + SOAK_CONTENT_EXPIRY_MS;
+}
+
+function current<T extends { observedAt: number; confirmedAt?: number }>(
+  entry: T | undefined,
+  now: number,
+) {
+  return entry && now < expiresAt(entry) ? entry : undefined;
 }
 
 function updateFinding(
@@ -88,8 +100,14 @@ function updateFinding(
     if (previous?.confirmed) {
       if (!adequate(candidate)) return previous;
       return matching(previous.candidate, candidate)
-        ? { candidate, observedAt: endedAt, confirmed: true, cleanChecks: 0 }
-        : { ...previous, cleanChecks: 0 };
+        ? {
+            ...previous,
+            candidate,
+            confirmedAt: previous.confirmedAt ?? previous.observedAt,
+            observedAt: endedAt,
+            cleanChecks: 0,
+          }
+        : { candidate, observedAt: endedAt, confirmed: false, cleanChecks: 0 };
     }
     if (previous && adequate(previous.candidate)) {
       if (!adequate(candidate)) return previous;
@@ -97,7 +115,13 @@ function updateFinding(
         // Avoid treating adjacent views of a short replay or advert as
         // corroboration. Keep the original sample until a later check.
         if (endedAt - previous.observedAt < SOAK_CONTENT_RETRY_MS) return previous;
-        return { candidate, observedAt: endedAt, confirmed: true, cleanChecks: 0 };
+        return {
+          candidate,
+          observedAt: endedAt,
+          confirmedAt: endedAt,
+          confirmed: true,
+          cleanChecks: 0,
+        };
       }
     }
     return { candidate, observedAt: endedAt, confirmed: false, cleanChecks: 0 };
@@ -157,16 +181,27 @@ export function summarizeSoakContent(
   const summarize = (finding: Finding | undefined): FaultSummary | undefined => {
     const active = current(finding, now);
     if (!active) return undefined;
-    const { candidate, confirmed, cleanChecks, observedAt } = active;
+    const { candidate, confirmed, confirmedAt, cleanChecks, observedAt } = active;
     const state = confirmed ? (cleanChecks ? 'recovering' : 'confirmed') : 'suspected';
+    // The first recovery check is quick. Give other streams more sampler time
+    // once that check has shown that the same fault is still present.
+    const delay =
+      state === 'confirmed' && confirmedAt !== undefined && observedAt > confirmedAt
+        ? PERSISTENT_FAULT_RETRY_MS
+        : SOAK_CONTENT_RETRY_MS;
+    const common = {
+      state,
+      observedAt,
+      expiresAt: expiresAt(active),
+      retryAt: Math.max(observedAt + delay, evidence.endedAt + SOAK_CONTENT_RETRY_MS),
+    } satisfies FaultSummary;
     return candidate.kind === 'loop'
       ? {
-          state,
-          observedAt,
+          ...common,
           periodSeconds: candidate.periodSeconds,
           confidence: candidate.confidence,
         }
-      : { state, observedAt, seconds: candidate.seconds };
+      : { ...common, seconds: candidate.seconds };
   };
   const loop = summarize(evidence.loop);
   const freeze = summarize(evidence.freeze);
@@ -183,6 +218,7 @@ export function summarizeSoakContent(
             ? 'clear'
             : 'unknown',
     lastObservedAt: evidence.endedAt,
+    lastObservationId: evidence.id,
     loop,
     freeze,
     clear,

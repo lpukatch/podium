@@ -9,7 +9,13 @@ import {
   type SoakContentObservation,
   summarizeSoakContent,
 } from './soak-content';
-import { CONFIRMATION_SOAK_REASON, RECOVERY_SOAK_REASON, targetedSoakReason } from './soak-plan';
+import {
+  CONFIRMATION_SOAK_REASON,
+  EVENT_SOAK_REASON,
+  RECOVERY_SOAK_REASON,
+  targetedSoakPriority,
+  targetedSoakReason,
+} from './soak-plan';
 import { SoakVisualMonitor } from './soak-visual';
 import { Store } from './store';
 
@@ -131,6 +137,84 @@ describe('independent soak content observations', () => {
     const still = (minute: number) => sample(Array(40).fill(85), minute);
     const observations = [still(2), still(8), sample(MOVING, 14), still(20)];
     expect(summarizeSoakContent(record(observations), BASE + 20 * MINUTE).state).toBe('confirmed');
+  });
+
+  it('backs off persistent matches, keeps the original expiry and prioritizes live screening', () => {
+    const still = (minute: number) => sample(Array(40).fill(85), minute);
+    const confirmed = record([still(2), still(8), still(14)]);
+    const last = {
+      streamId: 1,
+      completedAt: confirmed.endedAt,
+      heldMs: 40_000,
+      drops: 0,
+      failedDials: 0,
+      unreachable: false,
+      contentHealth: summarizeSoakContent(confirmed, confirmed.endedAt),
+    };
+    expect(targetedSoakReason(last, BASE + 19 * MINUTE, BASE, false, false)).toBeUndefined();
+    const recovery = targetedSoakReason(last, BASE + 24 * MINUTE, BASE, false, false);
+    expect(recovery).toBe(RECOVERY_SOAK_REASON);
+    const screening = targetedSoakReason(undefined, BASE + 24 * MINUTE, BASE, false);
+    expect(
+      [recovery!, screening!].sort((a, b) => targetedSoakPriority(a) - targetedSoakPriority(b)),
+    ).toEqual([EVENT_SOAK_REASON, RECOVERY_SOAK_REASON]);
+    const stillFaulted = observeSoakContent(confirmed, still(25))!;
+    expect(summarizeSoakContent(stillFaulted, BASE + 37 * MINUTE).freeze).toMatchObject({
+      state: 'confirmed',
+      observedAt: BASE + 25 * MINUTE,
+      expiresAt: BASE + 38 * MINUTE,
+    });
+    expect(summarizeSoakContent(stillFaulted, BASE + 38 * MINUTE).state).toBe('unknown');
+  });
+
+  it('starts a new suspicion when a confirmed freeze changes to a different picture', () => {
+    const original = Array(40).fill(85);
+    const evidence = record([
+      sample(original, 2),
+      sample(original, 8),
+      sample(MOVING, 14),
+      sample(Array(49).fill(175), 20),
+    ]);
+    expect(summarizeSoakContent(evidence, evidence.endedAt).freeze).toMatchObject({
+      state: 'suspected',
+      observedAt: BASE + 20 * MINUTE,
+      seconds: 48,
+    });
+  });
+
+  it('rechecks a fresh raw candidate after old evidence without reusing a folded observation', () => {
+    const observation = sample(Array(40).fill(85), 2);
+    const last = {
+      streamId: 1,
+      completedAt: BASE + 30 * MINUTE,
+      heldMs: 40_000,
+      drops: 1,
+      failedDials: 0,
+      unreachable: false,
+      diagnostics: {
+        videoCoverage: observation.coverage,
+        visual: { kind: 'freeze', seconds: 39 } as const,
+      },
+      contentHealth: summarizeSoakContent(record([observation]), BASE + 33 * MINUTE),
+    };
+    expect(
+      targetedSoakReason(
+        { ...last, observationId: 'fresh' },
+        BASE + 33 * MINUTE,
+        BASE,
+        false,
+        false,
+      ),
+    ).toBe(CONFIRMATION_SOAK_REASON);
+    expect(
+      targetedSoakReason(
+        { ...last, observationId: observation.id },
+        BASE + 33 * MINUTE,
+        BASE,
+        false,
+        false,
+      ),
+    ).toBeUndefined();
   });
 
   it('persists across restart, schedules independent rechecks and resets on identity change', () => {

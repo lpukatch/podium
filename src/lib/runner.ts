@@ -74,6 +74,7 @@ import { describeSoakBlackout } from './soak-blackout';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { describeSoakSamplerFailure } from './soak-diagnostics';
 import {
+  contentFollowUps,
   EVENT_SOAK_REASON,
   eventSoakWindow,
   laneQuotas,
@@ -88,6 +89,7 @@ import {
   type SoakReason,
   soakLimits,
   soakWindowOpen,
+  targetedSoakPriority,
   targetedSoakReason,
 } from './soak-plan';
 import { describeSoakProgress } from './soak-progress';
@@ -2041,6 +2043,10 @@ export class Runner {
       counters.nextDueAt = nextDueAt;
       counters.nextEligibleAt = nextEligibleAt;
       if (config.PODIUM_SOAK_EVENT_CHECKS) {
+        const followUpEvents: Array<{
+          streams: number[];
+          event: ReturnType<typeof eventSoakWindow>;
+        }> = [];
         for (const channel of managedChannels) {
           const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
           const policy = eligibility.policyFor(channel.groupId, groupName);
@@ -2051,12 +2057,42 @@ export class Runner {
           const event = live?.isLive ? eventSoakWindow(live, grace / 60_000) : undefined;
           const wake = Math.min(
             nextLive === undefined ? Infinity : nextLive + grace,
-            event && now < event.end
-              ? Math.max(event.start, Math.min(event.end, now + SOAK_CONTENT_RETRY_MS))
+            event && now < event.screeningEnd
+              ? Math.max(event.start, Math.min(event.screeningEnd, now + SOAK_CONTENT_RETRY_MS))
               : Infinity,
           );
+          if (event && now >= event.screeningEnd && now < event.end) {
+            followUpEvents.push({ streams: channel.streams.slice(0, 2), event });
+          }
           if (Number.isFinite(wake)) {
             counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, wake);
+          }
+        }
+        if (followUpEvents.length > 0) {
+          try {
+            const ids = [...new Set(followUpEvents.flatMap(({ streams }) => streams))];
+            const soaks = store.soakResults(ids, streamById);
+            for (const { streams, event } of followUpEvents) {
+              for (const id of streams) {
+                const last = soaks.get(id);
+                if (!last) continue;
+                for (const finding of contentFollowUps(last, now, event.start)) {
+                  const wake = Math.max(
+                    now,
+                    finding.retryAt,
+                    last.completedAt + SOAK_CONTENT_RETRY_MS,
+                  );
+                  if (
+                    wake + TARGETED_SOAK_SECONDS * 1_000 <=
+                    Math.min(event.end, finding.expiresAt)
+                  ) {
+                    counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, wake);
+                  }
+                }
+              }
+            }
+          } catch (error) {
+            log(`content-health follow-up wakes could not plan: ${errorText(error)}`);
           }
         }
       }
@@ -3772,7 +3808,7 @@ export class Runner {
           };
           candidates.sort(
             (a, b) =>
-              Number(a.reason === EVENT_SOAK_REASON) - Number(b.reason === EVENT_SOAK_REASON) ||
+              targetedSoakPriority(a.reason) - targetedSoakPriority(b.reason) ||
               a.slot - b.slot ||
               risk(b) - risk(a) ||
               (a.last?.completedAt ?? 0) - (b.last?.completedAt ?? 0) ||

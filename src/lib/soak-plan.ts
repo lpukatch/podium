@@ -175,6 +175,19 @@ export function eventSoakWindow(programme: Programme, graceMinutes: number) {
   return { start, end, screeningEnd: Math.min(start + EVENT_SOAK_WINDOW_MS, end) };
 }
 
+export function contentFollowUps(
+  last: StoredSoakResult | undefined,
+  now: number,
+  eventStart?: number,
+) {
+  return [last?.contentHealth?.loop, last?.contentHealth?.freeze]
+    .filter((finding) => finding !== undefined)
+    .filter(
+      (finding) =>
+        now < finding.expiresAt && (eventStart === undefined || finding.observedAt >= eventStart),
+    );
+}
+
 /** Selection only: a recheck is a new observation, never a confirmed fault. */
 export function targetedSoakReason(
   last: StoredSoakResult | undefined,
@@ -191,6 +204,7 @@ export function targetedSoakReason(
   const visual = coverage?.usableFrames ? last?.diagnostics?.visual : undefined;
   const previous = last?.previousVideo;
   const evidence = visual ? last?.completedAt : previous?.visual ? previous.completedAt : undefined;
+  const observationId = visual ? last?.observationId : previous?.observationId;
   const reason = last?.diagnostics?.selection?.reason;
   const recheck =
     reason === CONFIRMATION_SOAK_REASON || reason === 'Recheck suspected repeating video';
@@ -200,22 +214,17 @@ export function targetedSoakReason(
   const age = last ? now - last.completedAt : Infinity;
   if (attempted && age < SOAK_CONTENT_RETRY_MS) return undefined;
   const health = last?.contentHealth;
-  if (health) {
-    const findings = [health.loop, health.freeze].filter(
-      (finding) =>
-        finding &&
-        now - finding.observedAt < SOAK_CONTENT_EXPIRY_MS &&
-        (eventStart === undefined ? windowOpen : finding.observedAt >= eventStart),
-    );
-    if (findings.length && now - health.lastObservedAt >= SOAK_CONTENT_RETRY_MS) {
-      return findings.some((finding) => finding?.state === 'suspected')
-        ? CONFIRMATION_SOAK_REASON
-        : RECOVERY_SOAK_REASON;
-    }
+  const findings =
+    windowOpen || eventStart !== undefined ? contentFollowUps(last, now, eventStart) : [];
+  const due = findings.filter((finding) => now >= finding.retryAt);
+  if (due.length) {
+    return due.some((finding) => finding.state === 'suspected')
+      ? CONFIRMATION_SOAK_REASON
+      : RECOVERY_SOAK_REASON;
   }
   if (
-    !health &&
     evidence !== undefined &&
+    (!health || (observationId !== health.lastObservationId && evidence > health.lastObservedAt)) &&
     now - evidence < SOAK_CONTENT_EXPIRY_MS &&
     (eventStart === undefined ? windowOpen : evidence >= eventStart) &&
     !(recheck && (visual || complete)) &&
@@ -226,10 +235,16 @@ export function targetedSoakReason(
   if (
     screenEvent &&
     eventStart !== undefined &&
+    findings.length === 0 &&
     (!last || last.completedAt < eventStart || (!visual && !complete))
   ) {
     return EVENT_SOAK_REASON;
   }
+}
+
+export function targetedSoakPriority(reason: string): number {
+  if (reason === EVENT_SOAK_REASON) return 0;
+  return reason === CONFIRMATION_SOAK_REASON ? 1 : 2;
 }
 
 export interface SoakPlanOptions {

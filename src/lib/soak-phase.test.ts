@@ -622,10 +622,48 @@ describe('the soak phase', () => {
         heldMs: 240_000,
         diagnostics: { selection: { reason: 'Live event video check', scheduledSeconds: 240 } },
       });
+      for (const minute of [9, 15]) {
+        const end = kickoff + minute * 60_000;
+        vi.setSystemTime(end);
+        store.recordSoakResult(
+          102,
+          {
+            ...clean(240_000),
+            diagnostics: { videoCoverage: coverage, visual: { kind: 'freeze', seconds: 39 } },
+            contentObservation: {
+              id: `freeze-${minute}`,
+              startedAt: end - 240_000,
+              endedAt: end,
+              coverage,
+              reconnected: false,
+              candidates: {
+                freeze: {
+                  seconds: 39,
+                  windowSeconds: 126,
+                  signature: { rows: Array(8).fill(0), brightness: 85 },
+                },
+              },
+            },
+          },
+          'h102',
+        );
+      }
+      vi.setSystemTime(kickoff + 20 * 60_000);
+      expect(store.soakResults([102]).get(102)?.contentHealth?.state).toBe('confirmed');
       script.run = sample;
       await runner(enabled).runOnce();
       expect(sample).toHaveBeenCalledTimes(3);
       expect(sample.mock.calls[2]?.[0]).toMatch(/\/103\.ts$/);
+
+      // After screening ends, only the pending fault can pull the worker's wake forward.
+      vi.setSystemTime(kickoff + 31 * 60_000);
+      const followUp = await runner(enabled).runOnce();
+      expect(followUp.nextEligibleAt).toBe(kickoff + 31 * 60_000);
+      expect(sample.mock.calls[3]?.[0]).toMatch(/\/102\.ts$/);
+      vi.setSystemTime(kickoff + 46 * 60_000);
+      const expired = await runner(enabled).runOnce();
+      expect(expired.nextEligibleAt).toBeNull();
+      expect(sample).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
