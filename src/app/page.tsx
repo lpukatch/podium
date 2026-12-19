@@ -3213,6 +3213,7 @@ export default function Page() {
               key={channel.id}
               channelId={channel.id}
               revision={reportRevision}
+              onReferenceChanged={() => void runPreview()}
               streams={unifiedRows
                 .filter((row) => row.assigned)
                 .map(({ id, raw }) => ({ id, name: raw }))}

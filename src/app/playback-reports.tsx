@@ -1,6 +1,7 @@
 'use client';
 
 import { type FormEvent, useEffect, useRef, useState } from 'react';
+import { HOLDING_LABEL_LIMIT, type HoldingReference } from '@/lib/holding-screens';
 import { PLAYBACK_SYMPTOMS } from '@/lib/playback-reports';
 import { describeSoakAudio } from '@/lib/soak-audio';
 import { describeSoakBlackout } from '@/lib/soak-blackout';
@@ -29,12 +30,15 @@ export function PlaybackReports({
   channelId,
   streams,
   revision = 0,
+  onReferenceChanged,
 }: {
   channelId: number;
   streams: { id: number; name: string }[];
   revision?: number;
+  onReferenceChanged?: () => void;
 }) {
   const [reports, setReports] = useState<StoredPlaybackReport[]>([]);
+  const [references, setReferences] = useState<HoldingReference[]>([]);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState('');
   const [unconfirmedSubmissions, setUnconfirmedSubmissions] = useState(0);
@@ -58,7 +62,7 @@ export function PlaybackReports({
           signal: abort.signal,
         });
         if (!response.ok) return false;
-        const body: { reports?: unknown } | null = await response.json();
+        const body: { reports?: unknown; references?: unknown } | null = await response.json();
         if (!Array.isArray(body?.reports)) return false;
         // Don't replace the list from a successful submission or a newer read with stale data.
         if (
@@ -68,6 +72,7 @@ export function PlaybackReports({
         ) {
           lastAppliedRead = read;
           setReports(body.reports);
+          if (Array.isArray(body.references)) setReferences(body.references);
         }
         return true;
       } catch {
@@ -98,40 +103,60 @@ export function PlaybackReports({
   async function report(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
+    await submit(
+      'POST',
+      {
+        streamId: Number(data.get('stream')) || null,
+        symptom: data.get('symptom'),
+      },
+      'Report saved.',
+    );
+  }
+
+  async function submit(method: 'POST' | 'PATCH', fields: object, success: string) {
     setPending(true);
     setMessage('');
     try {
       const response = await fetch('/api/playback-reports', {
-        method: 'POST',
+        method,
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          channelId,
-          streamId: Number(data.get('stream')) || null,
-          symptom: data.get('symptom'),
-        }),
+        body: JSON.stringify({ channelId, ...fields }),
       });
       if (!response.ok) {
         // A server or gateway error may occur after the report was saved.
         if (response.status < 400 || response.status >= 500) {
-          throw new Error(`Unexpected playback report response: ${response.status}`);
+          throw new Error(`Unexpected response: ${response.status}`);
         }
         const body: { error?: unknown } | null = await response.json().catch(() => null);
         const error = body?.error;
-        setMessage(typeof error === 'string' && error ? error : 'Could not submit report.');
+        setMessage(
+          typeof error === 'string' && error
+            ? error
+            : method === 'POST'
+              ? 'Could not submit report.'
+              : 'Could not save the change.',
+        );
         return;
       }
-      const body: { reports?: unknown } | null = await response.json();
-      if (!Array.isArray(body?.reports)) {
-        throw new Error('Playback report response is missing the report list.');
+      const body: { reports?: unknown; references?: unknown } | null = await response.json();
+      if (
+        !Array.isArray(body?.reports) ||
+        (method === 'PATCH' && !Array.isArray(body.references))
+      ) {
+        throw new Error('Response is missing the reports or references.');
       }
       submissionVersion.current++;
       setReports(body.reports);
-      setMessage('Report saved.');
+      if (Array.isArray(body.references)) setReferences(body.references);
+      setMessage(success);
+      if (method === 'PATCH') onReferenceChanged?.();
     } catch {
       // The server may have saved the report before the response failed.
       setUnconfirmedSubmissions((count) => count + 1);
       setMessage(
-        'Could not confirm that the report was saved. Check the list before trying again.',
+        method === 'POST'
+          ? 'Could not confirm that the report was saved. Check the list before trying again.'
+          : 'Could not confirm that the change was saved. Check the list before trying again.',
       );
     } finally {
       setPending(false);
@@ -208,10 +233,102 @@ export function PlaybackReports({
                       : 'Re-check this channel, or submit the stream if you can identify it.')}
                 {item.status === 'complete' && item.result && findings(item.result).join(' · ')}
               </p>
+              {item.holdingSampleAt !== undefined &&
+                streams.some(({ id }) => id === item.streamId) && (
+                  <form
+                    className="mt-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const label = new FormData(event.currentTarget).get('label');
+                      void submit(
+                        'PATCH',
+                        { reportId: item.id, sampleAt: item.holdingSampleAt, label },
+                        'Holding screen remembered.',
+                      );
+                    }}
+                  >
+                    <p className="text-[var(--color-muted)]">
+                      Remember this sample only if you saw the holding screen on this stream at{' '}
+                      {new Date(item.holdingSampleAt).toLocaleTimeString()}. Saved references can
+                      match other channels.
+                    </p>
+                    <label className="mr-2">
+                      Reference label{' '}
+                      <input
+                        name="label"
+                        maxLength={HOLDING_LABEL_LIMIT}
+                        required
+                        className="rounded border border-[var(--color-line)] px-2 py-1"
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={pending}
+                      className="rounded border border-[var(--color-line)] px-2 py-1 disabled:opacity-50"
+                    >
+                      Remember holding screen
+                    </button>
+                  </form>
+                )}
+              {item.symptom === 'holding_screen' &&
+                item.status === 'complete' &&
+                item.holdingSampleAt === undefined && (
+                  <p className="text-[var(--color-muted)]">No new sample available to remember.</p>
+                )}
             </li>
           ))}
         </ul>
       )}
+      <details className="mt-3 text-sm">
+        <summary className="cursor-pointer font-semibold">
+          Saved holding screens ({references.length})
+        </summary>
+        <p className="my-2 text-[var(--color-muted)]">
+          To add a reference, report a holding screen and select the stream you are watching. Podium
+          uses a short sample from the diagnostic. It saves fingerprints locally. Matches are
+          advisory; before a live event, a holding screen can be expected.
+        </p>
+        <ul className="space-y-2">
+          {references.map(({ id, label, kind, capturedAt, enabled, lastMatchedAt }) => (
+            <li key={id} className="border-t border-[var(--color-line)] pt-2">
+              <p>
+                <strong>{label}</strong> · {kind} · {enabled ? 'Enabled' : 'Disabled'} · Saved from{' '}
+                {new Date(capturedAt).toLocaleString()}
+                {' · '}
+                {lastMatchedAt === null
+                  ? 'No match yet'
+                  : `Last match ${new Date(lastMatchedAt).toLocaleString()}`}
+              </p>
+              <button
+                type="button"
+                disabled={pending}
+                className="mr-2 rounded border border-[var(--color-line)] px-2 py-1 disabled:opacity-50"
+                onClick={() =>
+                  void submit(
+                    'PATCH',
+                    { referenceId: id, enabled: !enabled },
+                    enabled ? 'Reference disabled.' : 'Reference enabled.',
+                  )
+                }
+              >
+                {enabled ? 'Disable' : 'Enable'}
+              </button>
+              <button
+                type="button"
+                disabled={pending}
+                className="rounded border border-[var(--color-line)] px-2 py-1 disabled:opacity-50"
+                onClick={() => {
+                  if (window.confirm(`Delete the holding-screen reference “${label}”?`)) {
+                    void submit('PATCH', { referenceId: id, enabled: null }, 'Reference deleted.');
+                  }
+                }}
+              >
+                Delete
+              </button>
+            </li>
+          ))}
+        </ul>
+      </details>
     </section>
   );
 }

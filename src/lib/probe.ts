@@ -1027,6 +1027,7 @@ export async function soakStream(
     maxDeadConnections?: number;
     /** Request visual sampling, with the last probed dimensions when available. */
     sampleVideo?: SoakVideoRequest;
+    captureHoldingSample?: boolean;
     /** Zero-based audio track to sample; omitted when analysis is disabled. */
     audioTrack?: number;
     /** Report a sanitized error when a sampler must be disabled. */
@@ -1156,6 +1157,7 @@ export async function soakStream(
       userAgent,
       ffmpegPath,
       sampleVideo,
+      captureHoldingSample: options.captureHoldingSample,
       audioTrack,
       stop,
     });
@@ -1181,6 +1183,7 @@ export async function soakStream(
           endedAt: startedAt + heldMs,
           coverage: leg.videoCoverage,
           candidates: leg.candidates,
+          holdingSample: leg.holdingSample,
           reconnected: legs.length > 0 || Boolean(samplerFailed),
         };
       }
@@ -1269,6 +1272,7 @@ function runSoakLeg(
     userAgent: string;
     ffmpegPath: string;
     sampleVideo: SoakVideoRequest;
+    captureHoldingSample?: boolean;
     audioTrack?: number;
     stop?: (() => boolean) | undefined;
   },
@@ -1279,6 +1283,7 @@ function runSoakLeg(
   progress?: SoakProgress;
   visual?: SoakVisual;
   candidates?: SoakVisualCandidates;
+  holdingSample?: SoakContentObservation['holdingSample'];
   videoCoverage?: SoakVideoCoverage;
   audio?: SoakAudio;
   blackout?: SoakBlackout;
@@ -1295,7 +1300,8 @@ function runSoakLeg(
       deferredVideo = 'memory_pressure';
     }
   }
-  const visual = video && !deferredVideo ? new SoakVisualMonitor() : undefined;
+  const visual =
+    video && !deferredVideo ? new SoakVisualMonitor(options.captureHoldingSample) : undefined;
   const blackout = visual ? new SoakBlackoutMonitor((time) => visual.timestamp(time)) : undefined;
   const audioTrack = options.audioTrack;
   const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
@@ -1456,6 +1462,7 @@ function runSoakLeg(
         progress,
         visual: visual?.finding,
         candidates: !videoDecodeFailed && !pixelLimit ? visual?.candidates : undefined,
+        holdingSample: !videoDecodeFailed && !pixelLimit ? visual?.holdingSample : undefined,
         videoCoverage: videoCoverage
           ? { ...videoCoverage, reason: videoReason }
           : deferredVideo

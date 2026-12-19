@@ -188,6 +188,16 @@ export function contentFollowUps(
     );
 }
 
+/** A reference match may schedule one independent check during a live event. */
+export function holdingScreenFollowUp(last: StoredSoakResult | undefined, eventStart: number) {
+  const match = last?.holdingScreenMatch;
+  if (!match || last?.diagnostics?.selection?.reason === CONFIRMATION_SOAK_REASON) return undefined;
+  return {
+    retryAt: Math.max(match.observedAt + SOAK_CONTENT_RETRY_MS, eventStart),
+    expiresAt: match.observedAt + SOAK_CONTENT_EXPIRY_MS,
+  };
+}
+
 /** Selection only: a recheck is a new observation, never a confirmed fault. */
 export function targetedSoakReason(
   last: StoredSoakResult | undefined,
@@ -221,6 +231,10 @@ export function targetedSoakReason(
     return due.some((finding) => finding.state === 'suspected')
       ? CONFIRMATION_SOAK_REASON
       : RECOVERY_SOAK_REASON;
+  }
+  const holding = eventStart === undefined ? undefined : holdingScreenFollowUp(last, eventStart);
+  if (holding && now >= holding.retryAt && now < holding.expiresAt) {
+    return CONFIRMATION_SOAK_REASON;
   }
   if (
     evidence !== undefined &&
