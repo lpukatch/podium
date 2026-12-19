@@ -68,25 +68,31 @@ it('keeps a newly queued diagnostic visible when the initial report list arrives
   });
 });
 
-it('recovers a queued diagnostic after the initial report list request fails', async () => {
-  const fetchReports = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValueOnce(Response.json({ reports: [report] }))
-    .mockResolvedValueOnce(Response.json({ reports: [{ ...report, status: 'running' }] }));
+it.each([
+  ['a service error', () => new Response(null, { status: 503 })],
+  ['a response missing the report list', () => Response.json({})],
+] as const)(
+  'recovers a queued diagnostic after the initial read gets %s',
+  async (_reason, failedRead) => {
+    const fetchReports = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(failedRead())
+      .mockResolvedValueOnce(Response.json({ reports: [report] }))
+      .mockResolvedValueOnce(Response.json({ reports: [{ ...report, status: 'running' }] }));
 
-  await withReports(fetchReports, async (container) => {
-    expect(fetchReports).toHaveBeenCalledTimes(1);
-    expect(container.textContent).not.toContain('Diagnostic queued');
+    await withReports(fetchReports, async (container) => {
+      expect(fetchReports).toHaveBeenCalledTimes(1);
+      expect(container.textContent).not.toContain('Diagnostic queued');
 
-    await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(container.textContent).toContain('Diagnostic queued');
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(container.textContent).toContain('Diagnostic queued');
 
-    await act(async () => vi.advanceTimersByTimeAsync(5000));
-    expect(fetchReports).toHaveBeenCalledTimes(3);
-    expect(container.textContent).toContain('Diagnostic running');
-  });
-});
+      await act(async () => vi.advanceTimersByTimeAsync(5000));
+      expect(fetchReports).toHaveBeenCalledTimes(3);
+      expect(container.textContent).toContain('Diagnostic running');
+    });
+  },
+);
 
 it('stops retrying after the report list loads successfully with no diagnostics', async () => {
   const fetchReports = vi
@@ -129,7 +135,9 @@ it.each([
       '/api/playback-reports?channelId=1',
       expect.objectContaining({ cache: 'no-store' }),
     );
-    expect(container.textContent).toContain('Could not confirm that the report was saved.');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'Could not confirm that the report was saved. Check the list before trying again.',
+    );
 
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expect(container.textContent).toContain('Diagnostic queued');
@@ -220,27 +228,33 @@ it('keeps a diagnostic running when an older poll returns queued after a newer p
   });
 });
 
-it('applies an older successful poll after a newer poll fails', async () => {
-  const older = Promise.withResolvers<Response>();
-  const newer = Promise.withResolvers<Response>();
-  const fetchReports = vi
-    .fn<typeof fetch>()
-    .mockResolvedValueOnce(Response.json({ reports: [report] }))
-    .mockReturnValueOnce(older.promise)
-    .mockReturnValueOnce(newer.promise);
+it.each([
+  ['a service error', () => new Response(null, { status: 503 })],
+  ['a response with a non-array report list', () => Response.json({ reports: {} })],
+] as const)(
+  'applies an older successful poll after a newer poll gets %s',
+  async (_reason, failedRead) => {
+    const older = Promise.withResolvers<Response>();
+    const newer = Promise.withResolvers<Response>();
+    const fetchReports = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ reports: [report] }))
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
 
-  await withReports(fetchReports, async (container) => {
-    await act(async () => vi.advanceTimersByTimeAsync(10000));
-    expect(fetchReports).toHaveBeenCalledTimes(3);
+    await withReports(fetchReports, async (container) => {
+      await act(async () => vi.advanceTimersByTimeAsync(10000));
+      expect(fetchReports).toHaveBeenCalledTimes(3);
 
-    await act(async () => {
-      newer.resolve(new Response(null, { status: 503 }));
+      await act(async () => {
+        newer.resolve(failedRead());
+      });
+      expect(container.textContent).toContain('Diagnostic queued');
+
+      await act(async () => {
+        older.resolve(Response.json({ reports: [{ ...report, status: 'running' }] }));
+      });
+      expect(container.textContent).toContain('Diagnostic running');
     });
-    expect(container.textContent).toContain('Diagnostic queued');
-
-    await act(async () => {
-      older.resolve(Response.json({ reports: [{ ...report, status: 'running' }] }));
-    });
-    expect(container.textContent).toContain('Diagnostic running');
-  });
-});
+  },
+);
