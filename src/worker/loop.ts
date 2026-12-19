@@ -68,14 +68,11 @@ function clock(ms: number): string {
  * actually differ, bounded by the idle cap so a stream the provider added in
  * the meantime is still picked up.
  *
- * Two things can change that answer without anybody touching the install, and
- * both are known to the millisecond by the pass that just ran:
+ * The pass records the times at which the answer can change without operator input:
  *
  *   - `nextDueAt`  -- the earliest cached verdict falling due for a re-probe.
- *   - `nextEligibleAt` -- the earliest channel the gate held back turning
- *     eligible: a kickoff arriving where the clock alone decides it, and
- *     otherwise the next EPG grid landing, which is the only thing that can
- *     change the rest. See `AllowResult.eligibleAt`.
+ *   - `nextEligibleAt` -- when a programme gate opens, the guide refreshes,
+ *     or local content evidence needs another ordering decision.
  *
  * This used to ask a much blunter question -- "did the pass hold anything back
  * for a reason the clock could clear?" -- and if so kept the base cadence. That
@@ -331,6 +328,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     const live = currentConfig();
     if (!live.hasCredentials || live.PODIUM_DRY_RUN || !live.PODIUM_WRITE_STATS) return;
     const enabled = live.PODIUM_PUBLISH_CONTENT_STATS;
+    const eligibility = rules.get().eligibility;
     const canWrite = () => {
       if (!holding || stopping) return false;
       const current = currentConfig();
@@ -339,14 +337,15 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
         !current.PODIUM_DRY_RUN &&
         current.PODIUM_WRITE_STATS &&
         current.DISPATCHARR_URL === live.DISPATCHARR_URL &&
-        current.PODIUM_PUBLISH_CONTENT_STATS === enabled
+        current.PODIUM_PUBLISH_CONTENT_STATS === enabled &&
+        (!enabled || rules.get().eligibility === eligibility)
       );
     };
     publishingContent = publishContentStats(
       () => sessionClient(live),
       store,
       live.DISPATCHARR_URL,
-      rules.get().eligibility,
+      eligibility,
       enabled,
       canWrite,
       log,

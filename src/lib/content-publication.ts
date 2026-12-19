@@ -1,34 +1,48 @@
-import { contentScopes, contentStats, UNKNOWN_CONTENT } from './content-stats';
+import {
+  contentScopes,
+  contentStats,
+  readPublishedContentStats,
+  UNKNOWN_CONTENT,
+} from './content-stats';
 import type { DispatcharrClient } from './dispatcharr';
-import type { Eligibility } from './eligibility';
+import { currentProgrammes, type Eligibility, type EpgRow } from './eligibility';
 import { responseErrorText } from './error-text';
 import { reorderChannelKey } from './reorder-history';
 import { SOAK_CONTENT_EXPIRY_MS } from './soak-content';
+import { eventContentContext } from './soak-eligibility';
 import type { Store } from './store';
 
 type ContentClient = Pick<
   DispatcharrClient,
-  'channels' | 'groups' | 'streamStats' | 'setStreamStats'
+  'channels' | 'groups' | 'epgWindow' | 'streamStats' | 'setStreamStats'
 >;
 type StatsClient = Pick<ContentClient, 'streamStats' | 'setStreamStats'>;
 
 const CONTENT_CATALOGUE_TTL_MS = 60_000;
+const CONTENT_BATCH_SIZE = 64;
 type Catalogue = {
   checkedAt: number;
   channels: Awaited<ReturnType<ContentClient['channels']>>;
   groupNames: Map<number, string>;
+  guide: EpgRow[] | null;
 };
 const catalogues = new WeakMap<ContentClient, Catalogue>();
+const cursors = new WeakMap<Store, { source: string; after: number }>();
 
 async function contentCatalogue(client: ContentClient): Promise<Catalogue> {
   const checkedAt = Date.now();
   const cached = catalogues.get(client);
   if (cached && checkedAt - cached.checkedAt < CONTENT_CATALOGUE_TTL_MS) return cached;
-  const [channels, groups] = await Promise.all([client.channels(), client.groups()]);
+  const [channels, groups, guide] = await Promise.all([
+    client.channels(),
+    client.groups(),
+    client.epgWindow().catch(() => null),
+  ]);
   const catalogue = {
     checkedAt,
     channels,
     groupNames: new Map(groups.map(({ id, name }) => [id, name])),
+    guide,
   };
   catalogues.set(client, catalogue);
   return catalogue;
@@ -55,9 +69,7 @@ export async function publishProbeStats(
     if (store.hasContentPublication(sourceKey, id)) {
       const row = await client.streamStats(id);
       if (!row?.streamHash || row.streamHash !== streamHash) return;
-      const content = Object.fromEntries(
-        Object.entries(row.stats).filter(([key]) => Object.hasOwn(UNKNOWN_CONTENT, key)),
-      );
+      const content = readPublishedContentStats(row.stats, streamHash, Date.now());
       stats = { ...stats, ...content };
     }
     await client.setStreamStats(id, stats);
@@ -79,11 +91,27 @@ export async function publishContentStats(
   const now = Date.now();
   const since = enabled ? now - SOAK_CONTENT_EXPIRY_MS : null;
   const sourceKey = reorderChannelKey(source, undefined);
-  const ids = store.contentPublicationIds(sourceKey, since);
+  const cursor = cursors.get(store);
+  const after = cursor?.source === sourceKey ? cursor.after : 0;
+  const nextIds = store.contentPublicationIds(sourceKey, since, after, CONTENT_BATCH_SIZE);
+  const ids =
+    after && nextIds.length < CONTENT_BATCH_SIZE
+      ? [
+          ...nextIds,
+          ...store.contentPublicationIds(
+            sourceKey,
+            since,
+            0,
+            CONTENT_BATCH_SIZE - nextIds.length,
+            after,
+          ),
+        ]
+      : nextIds;
   if (!ids.length || !canWrite()) return 0;
   const client = await connect();
   if (!enabled) catalogues.delete(client);
   const catalogue = enabled ? await contentCatalogue(client) : undefined;
+  const programmes = currentProgrammes(catalogue?.guide ?? [], new Date(Date.now()));
   const scopeFor = catalogue
     ? contentScopes(
         source,
@@ -91,6 +119,11 @@ export async function publishContentStats(
         catalogue.groupNames,
         eligibility,
         store.attentionHolds(Date.now()),
+        (channel) => {
+          if (channel.tvgId && catalogue.guide === null) return undefined;
+          const programme = programmes.get(channel.tvgId);
+          return programme?.isLive ? eventContentContext(programme) : null;
+        },
       )
     : undefined;
 
@@ -106,8 +139,9 @@ export async function publishContentStats(
           const row = await client.streamStats(id);
           if (!canWrite()) return;
           const scope = row && scopeFor?.({ id, streamHash: row.streamHash });
-          if (catalogue) {
+          if (catalogue?.guide != null) {
             store.discardMismatchedContent(
+              sourceKey,
               id,
               row?.streamHash ?? '',
               scope ?? null,
@@ -116,8 +150,10 @@ export async function publishContentStats(
           }
           const at = Date.now();
           const evidence =
-            scope && row ? store.scopedContent(id, row.streamHash, scope, at) : undefined;
-          const next = contentStats(evidence, at);
+            scope && row
+              ? store.scopedContent(sourceKey, id, row.streamHash, scope, at)
+              : undefined;
+          const next = contentStats(evidence, at, row?.streamHash);
           if (next.content_fault !== null) {
             // Record intent before sending: even a lost HTTP response or worker
             // restart leaves a row to clean up if eligibility changes.
@@ -142,6 +178,7 @@ export async function publishContentStats(
         }
       }),
     );
+    cursors.set(store, { source: sourceKey, after: ids[Math.min(i + 3, ids.length - 1)]! });
   }
   return failures;
 }

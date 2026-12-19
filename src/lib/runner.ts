@@ -11,6 +11,8 @@
 
 import { publishCatalogueSnapshot } from './catalogue-snapshot';
 import type { Config } from './config';
+import { type ContentOrderDecision, describeContentOrder } from './content-display';
+import { contentOrderPolicy, readContentOrderInputs } from './content-order';
 import { publishProbeStats } from './content-publication';
 import { contentScopes } from './content-stats';
 import { DeferralLog } from './deferral-log';
@@ -2186,6 +2188,7 @@ export class Runner {
         streamById,
         providerNames,
         removal,
+        groupNames,
       );
 
       // A lane the pacer left out has no spare capacity this pass. Its jobs
@@ -2720,6 +2723,8 @@ export class Runner {
                   audioOnly: entry.audioOnly,
                   retentionRules: entry.retentionRules,
                   removal,
+                  channel: entry.channel,
+                  groupName: groupNames.get(entry.channel.groupId ?? -1),
                 },
               );
             }
@@ -2737,7 +2742,7 @@ export class Runner {
       // viewer aborted the pass. Best-effort: a soak is extra information, and
       // a failure to gather it must not fail a pass that already did its job.
       try {
-        await this.soakPhase(
+        const { videoObserved } = await this.soakPhase(
           {
             abort,
             limits,
@@ -2757,6 +2762,11 @@ export class Runner {
           },
           config,
         );
+        if (config.PODIUM_DEMOTE_CONTENT_FAULTS && videoObserved) {
+          // Ordering ran before these samples completed. Revisit the result
+          // before an idle sleep can carry us past confirmation or recovery.
+          counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, Date.now());
+        }
       } catch (error) {
         log(`soak phase failed: ${errorText(error)}`);
       }
@@ -3657,9 +3667,9 @@ export class Runner {
       gridExpiresAt: number | null;
     },
     config: Config,
-  ): Promise<{ soaked: number; drops: number }> {
+  ): Promise<{ soaked: number; drops: number; videoObserved: boolean }> {
     const { abort, limits, loginsByProvider, streamById, providerNames, log } = context;
-    const none = { soaked: 0, drops: 0 };
+    const none = { soaked: 0, drops: 0, videoObserved: false };
     // A viewer arrived during the probe lanes. Whatever capacity looked free a
     // moment ago is not, and a soak is the least interruptible work here.
     if (abort.aborted) return none;
@@ -3675,6 +3685,7 @@ export class Runner {
     if (slots === 0) return none;
 
     const phaseStart = new Date();
+    const contentSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
     const contentScope = contentScopes(
       config.DISPATCHARR_URL,
       context.channels,
@@ -4096,6 +4107,7 @@ export class Runner {
     let videoReservedFor = reservedVideo;
     let spent = 0;
     let drops = 0;
+    let videoObserved = false;
     const soakVideo = { checked: 0, suspected: 0, incomplete: 0 };
 
     /**
@@ -4388,13 +4400,15 @@ export class Runner {
                     : request,
                   stream?.streamHash,
                   {
-                    contentScope: stream && contentScope(stream),
+                    contentSource,
+                    contentScope: stream && contentScope(stream, selected?.content ?? null),
                     reportMatches: (channelId) => {
                       const gate = soakGate.channel(channelId);
                       return !('reason' in gate) && gate.content === (selected?.content ?? null);
                     },
                   },
                 );
+                if (result.contentObservation) videoObserved = true;
               }
             } catch (error) {
               log(`could not record the soak of ${name}: ${errorText(error)}`);
@@ -4448,7 +4462,7 @@ export class Runner {
         `soaked ${spent} stream(s), ${drops} drop(s) recorded; video: ${soakVideo.checked} no repeat observed, ${soakVideo.suspected} suspected, ${soakVideo.incomplete} incomplete or unknown`,
       );
     }
-    return { soaked: spent, drops };
+    return { soaked: spent, drops, videoObserved };
   }
 
   private summarizeSoakQueue(
@@ -4509,6 +4523,7 @@ export class Runner {
       assigned: number;
       removed: number;
       measured: number;
+      nextEligibleAt?: number | null;
     },
     strategy: RankStrategy,
     /** The pass's one stability read, shared rather than queried again. */
@@ -4516,6 +4531,7 @@ export class Runner {
     byId: Map<number, Stream>,
     providerNames: Map<number, string>,
     removal?: DeadRemoval,
+    groupNames?: Map<number, string>,
   ): Promise<void> {
     const log = this.deps.log ?? (() => {});
     for (const entry of planned) {
@@ -4562,6 +4578,8 @@ export class Runner {
           audioOnly,
           retentionRules: entry.retentionRules,
           removal,
+          channel,
+          groupName: groupNames?.get(channel.groupId ?? -1),
         },
       );
     }
@@ -4571,7 +4589,13 @@ export class Runner {
     client: DispatcharrClient,
     channelId: number,
     entries: RankEntry[],
-    counters: { reordered: number; unchanged: number; assigned: number; removed: number },
+    counters: {
+      reordered: number;
+      unchanged: number;
+      assigned: number;
+      removed: number;
+      nextEligibleAt?: number | null;
+    },
     log: (m: string) => void,
     assigned: number[] = [],
     strategy: RankStrategy,
@@ -4581,16 +4605,38 @@ export class Runner {
       providerNames: Map<number, string>;
       audioOnly?: boolean;
       retentionRules?: string;
+      channel?: Channel;
+      groupName?: string;
       /** Absent when PODIUM_REMOVE_DEAD_AFTER_CHECKS is off, which is the default. */
       removal?: DeadRemoval;
     },
   ): Promise<void> {
     if (entries.length === 0) return;
     const config = this.deps.config();
+    const store = this.deps.store;
+    const priorOrder =
+      snapshot.channel &&
+      store.latestReorderForChannel(
+        channelId,
+        reorderChannelKey(config.DISPATCHARR_URL, snapshot.channel.uuid),
+      );
+    const previousContent =
+      priorOrder?.cause?.kind === 'content' &&
+      !priorOrder.cause.resolved &&
+      priorOrder.restoredAt === null &&
+      sameOrder(priorOrder.after, assigned);
+    const needsContentRead =
+      snapshot.channel &&
+      (previousContent ||
+        (config.PODIUM_DEMOTE_CONTENT_FAULTS &&
+          [...store.soakResults(assigned, snapshot.byId).values()].some(
+            ({ contentHealth }) =>
+              contentHealth?.state === 'confirmed' || contentHealth?.state === 'recovering',
+          )));
     const retentionConfig = strategy.primaryRetention;
     const retentionEnabled = retentionConfig?.enabled === true;
     const ranking =
-      strategy.failover?.slots || retentionEnabled
+      strategy.failover?.slots || retentionEnabled || needsContentRead
         ? explainRanking(entries, strategy, snapshot.audioOnly)
         : undefined;
     const ranked = ranking
@@ -4693,7 +4739,11 @@ export class Runner {
     // hit and every channel ranks the same way it did a minute ago, which made
     // this 420 pointless writes a minute -- and made "420 reordered" the
     // headline on every pass, drowning out the ones that changed something.
-    if (sameOrder(ordered, assigned) && (config.PODIUM_DRY_RUN || !stateChanged(primary.state))) {
+    if (
+      !needsContentRead &&
+      sameOrder(ordered, assigned) &&
+      (config.PODIUM_DRY_RUN || !stateChanged(primary.state))
+    ) {
       counters.unchanged += 1;
       return;
     }
@@ -4716,15 +4766,16 @@ export class Runner {
     const prunedPerProvider = (baseline: number[], order: number[]): number[] =>
       prunedByProvider(baseline, order, ranked, assign?.eligible);
 
-    if (config.PODIUM_DRY_RUN) {
+    const logDryRun = (order: number[], baseline: number[], decision?: ContentOrderDecision) => {
       // Auto-assign's rehearsal: turning it on with dry run still set is the
       // only way to see what it would put on a channel before it does, so the
       // preview has to name the additions and not just print the new order.
-      const would = additions(assigned, ordered);
-      const wouldPrune = prunedPerProvider(assigned, ordered);
-      const wouldDrop = deadDropped.filter((id) => assigned.includes(id));
+      const would = additions(baseline, order);
+      const wouldPrune = prunedPerProvider(baseline, order);
+      const wouldDrop = deadDropped.filter((id) => baseline.includes(id));
       log(
-        `[dry-run] channel ${channelId} (${snapshot.channelName}) -> ${ordered.join(',')}` +
+        `[dry-run] channel ${channelId} (${snapshot.channelName}) -> ${order.join(',')}` +
+          (decision ? ` (${describeContentOrder(decision, (id) => describe([id]))})` : '') +
           (would.length > 0 ? ` (would assign ${would.length}: ${describe(would)})` : '') +
           (wouldPrune.length > 0
             ? ` (would remove ${wouldPrune.length} over the per-provider cap: ${describe(wouldPrune)})`
@@ -4733,6 +4784,9 @@ export class Runner {
             ? ` (would remove ${wouldDrop.length} long-dead: ${describe(wouldDrop)})`
             : ''),
       );
+    };
+    if (config.PODIUM_DRY_RUN && !needsContentRead) {
+      logDryRun(ordered, assigned);
       return;
     }
     let orderLock: ReturnType<Store['tryChannelOrderLock']> = null;
@@ -4749,7 +4803,7 @@ export class Runner {
       // With retention we need the live incumbent before changing the order
       // or saving a confirmation.
       const live = await client.channel(channelId).catch(() => null);
-      if (!live && retentionEnabled) {
+      if (!live && (retentionEnabled || needsContentRead)) {
         log(
           `channel ${channelId} (${snapshot.channelName}): live order unavailable; skipping reorder and primary retention update`,
         );
@@ -4767,10 +4821,77 @@ export class Runner {
         );
       }
       let writeOrder = ordered;
+      let contentDecision: ContentOrderDecision | undefined;
       // What the write is actually measured against: the live array when we
       // managed to re-read it, the pass-start one when we did not.
       let baseline = assigned;
       if (live) {
+        let content: ReturnType<typeof contentOrderPolicy> | undefined;
+        if (needsContentRead) {
+          if (
+            live.uuid !== snapshot.channel?.uuid ||
+            live.groupId !== snapshot.channel?.groupId ||
+            live.tvgId !== snapshot.channel?.tvgId ||
+            live.hidden_from_output ||
+            live.isRadio !== snapshot.channel?.isRadio
+          ) {
+            return;
+          }
+          const ids = new Set(ranked);
+          const inputs = await readContentOrderInputs(client, live, snapshot.byId, ids);
+          // These ranks were built against the pass-start identities. If one
+          // changed in flight, wait for the next pass to rank the replacement.
+          const unverified = live.streams.filter((id) => ids.has(id) && !inputs.identities.has(id));
+          if (unverified.length) {
+            log(
+              `channel ${channelId}: cannot verify live identity for stream(s) ${unverified.join(', ')}; skipping reorder`,
+            );
+            return;
+          }
+          const latest = await client.channel(channelId).catch(() => null);
+          if (
+            !latest ||
+            latest.uuid !== live.uuid ||
+            latest.groupId !== live.groupId ||
+            latest.tvgId !== live.tvgId ||
+            latest.isRadio !== live.isRadio ||
+            latest.hidden_from_output ||
+            !sameOrder(latest.streams, live.streams)
+          )
+            return;
+          const { eligibility, matcher } = this.deps.rules.get();
+          const policy = eligibility.policyFor(live.groupId, snapshot.groupName);
+          const liveConfig = this.deps.config();
+          if (
+            policy.mode === NEVER ||
+            policy.measureOnly ||
+            (!assignmentIsRule(policy.mode) && !matcher.rules.has(channelId)) ||
+            liveConfig.DISPATCHARR_URL !== config.DISPATCHARR_URL ||
+            liveConfig.PODIUM_DRY_RUN !== config.PODIUM_DRY_RUN
+          )
+            return;
+          const programmes = currentProgrammes(inputs.guide ?? []);
+          if (
+            !eligibility.allows(
+              live.groupId,
+              live.tvgId,
+              programmes,
+              new Date(),
+              snapshot.groupName,
+            ).allowed
+          )
+            return;
+          content = contentOrderPolicy({
+            ...inputs,
+            source: config.DISPATCHARR_URL,
+            channel: live,
+            eligibility,
+            groupName: snapshot.groupName,
+            store,
+            enabled: liveConfig.PODIUM_DEMOTE_CONTENT_FAULTS,
+            now: Date.now(),
+          });
+        }
         const freshComposed = composeOrder(
           ranked,
           live.streams,
@@ -4785,17 +4906,46 @@ export class Runner {
           streaksFor(freshComposed),
           aliveNow,
         );
-        primary = primaryFor(freshDropped.order, live.streams);
-        failover = diversifyBackups(primary.order, ranking, strategy, snapshot.audioOnly);
+        primary = primaryFor(freshDropped.order, content?.baseline ?? live.streams);
+        const adjusted = content?.apply(primary.order, ranking);
+        contentDecision = adjusted?.decision;
+        if (contentDecision) {
+          counters.nextEligibleAt = Math.min(
+            counters.nextEligibleAt ?? Infinity,
+            contentDecision.expiresAt,
+          );
+        }
+        failover = diversifyBackups(
+          adjusted?.order ?? primary.order,
+          ranking,
+          strategy,
+          snapshot.audioOnly,
+        );
         const fresh = failover.order;
         deadDropped = freshDropped.dropped;
         if (sameOrder(fresh, live.streams)) {
-          savePrimary(primary.state);
+          if (!config.PODIUM_DRY_RUN) {
+            if (!orderLock.renew()) return;
+            if (
+              !contentDecision &&
+              content &&
+              content.baseline !== live.streams &&
+              priorOrder &&
+              sameOrder(priorOrder.after, live.streams)
+            ) {
+              store.resolveContentReorder(channelId, priorOrder.id);
+            }
+            savePrimary(primary.state);
+          }
           counters.unchanged += 1;
           return;
         }
         writeOrder = fresh;
         baseline = live.streams;
+      }
+      if (config.PODIUM_DRY_RUN) {
+        logDryRun(writeOrder, baseline, contentDecision);
+        return;
       }
       // Counted and named before the write, because adding a stream to a
       // channel is the one thing here that changes what a viewer is offered
@@ -4826,11 +4976,13 @@ export class Runner {
       if (!orderLock.renew()) throw new Error('channel order lock expired');
       // Keep earned confirmations for a retry if Dispatcharr rejects the write.
       // A policy override is only consumed when the new order actually lands.
-      if (live && primary.decision?.reason !== 'policy-changed') savePrimary(primary.state);
+      if (live && (contentDecision || primary.decision?.reason !== 'policy-changed'))
+        savePrimary(primary.state);
+      if (contentDecision && contentDecision.expiresAt <= Date.now()) return;
       await client.setStreamOrder(channelId, writeOrder);
       const primaryChanged = writeOrder[0] !== baseline[0];
       try {
-        if (live && retentionConfig?.enabled && primaryChanged) {
+        if (live && retentionConfig?.enabled && primaryChanged && !contentDecision) {
           const incumbent = writeOrder[0];
           const at = entries.find((entry) => entry.streamId === incumbent)?.measurement?.at;
           savePrimary(
@@ -4856,8 +5008,9 @@ export class Runner {
           const pair = entries.filter(
             (entry) => entry.streamId === winnerId || entry.streamId === otherId,
           );
-          const cause: ReorderCause =
-            primaryChanged && primary.decision
+          const cause: ReorderCause = contentDecision
+            ? { kind: 'content', decision: contentDecision }
+            : primaryChanged && primary.decision
               ? { kind: 'primary', decision: primary.decision }
               : promotions.length > 0
                 ? { kind: 'failover', moves: promotions }
@@ -4895,7 +5048,10 @@ export class Runner {
           (writeOrder[0] === baseline[0]
             ? `lead unchanged ${head(writeOrder)}`
             : `now leads with ${head(writeOrder)} (was ${head(baseline)})` +
-              (primary.decision ? ` [${primary.decision.reason}]` : '')),
+              (primary.decision ? ` [${primary.decision.reason}]` : '')) +
+          (contentDecision
+            ? ` ${describeContentOrder(contentDecision, (id) => describe([id]))}`
+            : ''),
       );
       // Mirrored to the webhook when one is set: one event per write carrying
       // everything the write did, which is the audit trail the log lines

@@ -7,7 +7,11 @@ import {
   type AttentionFinding,
   groupAttentionFindings,
 } from '@/lib/attention';
-import { CONTENT_QUEUE_NOTE, CONTENT_RANKING_NOTE } from '@/lib/content-display';
+import {
+  CONTENT_ORDERING_NOTE,
+  CONTENT_QUEUE_NOTE,
+  CONTENT_RANKING_NOTE,
+} from '@/lib/content-display';
 import { ContentActions, ContentDetails, useContentClock } from './content-health';
 
 const button =
@@ -140,7 +144,6 @@ export function AttentionInbox({
                       <li key={`${content.streamId}:${content.kind}`} className="space-y-2 text-sm">
                         <p className="font-medium">{content.stream}</p>
                         <ContentDetails finding={content} />
-                        <p>{CONTENT_RANKING_NOTE}</p>
                         {!hidden && <p>{CONTENT_QUEUE_NOTE}</p>}
                         <ul className="space-y-2">
                           {entries.map((entry) => (
@@ -153,6 +156,11 @@ export function AttentionInbox({
                                     : ' · First in Dispatcharr; no known usable alternative'
                                   : ' · Backup in Dispatcharr'}
                                 {entry.content?.intentional && ' · Intentional loop exempt'}
+                              </p>
+                              <p>
+                                {entry.contentOrdering
+                                  ? CONTENT_ORDERING_NOTE
+                                  : CONTENT_RANKING_NOTE}
                               </p>
                               <div className="flex flex-wrap gap-2">
                                 {onOpenChannel && (

@@ -1,3 +1,4 @@
+import { type ContentOrderDecision, describeContentOrder } from '@/lib/content-display';
 import type { PrimaryDecision } from '@/lib/primary-retention';
 import type { FailoverMove } from '@/lib/provider-failover';
 import type { RankingDecision, RankingReason } from '@/lib/scoring';
@@ -129,10 +130,12 @@ function explanation(reason: RankingReason, winner: Candidate, other: Candidate,
 
 export function WhyThisOrder({
   ranking,
+  content,
   totalHits,
   label,
 }: {
   ranking: RankingDecision;
+  content?: ContentOrderDecision;
   totalHits?: number;
   label: (id: number) => string;
 }) {
@@ -141,9 +144,10 @@ export function WhyThisOrder({
   return (
     <details className="mt-3 rounded-lg border border-[var(--color-line)] p-3 text-sm">
       <summary className="cursor-pointer font-medium">Why this order</summary>
+      {content && <p className="mt-2">{describeContentOrder(content, label)}</p>}
       <p className="mt-2 text-[var(--color-muted)]">
-        This explains the rank of checked candidates. The order written to Dispatcharr can differ
-        because of assignment, removal, and backup rules.
+        This explains the technical rank of checked candidates. The order written to Dispatcharr can
+        differ because of content, assignment, removal, and backup rules.
         {totalHits !== undefined && totalHits > candidates.length
           ? ` Only ${candidates.length} of ${totalHits} candidates were ranked.`
           : ''}

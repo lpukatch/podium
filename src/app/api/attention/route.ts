@@ -81,6 +81,7 @@ export async function GET() {
     const byId = new Map(snap.streams.map((stream) => [stream.id, stream]));
     const assignedIds = [...new Set(snap.channels.flatMap((channel) => channel.streams))];
     const measuredIds = [...new Set([...assignedIds, ...matched.claimedIds])];
+    const localContentOrdering = config().PODIUM_DEMOTE_CONTENT_FAULTS;
     const strategy = resolveOrdering(
       ordering(),
       new Map(snap.providers.map((provider) => [provider.id, provider.name])),
@@ -139,6 +140,7 @@ export async function GET() {
           };
         };
         const assignedIds = new Set(channel.streams);
+        const claimed = new Set((matched.hitsByChannel.get(channel.id) ?? []).map(([id]) => id));
         return attentionFindings({
           ...channel,
           held: !gate.allowed,
@@ -148,12 +150,23 @@ export async function GET() {
           alternatives: (matched.hitsByChannel.get(channel.id) ?? [])
             .filter(([id]) => !assignedIds.has(id))
             .map(([id]) => describe(id)),
-        }).map((finding) => ({
-          ...finding,
-          hidden: finding.content?.intentional
+        }).map((finding) => {
+          const hidden = finding.content?.intentional
             ? { until: null }
-            : holds.get(`${key}:${finding.kind}`),
-        }));
+            : holds.get(`${key}:${finding.kind}`);
+          return {
+            ...finding,
+            hidden,
+            ...(localContentOrdering &&
+            !policy.measureOnly &&
+            !hidden &&
+            finding.content?.confirmed &&
+            claimed.has(finding.content.streamId) &&
+            (rows || !channel.tvgId)
+              ? { contentOrdering: true }
+              : {}),
+          };
+        });
       });
       return NextResponse.json({ findings, guideUnavailable: !rows });
     } finally {

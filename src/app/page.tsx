@@ -161,6 +161,7 @@ interface StreamRow {
   lastSoak: StoredSoakResult | null;
   audioOnly?: boolean;
   intentionalLoop?: boolean;
+  contentOrdering?: boolean;
   holdingScreenAt?: number;
 }
 

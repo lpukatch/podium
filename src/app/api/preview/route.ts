@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
 import { intentionalLoopKey } from '@/lib/content-display';
-import { channelIsAudioOnly, Eligibility } from '@/lib/eligibility';
+import { assignmentIsRule, channelIsAudioOnly, Eligibility, NEVER } from '@/lib/eligibility';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { type CachedVerdict, lastProbeFields } from '@/lib/last-probe';
@@ -152,6 +152,15 @@ export async function POST(request: Request) {
       channel?.groupId,
       channelGroupName,
     );
+    const contentOrdering = Boolean(
+      channel &&
+        !channel.hidden_from_output &&
+        config().PODIUM_DEMOTE_CONTENT_FAULTS &&
+        !groupPolicy.measureOnly &&
+        groupPolicy.mode !== NEVER &&
+        !channelIsAudioOnly(groupPolicy, channel) &&
+        (existing || assignmentIsRule(groupPolicy.mode)),
+    );
     const hits = m.match(rule, idx, groupPolicy.groupFilter);
     const matchedIds = new Set(hits.map(([id]) => id));
     const assigned = new Set(channel?.streams ?? []);
@@ -221,6 +230,7 @@ export async function POST(request: Request) {
         lastSoak: soakResults.get(id) ?? null,
         audioOnly: channelIsAudioOnly(groupPolicy, channel),
         intentionalLoop: Boolean(key && intentional.has(`${key}:${intentionalLoopKey(stream)}`)),
+        contentOrdering: contentOrdering && assigned.has(id),
         holdingScreenAt: holdingScreens?.get(id),
       };
     };

@@ -5,6 +5,7 @@ import { type SimulationScope, simulateRanking } from '../ranking-simulator';
 import { readRulesFile } from '../rules';
 import { resolveEnv } from '../settings';
 import { Store } from '../store';
+import { readProgrammeGuide } from './programme-guide';
 import { cachedCatalogue, type Snapshot } from './state';
 
 export function rankingPreviewRules(): Record<string, unknown> {
@@ -15,7 +16,7 @@ export function rankingPreviewCatalogue() {
   return cachedCatalogue(loadConfig().cataloguePath);
 }
 
-export function rankingPreview(
+export async function rankingPreview(
   before: Record<string, unknown>,
   after: Record<string, unknown>,
   {
@@ -37,22 +38,26 @@ export function rankingPreview(
   }
   const store = new Store(boot.dbPath, undefined, { readonly: true });
   try {
+    const settings = store.settings();
+    const config = loadConfig(resolveEnv(process.env, settings));
+    const proposed = { ...settings };
+    for (const [key, value] of Object.entries(settingsPatch ?? {})) {
+      if (value === null) delete proposed[key];
+      else proposed[key] = value;
+    }
+    const proposedConfig = settingsPatch ? loadConfig(resolveEnv(process.env, proposed)) : config;
+    const guide =
+      config.PODIUM_DEMOTE_CONTENT_FAULTS || proposedConfig.PODIUM_DEMOTE_CONTENT_FAULTS
+        ? await readProgrammeGuide(config, { allowStale: false })
+        : null;
     return store.withReadSnapshot(() => {
       const snapshot = {
         ...catalogue,
         channels: catalogue.channels.map((channel) => ({ ...channel })),
       };
       replayCatalogueOrders(snapshot, store);
-      const settings = store.settings();
-      const config = loadConfig(resolveEnv(process.env, settings));
-      const proposed = { ...settings };
-      for (const [key, value] of Object.entries(settingsPatch ?? {})) {
-        if (value === null) delete proposed[key];
-        else proposed[key] = value;
-      }
-      const proposedConfig = settingsPatch ? loadConfig(resolveEnv(process.env, proposed)) : config;
       return NextResponse.json(
-        simulateRanking(snapshot, store, config, before, after, { scope, proposedConfig }),
+        simulateRanking(snapshot, store, config, before, after, { scope, proposedConfig, guide }),
       );
     });
   } finally {

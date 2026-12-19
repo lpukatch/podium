@@ -1,5 +1,6 @@
 import { createHash } from 'crypto';
 import { normaliseBaseUrl } from './base-url';
+import type { ContentOrderDecision } from './content-display';
 import type { PrimaryDecision } from './primary-retention';
 import type { FailoverMove } from './provider-failover';
 import type { RankingDecision } from './scoring';
@@ -7,6 +8,7 @@ import type { RankingDecision } from './scoring';
 export type ReorderCause =
   | { kind: 'ranking'; decision: RankingDecision }
   | { kind: 'primary'; decision: PrimaryDecision }
+  | { kind: 'content'; decision: ContentOrderDecision; resolved?: true }
   | { kind: 'failover'; move: FailoverMove }
   | { kind: 'failover'; moves: FailoverMove[] }
   | { kind: 'matched-first'; winnerId: number; otherId: number };

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireCredentials } from '@/lib/config';
 import { type ConsensusReport, checkStreamConsensus, describeConsensus } from '@/lib/consensus';
+import { contentOrderPolicy, readContentOrderInputs } from '@/lib/content-order';
 import { publishProbeStats } from '@/lib/content-publication';
 import { DispatcharrClient } from '@/lib/dispatcharr';
 import {
@@ -19,6 +20,7 @@ import { planPrimary } from '@/lib/primary-retention';
 import { isInterlaced, type ProbeResult, probe } from '@/lib/probe';
 import { activityOptions, probeProxyBase, probeUserAgent } from '@/lib/probe-routing';
 import { diversifyBackups } from '@/lib/provider-failover';
+import { reorderChannelKey } from '@/lib/reorder-history';
 import { channelResolutionCeiling, channelResolutionFloor } from '@/lib/resolution';
 import {
   assignedCandidates,
@@ -625,18 +627,70 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     const policyKey = retention
       ? primaryPolicyKey(primaryRulesKey(config, m, channel, groupPolicy), strategy, audioOnly)
       : '';
+    const existingOrder = store.latestReorderForChannel(
+      id,
+      reorderChannelKey(config.DISPATCHARR_URL, channel.uuid),
+    );
+    let content: ReturnType<typeof contentOrderPolicy> | undefined;
+    if (
+      verdict.allowed &&
+      (config.PODIUM_DEMOTE_CONTENT_FAULTS || existingOrder?.cause?.kind === 'content')
+    ) {
+      const live = await client.channel(id).catch(() => null);
+      if (
+        live &&
+        live.uuid === channel.uuid &&
+        live.groupId === channel.groupId &&
+        live.tvgId === channel.tvgId &&
+        live.streams.length === current.length &&
+        live.streams.every((streamId, i) => streamId === current[i])
+      ) {
+        const inputs = await readContentOrderInputs(client, live, streamById, new Set(ranked));
+        content = contentOrderPolicy({
+          ...inputs,
+          source: config.DISPATCHARR_URL,
+          channel: live,
+          eligibility: new Eligibility(policies(), undefined, groupPatterns()),
+          groupName,
+          store,
+          enabled:
+            serverConfig().PODIUM_DEMOTE_CONTENT_FAULTS &&
+            !truncated &&
+            unprobedIds.length === 0 &&
+            live.streams.every(
+              (streamId) => !candidateById.has(streamId) || inputs.identities.has(streamId),
+            ),
+          now: Date.now(),
+        });
+      }
+    }
     const primaryFor = (order: number[]) =>
-      planPrimary(order, current, ranking, strategy, entries, policyKey, previousPrimary);
+      planPrimary(
+        order,
+        content?.baseline ?? current,
+        ranking,
+        strategy,
+        entries,
+        policyKey,
+        previousPrimary,
+      );
     const workerPrimary = primaryFor(workerDropped);
-    const workerFailover = diversifyBackups(workerPrimary.order, ranking, strategy, audioOnly);
+    const workerContent = content?.apply(workerPrimary.order, ranking);
+    const workerFailover = diversifyBackups(
+      workerContent?.order ?? workerPrimary.order,
+      ranking,
+      strategy,
+      audioOnly,
+    );
     const workerOrder = workerFailover.order;
     // What the worker composition pruned, so the panel can hand it to the
     // apply: the apply restores the tail of everything its order leaves out,
     // and without this list it cannot tell a prune from a stream somebody
     // added since the check, so it would restore both.
     const pruned = prunedByProvider(current, workerOrder, ranked, assign?.eligible);
+    const keptBase = primaryFor(composeOrder(ranked, current, false, assign)).order;
     const kept = diversifyBackups(
-      primaryFor(composeOrder(ranked, current, false, assign)).order,
+      content?.apply(keptBase, ranking).order ?? keptBase,
       ranking,
       strategy,
       audioOnly,
@@ -661,7 +715,13 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       protectedFromRemoval(current, ranked, streamById, new Map(), Date.now(), 0),
     );
     const dropPrimary = primaryFor(dropComposed);
-    const dropFailover = diversifyBackups(dropPrimary.order, ranking, strategy, audioOnly);
+    const dropContent = content?.apply(dropPrimary.order, ranking);
+    const dropFailover = diversifyBackups(
+      dropContent?.order ?? dropPrimary.order,
+      ranking,
+      strategy,
+      audioOnly,
+    );
     const dropOrder = dropFailover.order;
     const proposed = ranked;
 
@@ -750,6 +810,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       ranking,
       failover: { worker: workerFailover.moves, drop: dropFailover.moves },
       primary: { worker: workerPrimary.decision, drop: dropPrimary.decision },
+      content: { worker: workerContent?.decision, drop: dropContent?.decision },
       kept,
       workerOrder,
       // Sent so an apply skips these when restoring its tail; empty whenever

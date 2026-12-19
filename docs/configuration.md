@@ -763,10 +763,30 @@ install. `podium_streams_assigned_total` counts what it has done, and every
 assignment is logged with the stream ids and their providers.
 | `PODIUM_WRITE_STATS` | `true` | publish results to Dispatcharr `stream_stats` |
 | `PODIUM_PUBLISH_CONTENT_STATS` | `false` | publish advisory video-content evidence to Dispatcharr; requires stats publishing |
+| `PODIUM_DEMOTE_CONTENT_FAULTS` | `false` | prefer a playable backup after independent video checks confirm a fault on a Podium-managed channel |
+
+### Local content ordering
+
+Use **Preview ranking impact** to compare the lineup with **Demote confirmed
+video faults** on and off. A confirmed loop or freeze can change the first
+choice only when the channel already has an eligible, playable alternative.
+The worker keeps both streams assigned and uses the same technical scores.
+Suspicions, reports and artwork matches alone do not change the order.
+
+Podium checks the current programme and configured grace period before using
+event evidence. It skips radio, excluded and measure-only channels, and
+respects intentional-loop exemptions and active content holds. Check and
+reorder history show the reason when content changes the first choice.
+Verified recovery, expiry or disabling the setting returns the channel to
+its normal ranking on the next eligible pass.
+
+Keep this setting off while validating representative observations, especially
+recovery and normal breaks in live coverage. The settings preview does not
+change any orders. Worker dry run can log proposed orders using live identities.
 
 ### Advisory content stats
 
-When enabled, Podium adds three fields to Dispatcharr's stream stats:
+When enabled, Podium adds these fields to Dispatcharr's stream stats:
 
 - `content_fault`: `1` for an independently confirmed loop or freeze, `0` for a
   sufficiently long clean check, or `null` for unknown. Treat a missing key as
@@ -774,16 +794,21 @@ When enabled, Podium adds three fields to Dispatcharr's stream stats:
 - `content_observed_at_ms` and `content_expires_at_ms`: Unix milliseconds. Both
   are `null` for unknown. At or after expiry, treat the evidence as unknown
   even if a cached copy still says `1`.
+- `content_evidence_version` and `content_stream_hash`: the proposed v1 format
+  and the current Dispatcharr stream hash. Both are `null` for unknown.
 
 Podium collects separate evidence for streams assigned to one eligible video
 channel. It excludes shared streams, `after_epg_start` groups, intentional
 loops, suppressed content findings, and recognized holding-screen samples.
 It does not reuse observations from another stream identity or channel
-context. These fields do not change technical stats such as `alive`,
+context. An eligible always-on channel can publish evidence from a live
+programme, scoped to that programme. Existing advisory evidence without a
+recorded Dispatcharr source must be collected again after upgrading.
+These fields do not change technical stats such as `alive`,
 `blank_detected`, `stability_score`, or `quality_score`.
 
-The worker reconciles evidence on its 30-second heartbeat, even if no probe
-is due. It reuses channel and group assignments for up to one minute.
+The worker reconciles evidence in bounded batches on its 30-second heartbeat,
+even if no probe is due. It reuses assignments and guide data for up to one minute.
 Turn off **Publish advisory content evidence** to withdraw the fields'
 values on the next successful sync. Disabling **Write stats** or enabling dry
 run pauses all stats writes, including withdrawals. Pending withdrawals resume
@@ -794,7 +819,9 @@ Teamarr may still have an older copy in its own cache.
 Use this setting for advisory verification only. A plain
 `content_fault|>=|1` rule cannot expire cached evidence if Podium is offline.
 Leave the rule out of Teamarr automation until Teamarr checks the evidence
-timestamp and stream identity when scoring.
+timestamp and stream identity when scoring and deciding whether to release a
+pin. That contract is proposed in
+[Teamarr #1374](https://github.com/Pharaoh-Labs/teamarr/issues/1374).
 
 ## Concurrency
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import {
+  CONTENT_ORDERING_NOTE,
   CONTENT_QUEUE_NOTE,
   CONTENT_RANKING_NOTE,
   type ContentFinding,
@@ -160,6 +161,7 @@ export function StreamContent({
     lastSoak: StoredSoakResult | null;
     holdingScreenAt?: number;
     intentionalLoop?: boolean;
+    contentOrdering?: boolean;
   };
   now: number;
   onChanged: () => void;
@@ -183,7 +185,15 @@ export function StreamContent({
         </div>
       ))}
       {row.intentionalLoop && <p>Intentional loop exempt from Needs attention on this channel.</p>}
-      {(findings.length > 0 || row.intentionalLoop) && <p>{CONTENT_RANKING_NOTE}</p>}
+      {(findings.length > 0 || row.intentionalLoop) && (
+        <p>
+          {row.contentOrdering &&
+          !row.intentionalLoop &&
+          findings.some(({ confirmed }) => confirmed)
+            ? CONTENT_ORDERING_NOTE
+            : CONTENT_RANKING_NOTE}
+        </p>
+      )}
       {row.assigned && (
         <ContentActions
           channelId={channelId}

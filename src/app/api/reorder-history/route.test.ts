@@ -4,8 +4,10 @@ import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST as apply } from '@/app/api/apply/[channelId]/route';
 import { type Channel, DispatcharrClient } from '@/lib/dispatcharr';
+import { ASSIGNED, DEFAULT_POLICY } from '@/lib/eligibility';
+import type { ProbeResult } from '@/lib/probe';
 import { reorderChannelKey } from '@/lib/reorder-history';
-import { noteStreamOrder } from '@/lib/server/state';
+import { noteStreamOrder, policies, snapshot } from '@/lib/server/state';
 import { REORDER_HISTORY_MS, REORDER_HISTORY_PER_CHANNEL, Store } from '@/lib/store';
 import { GET, POST } from './[channelId]/route';
 
@@ -111,6 +113,85 @@ describe('channel reorder history and restore', () => {
     expect((await applyOrder([4, 2, 1], { allowAssign: true })).status).toBe(200);
     expect(store.reorderHistory(7)).toMatchObject([
       { source: 'apply', before: [1, 2, 3], after: [2, 1, 3], restoredAt: null },
+    ]);
+  });
+
+  it('rejects an expired content preview and records the verified reason for a fresh apply', async () => {
+    vi.stubEnv('PODIUM_DEMOTE_CONTENT_FAULTS', 'true');
+    live.groupId = 1;
+    vi.mocked(policies)
+      .mockReturnValueOnce(new Map([[1, { ...DEFAULT_POLICY, mode: ASSIGNED }]]))
+      .mockReturnValueOnce(new Map([[1, { ...DEFAULT_POLICY, mode: ASSIGNED }]]))
+      .mockReturnValueOnce(new Map([[1, { ...DEFAULT_POLICY, mode: ASSIGNED }]]));
+    const catalogue = {
+      fetchedAt: Date.now(),
+      channels: [live],
+      providers: [],
+      groups: [],
+      streams: [1, 2, 3].map((id) => ({
+        id,
+        name: `Stream ${id}`,
+        url: '',
+        providerId: id,
+        groupId: null,
+        currentViewers: 0,
+        streamHash: `hash-${id}`,
+      })),
+    };
+    vi.mocked(snapshot).mockResolvedValueOnce(catalogue).mockResolvedValueOnce(catalogue);
+    vi.spyOn(DispatcharrClient.prototype, 'streamStats').mockImplementation(async (id) => ({
+      streamHash: `hash-${id}`,
+      stats: {},
+    }));
+    const at = Date.now();
+    const expiresAt = at + 60_000;
+    const content = { kind: 'freeze', demotedId: 1, preferredId: 2, expiresAt };
+    store.put(2, 'hash-2', {
+      alive: true,
+      black: false,
+      width: 1920,
+      height: 1080,
+      bitrateKbps: 5000,
+    } as ProbeResult);
+    vi.spyOn(Store.prototype, 'soakResults').mockReturnValue(
+      new Map([
+        [
+          1,
+          {
+            streamId: 1,
+            completedAt: at,
+            heldMs: 40_000,
+            drops: 0,
+            failedDials: 0,
+            unreachable: false,
+            contentHealth: {
+              state: 'confirmed',
+              lastObservationId: 'sample',
+              lastObservedAt: at,
+              freeze: {
+                state: 'confirmed',
+                observedAt: at,
+                expiresAt,
+                retryAt: expiresAt,
+                seconds: 30,
+              },
+            },
+          },
+        ],
+      ]),
+    );
+    expect(
+      (
+        await applyOrder([2, 1, 3], {
+          checkedOrder: [1, 2, 3],
+          content: { ...content, expiresAt: at - 1 },
+        })
+      ).status,
+    ).toBe(409);
+    expect(DispatcharrClient.prototype.setStreamOrder).not.toHaveBeenCalled();
+    expect((await applyOrder([2, 1, 3], { checkedOrder: [1, 2, 3], content })).status).toBe(200);
+    expect(store.reorderHistory(7)).toMatchObject([
+      { source: 'apply', cause: { kind: 'content', decision: content } },
     ]);
   });
 

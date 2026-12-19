@@ -11,16 +11,58 @@ import { reorderChannelKey } from './reorder-history';
 import { SOAK_CONTENT_EXPIRY_MS, type SoakContentSummary } from './soak-content';
 
 export interface ContentStats {
+  content_evidence_version: 1 | null;
+  content_stream_hash: string | null;
   content_fault: 0 | 1 | null;
   content_observed_at_ms: number | null;
   content_expires_at_ms: number | null;
 }
 
 export const UNKNOWN_CONTENT: ContentStats = {
+  content_evidence_version: null,
+  content_stream_hash: null,
   content_fault: null,
   content_observed_at_ms: null,
   content_expires_at_ms: null,
 };
+
+function validWindow(observedAt: number, expiresAt: number, now: number): boolean {
+  return (
+    Number.isSafeInteger(observedAt) &&
+    Number.isSafeInteger(expiresAt) &&
+    observedAt > 0 &&
+    observedAt <= now &&
+    now < expiresAt &&
+    expiresAt <= observedAt + SOAK_CONTENT_EXPIRY_MS
+  );
+}
+
+/** A later probe must not carry older, expired advisory fields into a fresh stats update. */
+export function readPublishedContentStats(
+  stats: Record<string, unknown>,
+  streamHash: string,
+  now: number,
+): ContentStats {
+  const { content_evidence_version, content_fault, content_observed_at_ms, content_expires_at_ms } =
+    stats;
+  if (
+    !streamHash ||
+    stats.content_stream_hash !== streamHash ||
+    content_evidence_version !== 1 ||
+    (content_fault !== 0 && content_fault !== 1) ||
+    typeof content_observed_at_ms !== 'number' ||
+    typeof content_expires_at_ms !== 'number' ||
+    !validWindow(content_observed_at_ms, content_expires_at_ms, now)
+  )
+    return UNKNOWN_CONTENT;
+  return {
+    content_evidence_version,
+    content_stream_hash: streamHash,
+    content_fault,
+    content_observed_at_ms,
+    content_expires_at_ms,
+  };
+}
 
 /** Only one unconditional, Teamarr-managed video context can supply global evidence. */
 export function contentScopes(
@@ -29,6 +71,7 @@ export function contentScopes(
   groupNames: Map<number, string>,
   eligibility: Eligibility,
   holds: ReadonlyMap<string, unknown>,
+  contextFor?: (channel: Channel) => string | null | undefined,
 ) {
   const byStream = new Map<number, Channel | null>();
   for (const channel of channels) {
@@ -36,7 +79,10 @@ export function contentScopes(
       byStream.set(id, byStream.has(id) ? null : channel);
     }
   }
-  return (stream: Pick<Stream, 'id' | 'streamHash'>): string | undefined => {
+  return (
+    stream: Pick<Stream, 'id' | 'streamHash'>,
+    sampledContext: string | null = null,
+  ): string | undefined => {
     const channel = byStream.get(stream.id);
     if (!channel || channel.hidden_from_output || !stream.streamHash) return;
     const policy = eligibility.policyFor(channel.groupId, groupNames.get(channel.groupId ?? -1));
@@ -56,30 +102,39 @@ export function contentScopes(
     ) {
       return;
     }
-    return JSON.stringify([key, channel.groupId, channel.tvgId, policy.mode]);
+    const context = contextFor ? contextFor(channel) : sampledContext;
+    if (context === undefined) return;
+    return JSON.stringify([key, channel.groupId, channel.tvgId, policy.mode, context]);
   };
 }
 
-export function contentStats(summary: SoakContentSummary | undefined, now: number): ContentStats {
+export function contentStats(
+  summary: SoakContentSummary | undefined,
+  now: number,
+  streamHash: string | undefined,
+): ContentStats {
+  if (!streamHash) return UNKNOWN_CONTENT;
+  const identity = { content_evidence_version: 1 as const, content_stream_hash: streamHash };
   const confirmed = [summary?.loop, summary?.freeze]
     .filter(
       (fault): fault is NonNullable<SoakContentSummary['freeze']> =>
         fault !== undefined &&
         fault.state === 'confirmed' &&
-        fault.observedAt <= now &&
-        fault.expiresAt > now,
+        validWindow(fault.observedAt, fault.expiresAt, now),
     )
     .sort((a, b) => b.expiresAt - a.expiresAt)[0];
   if (confirmed) {
     return {
+      ...identity,
       content_fault: 1,
       content_observed_at_ms: confirmed.observedAt,
       content_expires_at_ms: confirmed.expiresAt,
     };
   }
   const clear = summary?.state === 'clear' ? summary.clear : undefined;
-  if (clear && clear.observedAt <= now && clear.observedAt + SOAK_CONTENT_EXPIRY_MS > now) {
+  if (clear && validWindow(clear.observedAt, clear.observedAt + SOAK_CONTENT_EXPIRY_MS, now)) {
     return {
+      ...identity,
       content_fault: 0,
       content_observed_at_ms: clear.observedAt,
       content_expires_at_ms: clear.observedAt + SOAK_CONTENT_EXPIRY_MS,
