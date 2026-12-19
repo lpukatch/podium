@@ -23,6 +23,7 @@ import type { SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import {
   emptySoakVideoCoverage,
+  SOAK_VIDEO_MAX_PIXELS,
   SOAK_VISUAL_FILTER,
   type SoakVideoCoverage,
   type SoakVideoReason,
@@ -1019,8 +1020,8 @@ export async function soakStream(
      * rest of the budget rediscovering it helps nobody.
      */
     maxDeadConnections?: number;
-    /** Enable visual sampling for a stream with a known video track. */
-    sampleVideo?: boolean;
+    /** Request visual sampling, with the last probed dimensions when available. */
+    sampleVideo?: SoakVideoRequest;
     /** Zero-based audio track to sample; omitted when analysis is disabled. */
     audioTrack?: number;
     /** Report a sanitized error when a sampler must be disabled. */
@@ -1213,6 +1214,8 @@ export async function soakStream(
 }
 
 let samplingSoakMedia = false;
+type SoakVideoRequest = boolean | Pick<ProbeResult, 'width' | 'height'>;
+const SOAK_VIDEO_MEMORY_RESERVE = 512 * 1024 * 1024;
 const SOAK_VIDEO_DECODE_ERROR =
   /error (?:while |during )?decoding|error submitting (?:a )?packet to decoder|(?:error|failed|could not) (?:while )?(?:opening|open|initialize)(?: video)? decoder/i;
 const SOAK_AUDIO_LOG_PREFIX = /^\[(?:aist|aost|af)#/;
@@ -1233,9 +1236,10 @@ function mergeSoakVideoCoverage(
     reason:
       previous.reason &&
       leg.reason &&
-      (previous.reason === 'decoder_error' || leg.reason === 'decoder_error'
-        ? 'decoder_error'
-        : leg.reason),
+      ([previous.reason, leg.reason].find(
+        (reason) => reason === 'decode_budget' || reason === 'decoder_error',
+      ) ??
+        (leg.reason === 'insufficient_coverage' ? previous.reason : leg.reason)),
   };
 }
 
@@ -1247,7 +1251,7 @@ function runSoakLeg(
     ms: number;
     userAgent: string;
     ffmpegPath: string;
-    sampleVideo: boolean;
+    sampleVideo: SoakVideoRequest;
     audioTrack?: number;
     stop?: (() => boolean) | undefined;
   },
@@ -1262,8 +1266,18 @@ function runSoakLeg(
   blackout?: SoakBlackout;
   retryWithout?: 'audio' | 'video';
 }> {
-  const visual = options.sampleVideo && !samplingSoakMedia ? new SoakVisualMonitor() : undefined;
-  const videoBusy = options.sampleVideo && !visual;
+  const video = options.sampleVideo;
+  let deferredVideo: SoakVideoReason | undefined;
+  if (video) {
+    if (typeof video === 'object' && video.width * video.height > SOAK_VIDEO_MAX_PIXELS) {
+      deferredVideo = 'decode_budget';
+    } else if (samplingSoakMedia) {
+      deferredVideo = 'sampler_busy';
+    } else if (process.availableMemory() < SOAK_VIDEO_MEMORY_RESERVE) {
+      deferredVideo = 'memory_pressure';
+    }
+  }
+  const visual = video && !deferredVideo ? new SoakVisualMonitor() : undefined;
   const blackout = visual ? new SoakBlackoutMonitor((time) => visual.timestamp(time)) : undefined;
   const audioTrack = options.audioTrack;
   const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
@@ -1278,6 +1292,7 @@ function runSoakLeg(
     '-nostats',
     '-threads',
     '1',
+    ...(visual ? ['-max_pixels:v', String(SOAK_VIDEO_MAX_PIXELS)] : []),
     ...userAgentArgs(url, options.userAgent),
     ...protocolArgs(url),
     // Deliberately no `-t`. See "Why the deadline is a wall-clock kill" on
@@ -1361,6 +1376,7 @@ function runSoakLeg(
     });
     let stderr = '';
     let decoderError = false;
+    let pixelLimit = false;
     let settled = false;
     let stopped = false;
     let ranOut = false;
@@ -1397,20 +1413,24 @@ function runSoakLeg(
             stderr,
           ));
       const videoCoverage = visual?.result();
-      const retryWithout =
-        failed && !stopped && !ranOut && !servedMedia && !progress
-          ? videoSetupFailed || (decoderError && videoCoverage?.reason)
-            ? 'video'
-            : audioSetupFailed
-              ? 'audio'
-              : undefined
-          : undefined;
+      let retryWithout: 'video' | 'audio' | undefined;
+      if (failed && !stopped && !ranOut) {
+        // A mid-stream size change can also stop the sampler after media was served.
+        if (pixelLimit) {
+          retryWithout = 'video';
+        } else if (!servedMedia && !progress) {
+          if (videoSetupFailed || (decoderError && videoCoverage?.reason)) retryWithout = 'video';
+          else if (audioSetupFailed) retryWithout = 'audio';
+        }
+      }
       // FFmpeg can log decode errors even when enough usable frames arrived.
       const videoReason: SoakVideoReason | undefined = videoTrackMissing
         ? 'no_known_video'
-        : videoDecodeFailed && videoCoverage?.reason
-          ? 'decoder_error'
-          : videoCoverage?.reason;
+        : pixelLimit
+          ? 'decode_budget'
+          : videoDecodeFailed && videoCoverage?.reason
+            ? 'decoder_error'
+            : videoCoverage?.reason;
       resolve({
         error,
         stopped,
@@ -1419,8 +1439,8 @@ function runSoakLeg(
         visual: visual?.finding,
         videoCoverage: videoCoverage
           ? { ...videoCoverage, reason: videoReason }
-          : videoBusy
-            ? emptySoakVideoCoverage('sampler_busy')
+          : deferredVideo
+            ? emptySoakVideoCoverage(deferredVideo)
             : undefined,
         blackout: blackout?.finish(),
         audio:
@@ -1455,6 +1475,7 @@ function runSoakLeg(
 
     child.stderr?.on('data', (chunk) => {
       stderr += String(chunk);
+      if (visual && !pixelLimit) pixelLimit = stderr.includes('exceeds specified max pixel count');
       if (visual && !decoderError) {
         decoderError = stderr
           .split('\n')

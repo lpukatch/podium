@@ -7,13 +7,20 @@ const MAX_PERIOD = 60;
 const MAX_SAMPLE_GAP_SECONDS = 1.5;
 const MAX_PENDING_SAMPLES = 256;
 
+// Leave room for coded-frame alignment around UHD and DCI 4K.
+export const SOAK_VIDEO_MAX_PIXELS = 4096 * 2304;
 export const SOAK_VISUAL_FILTER = `select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1),scale=${WIDTH}:${HEIGHT}:flags=area,format=gray`;
 
 export type SoakVisual =
   { kind: 'freeze'; seconds: number } | { kind: 'loop'; periodSeconds: number; confidence: number };
 
 export type SoakVideoReason =
-  'sampler_busy' | 'no_known_video' | 'decoder_error' | 'insufficient_coverage';
+  | 'sampler_busy'
+  | 'no_known_video'
+  | 'decoder_error'
+  | 'insufficient_coverage'
+  | 'decode_budget'
+  | 'memory_pressure';
 
 export interface SoakVideoCoverage {
   sampledSeconds: number;
@@ -192,6 +199,8 @@ export function describeSoakVideoCoverage(
       no_known_video: 'no known video track',
       decoder_error: 'video decoder or sampler error',
       insufficient_coverage: 'insufficient continuous video',
+      decode_budget: 'video exceeds the decoder size limit',
+      memory_pressure: 'not enough memory for video sampling',
     };
     return `Video check incomplete: ${labels[reason]} (${detail})`;
   }

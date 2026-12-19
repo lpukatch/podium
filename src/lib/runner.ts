@@ -3978,7 +3978,10 @@ export class Runner {
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),
-            sampleVideo: Boolean(verdict?.alive && !verdict.audioOnly && verdict.result.height),
+            sampleVideo:
+              verdict?.alive && !verdict.audioOnly && verdict.result.height
+                ? verdict.result
+                : false,
             audioTrack: audioExpected ? Math.max(0, preferredTrack ?? 0) : undefined,
             onSamplerFailure: (detail) => {
               log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);

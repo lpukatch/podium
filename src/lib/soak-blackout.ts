@@ -14,7 +14,11 @@ export interface SoakBlackout {
 
 /** Count time only between adjacent samples; gaps and reconnects close a run. */
 export class SoakBlackoutMonitor {
-  constructor(private readonly onSample?: (time: number) => void) {}
+  private readonly onSample?: (time: number) => void;
+
+  constructor(onSample?: (time: number) => void) {
+    this.onSample = onSample;
+  }
 
   private timestamp = NaN;
   private previous = NaN;
