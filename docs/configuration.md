@@ -291,6 +291,7 @@ It needs `PODIUM_PROBE_IDLE_PROVIDERS` on, which in turn needs
 | `PODIUM_CONNECT_EVENTS` | `false` | subscribe to Dispatcharr's live stream events and let them charge the ledger |
 | `PODIUM_CONNECT_URL` | *(empty)* | the base address Dispatcharr should call Podium back on; empty is off |
 | `PODIUM_SOAK_WINDOW` | *(empty)* | hours the automatic soak sweep may run, `HH:MM-HH:MM`; empty is off |
+| `PODIUM_SOAK_EVENT_CHECKS` | `false` | allow one automatic four-minute live event video check per worker pass outside the soak window |
 | `PODIUM_SOAK_SECONDS` | `180` | how long each soak holds its stream |
 | `PODIUM_SOAK_AUDIO_EXEMPT_GROUP_IDS` | *(empty)* | comma-separated Dispatcharr group IDs where silence is expected |
 | `PODIUM_SOAK_MAX_PER_CHANNEL` | `3` | how deep the sweep measures; `0` for all. Backup screening adds only drops to the stability ledger |

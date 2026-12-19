@@ -17,10 +17,12 @@ import { loadConfig } from './config';
 import { type ProbeResult, parsePayload, type SoakResult } from './probe';
 import { RulesSource } from './rules-source';
 import { Runner } from './runner';
+import { emptySoakVideoCoverage, type SoakVideoCoverage } from './soak-visual';
 import { Store } from './store';
 
 type SoakOptions = {
   audioTrack?: number;
+  sampleVideo?: unknown;
   seconds?: number;
   minGapMs?: number;
   onConnect?: (at: number) => void;
@@ -518,6 +520,212 @@ describe('the soak phase', () => {
     expect(soaked).toEqual(expect.arrayContaining([101, 102, 103]));
     expect(store.pendingSoaks()).toEqual([]);
     expect(store.soakResults([102, 103]).size).toBe(2);
+  });
+
+  it('checks one actual live primary outside soak hours only when enabled, even when shared', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    const kickoff = Date.now() - 7 * 60_000;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 2,
+          next: null,
+          results: [
+            { id: 1, name: 'Main', channel_group_id: 1, tvg_id: 'game', streams: [102, 101] },
+            { id: 2, name: 'Shared', channel_group_id: 1, tvg_id: 'game', streams: [102, 103] },
+          ],
+        });
+      }
+      if (url.includes('/epg/grid/')) {
+        return Response.json({
+          data: [
+            {
+              tvg_id: 'game',
+              start_time: new Date(kickoff).toISOString(),
+              end_time: new Date(kickoff + 90 * 60_000).toISOString(),
+              is_live: true,
+            },
+          ],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+
+    const coverage: SoakVideoCoverage = {
+      sampledSeconds: 126,
+      usableFrames: 127,
+      longestWindowSeconds: 126,
+      maxTestedPeriodSeconds: 60,
+    };
+    // A recent screening check before kickoff says nothing about the live event.
+    vi.setSystemTime(kickoff - 60_000);
+    store.recordSoakResult(
+      102,
+      {
+        ...clean(45_000),
+        diagnostics: {
+          videoCoverage: { ...coverage, maxTestedPeriodSeconds: 22 },
+        },
+      },
+      'h102',
+    );
+    vi.setSystemTime(kickoff + 7 * 60_000);
+    try {
+      const sample = vi.fn(async (_url: string, options: SoakOptions) => ({
+        ...clean((options.seconds ?? 0) * 1000),
+        diagnostics: { videoCoverage: coverage },
+      }));
+      script.run = sample;
+      const env = { PODIUM_SOAK_COOLDOWN_MS: '0' };
+      await runner(env).runOnce();
+      expect(sample).not.toHaveBeenCalled();
+      expect(store.getProgress().soakDeferred).toContain('outside the soak window');
+
+      const enabled = { ...env, PODIUM_SOAK_EVENT_CHECKS: 'true' };
+      script.run = async () => ({ ...clean(1_000), stopped: true });
+      await runner(enabled).runOnce();
+      expect(store.soakResults([102]).get(102)?.completedAt).toBeLessThan(kickoff);
+
+      store.queueSoaks([{ streamId: 101 }]);
+      const manualStarted = Promise.withResolvers<void>();
+      script.run = async (url, options) => {
+        if (url.endsWith('/101.ts')) manualStarted.resolve();
+        if (url.endsWith('/102.ts')) await manualStarted.promise;
+        return sample(url, options);
+      };
+      await runner({ ...enabled, PODIUM_LANE_STAGGER_MS: '0' }).runOnce();
+      expect(sample).toHaveBeenCalledWith(
+        expect.stringMatching(/\/102\.ts$/),
+        expect.objectContaining({
+          seconds: 240,
+          sampleVideo: expect.objectContaining({ height: 1080 }),
+        }),
+      );
+      expect(sample).toHaveBeenCalledWith(
+        expect.stringMatching(/\/101\.ts$/),
+        expect.objectContaining({ sampleVideo: false, audioTrack: undefined }),
+      );
+      expect(store.soakResults([101]).get(101)?.diagnostics?.videoCoverage?.reason).toBe(
+        'sampler_reserved',
+      );
+      expect(store.soakResults([102]).get(102)).toMatchObject({
+        heldMs: 240_000,
+        diagnostics: { selection: { reason: 'Live event video check', scheduledSeconds: 240 } },
+      });
+      script.run = sample;
+      await runner(enabled).runOnce();
+      expect(sample).toHaveBeenCalledTimes(3);
+      expect(sample.mock.calls[2]?.[0]).toMatch(/\/103\.ts$/);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reserves the video check for a looping report and retries if the sampler was busy', async () => {
+    store.clearSoaks();
+    store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
+    store.reportPlayback({ channelId: 1, streamId: 102, symptom: 'looping' });
+    for (const id of [101, 102]) cacheVideo(id);
+    const otherStarted = Promise.withResolvers<void>();
+    const sample = vi.fn(async (url: string, _options: SoakOptions) => {
+      if (url.endsWith('/102.ts')) {
+        await otherStarted.promise;
+        return {
+          ...clean(240_000),
+          diagnostics: { videoCoverage: emptySoakVideoCoverage('sampler_busy') },
+        };
+      }
+      otherStarted.resolve();
+      return clean(240_000);
+    });
+    script.run = sample;
+    const instance = runner({
+      PODIUM_SOAK_COOLDOWN_MS: '0',
+      PODIUM_LANE_STAGGER_MS: '0',
+      PODIUM_MAX_CONCURRENT_PROBES: '2',
+    });
+    await instance.runOnce();
+
+    expect(sample).toHaveBeenNthCalledWith(
+      1,
+      expect.stringMatching(/\/102\.ts$/),
+      expect.objectContaining({
+        sampleVideo: expect.objectContaining({ height: 1080 }),
+        audioTrack: 0,
+      }),
+    );
+    expect(sample).toHaveBeenNthCalledWith(
+      2,
+      expect.stringMatching(/\/101\.ts$/),
+      expect.objectContaining({ sampleVideo: false, audioTrack: undefined }),
+    );
+    expect(store.soakResults([101]).get(101)?.diagnostics?.videoCoverage?.reason).toBe(
+      'sampler_reserved',
+    );
+    expect(store.playbackReports(1)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ streamId: 102, status: 'queued' })]),
+    );
+    expect(store.soakResults([102]).get(102)?.diagnostics).toMatchObject({
+      selection: { reason: 'Frozen or looping picture report', scheduledSeconds: 240 },
+      videoCoverage: { reason: 'sampler_busy' },
+    });
+    script.run = async () => clean(240_000);
+    await instance.runOnce();
+    expect(store.playbackReports(1)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ streamId: 102, status: 'complete' })]),
+    );
+  });
+
+  function cacheVideo(id: number) {
+    store.put(id, `h${id}`, {
+      ...parsePayload({ streams: [{ codec_type: 'video', width: 1920, height: 1080 }] }),
+      elapsedMs: 100,
+      error: '',
+    });
+  }
+
+  it('releases the sampler when a reserved soak can no longer fit before the deadline', async () => {
+    store.clearSoaks();
+    store.reportPlayback({ channelId: 1, streamId: 102, symptom: 'looping' });
+    store.queueSoaks([{ streamId: 101, seconds: 10 }]);
+    cacheVideo(101);
+    cacheVideo(102);
+    const sample = vi.fn(async (_url: string, _options: SoakOptions) => clean());
+    script.run = sample;
+    try {
+      await runner(
+        {
+          PODIUM_SOAK_COOLDOWN_MS: '0',
+          PODIUM_LANE_STAGGER_MS: '0',
+          PODIUM_MAX_CONCURRENT_PROBES: '1',
+        },
+        (message) => {
+          // Consume the dispatch slack after planning, so the 240s report
+          // misses its deadline but the 10s operator check still fits.
+          if (message.startsWith('soaking 2 stream(s)')) vi.setSystemTime(Date.now() + 61_000);
+        },
+      ).runOnce();
+      expect(sample).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/\/101\.ts$/),
+        expect.objectContaining({
+          sampleVideo: expect.objectContaining({ height: 1080 }),
+          audioTrack: 0,
+        }),
+      );
+      expect(store.playbackReports(1)[0]?.status).toBe('queued');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('clears soak progress fields at the start of a subsequent run', async () => {

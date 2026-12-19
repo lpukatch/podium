@@ -3,7 +3,7 @@ const HEIGHT = 8;
 const FRAME_BYTES = WIDTH * HEIGHT;
 const FREEZE_FRAMES = 13;
 const MIN_PERIOD = 4;
-const MAX_PERIOD = 60;
+export const SOAK_VIDEO_MAX_PERIOD_SECONDS = 60;
 const MAX_SAMPLE_GAP_SECONDS = 1.5;
 const MAX_PENDING_SAMPLES = 256;
 
@@ -16,6 +16,7 @@ export type SoakVisual =
 
 export type SoakVideoReason =
   | 'sampler_busy'
+  | 'sampler_reserved'
   | 'no_known_video'
   | 'decoder_error'
   | 'insufficient_coverage'
@@ -153,7 +154,7 @@ export class SoakVisualMonitor {
       }
     }
     this.history.push({ signature: current, time });
-    if (this.history.length > MAX_PERIOD * 2) this.history.shift();
+    if (this.history.length > SOAK_VIDEO_MAX_PERIOD_SECONDS * 2) this.history.shift();
     const tested = Math.floor(this.history.length / 2);
     if (tested >= MIN_PERIOD) {
       this.coverage.maxTestedPeriodSeconds = Math.max(this.coverage.maxTestedPeriodSeconds, tested);
@@ -196,6 +197,7 @@ export function describeSoakVideoCoverage(
   if (reason) {
     const labels: Record<SoakVideoReason, string> = {
       sampler_busy: 'video sampler busy',
+      sampler_reserved: 'video sampler reserved for a targeted check',
       no_known_video: 'no known video track',
       decoder_error: 'video decoder or sampler error',
       insufficient_coverage: 'insufficient continuous video',

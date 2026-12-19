@@ -48,6 +48,7 @@ interface Progress {
   soakTotal?: number;
   soakDrops?: number;
   soakVideo?: { checked: number; suspected: number; incomplete: number };
+  soakDeferred?: string;
   dead: number;
   reordered: number;
   /** Optional: a progress row written by an older worker will not have it. */
@@ -566,6 +567,9 @@ export function ProgressView() {
 
         {p?.message && (
           <p className="mono mt-2 truncate text-sm text-[var(--color-muted)]">{p.message}</p>
+        )}
+        {p?.soakDeferred && (
+          <p className="mt-2 text-sm text-[var(--color-muted)]">{p.soakDeferred}</p>
         )}
 
         {p && p.deferred > 0 && (
