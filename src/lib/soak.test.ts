@@ -221,13 +221,14 @@ describe('soakStream', () => {
       const ffmpeg = stub('video-burst', [
         'for arg in "$@"; do',
         '  if [ "$arg" = pipe:3 ]; then',
+        "    printf '%s\\n' '[aist#0:1/aac @ 0x1] Error submitting packet to decoder' >&2",
         ...videoFrames(46),
         '    break',
         '  fi',
         'done',
         'exec sleep 60',
       ]);
-      const options = { seconds: 3, ffmpegPath: ffmpeg, sampleVideo: true };
+      const options = { seconds: 3, ffmpegPath: ffmpeg, sampleVideo: true, audioTrack: 0 };
       const [sampled, busy, unknown] = await Promise.all([
         soakStream(URL_, options),
         soakStream(URL_, options),
@@ -240,6 +241,7 @@ describe('soakStream', () => {
         longestWindowSeconds: 45,
         maxTestedPeriodSeconds: 23,
       });
+      expect(sampled.diagnostics?.videoCoverage?.reason).toBeUndefined();
       expect(busy.diagnostics?.videoCoverage).toMatchObject({
         reason: 'sampler_busy',
         usableFrames: 0,

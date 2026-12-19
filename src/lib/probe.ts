@@ -1215,6 +1215,7 @@ export async function soakStream(
 let samplingSoakMedia = false;
 const SOAK_VIDEO_DECODE_ERROR =
   /error (?:while |during )?decoding|error submitting (?:a )?packet to decoder|(?:error|failed|could not) (?:while )?(?:opening|open|initialize)(?: video)? decoder/i;
+const SOAK_AUDIO_LOG_PREFIX = /^\[(?:aist|aost|af)#/;
 
 function mergeSoakVideoCoverage(
   previous: SoakVideoCoverage | undefined,
@@ -1378,7 +1379,7 @@ function runSoakLeg(
       const videoSetupFailed =
         visual &&
         (videoTrackMissing ||
-          /Error opening output file pipe:3\b|Unrecognized option 'fps_mode'|No such filter: '(?:blackframe|metadata)'/i.test(
+          /Error opening output file pipe:3\b|Unrecognized option 'fps_mode'|No such filter: '(?:blackframe|metadata)'|\[(?:Parsed_)?metadata[^\]\r\n]*\][^\r\n]*Could not open pipe:5\b/i.test(
             stderr,
           ));
       const videoDecodeFailed =
@@ -1450,7 +1451,11 @@ function runSoakLeg(
 
     child.stderr?.on('data', (chunk) => {
       stderr += String(chunk);
-      if (visual && !decoderError) decoderError = SOAK_VIDEO_DECODE_ERROR.test(stderr);
+      if (visual && !decoderError) {
+        decoderError = stderr
+          .split('\n')
+          .some((line) => !SOAK_AUDIO_LOG_PREFIX.test(line) && SOAK_VIDEO_DECODE_ERROR.test(line));
+      }
       // The tail is what matters: the last thing ffmpeg said before it gave up.
       if (stderr.length > 8192) stderr = stderr.slice(-4096);
     });
