@@ -26,10 +26,16 @@ These results come from one run on an AMD Ryzen AI 5 340 with FFmpeg 9.1. Each c
 | 1080p animation | 0.03 / 74.7 | 8.68 / 104.1 | 0.30 / 74.7 |
 | 1080p long keyframe interval | 0.02 / 76.0 | 10.65 / 103.7 | 0.09 / 76.0 |
 | 1080p sports motion | 0.03 / 76.0 | 13.04 / 104.9 | 0.17 / 76.0 |
+| 4K slate | 0.02 / 76.0 | 29.47 / 257.7 | 0.76 / 133.7 |
+| 4K animation | 0.02 / 76.0 | 34.14 / 258.0 | 0.74 / 133.5 |
+| 4K long keyframe interval | 0.02 / 76.0 | 25.53 / 257.9 | 0.15 / 110.2 |
+| 4K sports motion | 0.03 / 76.0 | 30.03 / 258.2 | 0.38 / 134.9 |
 
-The normal sampler found the slate at 12 seconds. It found the six-second loop at 11 seconds with either keyframe interval. Keyframe-only decoding matched the slate and short-interval results, but missed the six-second loop with six-second keyframes. It sampled only four frames for that fixture and could not measure a continuous window. Neither mode reported a finding on sports motion. The two-second keyframe interval also left the sports fixture without continuous coverage in keyframe-only mode.
+At both resolutions, the normal sampler found the slate at 12 seconds. It found the six-second loop at 11 seconds with either keyframe interval. Keyframe-only decoding matched the slate and short-interval results, but missed the six-second loop with six-second keyframes. It sampled only four frames for that fixture and could not measure a continuous window. Neither mode reported a finding on sports motion. The two-second keyframe interval also left the sports fixture without continuous coverage in keyframe-only mode.
 
 Use normal sampling from the start of the existing connection. This gives ambiguous feeds the full observation budget. A sparse first pass would spend part of that budget on frames that can miss a loop. The benchmark compares both modes, but no live soak starts in sparse mode.
+
+These fixtures compare decoder work and repeat detection under controlled conditions. They do not measure the cost of a live provider connection, or the false-positive rate on broadcasts.
 
 ## Default limits
 
