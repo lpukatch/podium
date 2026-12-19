@@ -226,6 +226,7 @@ describe('independent soak content observations', () => {
       observation: SoakContentObservation | undefined,
       hash: string,
       minute: number,
+      contentContext?: string,
     ) => {
       vi.setSystemTime(BASE + minute * MINUTE);
       const result: SoakResult = {
@@ -235,7 +236,7 @@ describe('independent soak content observations', () => {
         failedDials: 0,
         unreachable: false,
         stopped: false,
-        diagnostics: observation ? { videoCoverage: observation.coverage } : undefined,
+        diagnostics: { videoCoverage: observation?.coverage, contentContext },
         contentObservation: observation,
       };
       store.finishSoak(1, result, undefined, hash);
@@ -264,7 +265,15 @@ describe('independent soak content observations', () => {
       save(undefined, 'new', 10);
       save(freeze(16), 'new', 16);
       expect(last()?.contentHealth?.state).toBe('suspected');
-      vi.setSystemTime(BASE + 46 * MINUTE);
+      // Fresh observations for one stream cannot confirm a fault across
+      // fixtures, even if the pattern and physical stream did not change.
+      save(freeze(22), 'new', 22, 'fixture-a');
+      expect(last()?.contentHealth?.state).toBe('suspected');
+      save(freeze(28), 'new', 28, 'fixture-b');
+      expect(last()?.contentHealth?.state).toBe('suspected');
+      save(freeze(34), 'new', 34, 'fixture-b');
+      expect(last()?.contentHealth?.state).toBe('confirmed');
+      vi.setSystemTime(BASE + 65 * MINUTE);
       expect(last()?.contentHealth?.state).toBe('unknown');
     } finally {
       store.close();

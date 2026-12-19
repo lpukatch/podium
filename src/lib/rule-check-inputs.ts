@@ -93,7 +93,10 @@ export function attachContentPreview(
         holds.has(`${key}:${intentionalLoopKey(stream)}`)
       )
         continue;
-      if (confirmedContentFault(soaks.get(streamId)?.contentHealth, now)) faults.add(streamId);
+      const soak = soaks.get(streamId);
+      if (!soak?.diagnostics?.contentContext && confirmedContentFault(soak?.contentHealth, now)) {
+        faults.add(streamId);
+      }
     }
   }
 }
