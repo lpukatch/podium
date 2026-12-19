@@ -95,7 +95,9 @@ export function attentionFindings(channel: AttentionChannel): AttentionFinding[]
   if (stalls.length) add('reliability', 'stall', stalls.join('; '));
 
   const healthy = [...backups, ...channel.alternatives].some(
-    (stream) => stream.status === 'usable' && !stream.content?.length,
+    (stream) =>
+      stream.status === 'usable' &&
+      !stream.content?.some((finding) => finding.kind !== 'loop' || !stream.intentional),
   );
   for (const stream of channel.assigned) {
     if (stream.id === undefined) continue;

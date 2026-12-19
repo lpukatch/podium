@@ -192,36 +192,43 @@ describe('soakStream', () => {
     expect(result.legs).toHaveLength(1);
   });
 
-  it.runIf(usable)('keeps video sampling after a missing audio track', async () => {
-    const ffmpeg = stub('missing-audio', [
-      'for arg in "$@"; do',
-      '  if [ "$arg" = 0:a:0 ]; then',
-      `    printf '%s\\n' "Stream map '0:a:0' matches no streams." >&2`,
-      '    exit 1',
-      '  fi',
-      'done',
-      ...videoFrames(13),
-      'exec sleep 60',
-    ]);
-    const result = await soakStream(URL_, {
-      seconds: 3,
-      ffmpegPath: ffmpeg,
-      audioTrack: 0,
-      sampleVideo: true,
-      backoffMs: [0],
-    });
-    expect(result).toMatchObject({
-      drops: 0,
-      failedDials: 0,
-      unreachable: false,
-      diagnostics: {
-        audio: { kind: 'missing', track: 0, observedSeconds: 0 },
-        visual: { kind: 'freeze', seconds: 12 },
-        samplerFailed: 'audio',
-      },
-    });
-    expect(result.legs).toHaveLength(1);
-  });
+  it.runIf(usable)(
+    'keeps video sampling after a missing audio track',
+    async () => {
+      const ffmpeg = stub('missing-audio', [
+        'for arg in "$@"; do',
+        '  if [ "$arg" = 0:a:0 ]; then',
+        `    printf '%s\\n' "Stream map '0:a:0' matches no streams." >&2`,
+        '    exit 1',
+        '  fi',
+        'done',
+        ...videoFrames(13),
+        'exec sleep 60',
+      ]);
+      const result = await soakStream(URL_, {
+        // The retry must have at least two seconds left to dial. Leave room for
+        // the first child to exit and the retry to deliver both video pipes in CI.
+        seconds: 7,
+        ffmpegPath: ffmpeg,
+        audioTrack: 0,
+        sampleVideo: true,
+        backoffMs: [0],
+      });
+      expect(result).toMatchObject({
+        drops: 0,
+        failedDials: 0,
+        unreachable: false,
+        diagnostics: {
+          audio: { kind: 'missing', track: 0, observedSeconds: 0 },
+          visual: { kind: 'freeze', seconds: 12 },
+          videoCoverage: { usableFrames: 13 },
+          samplerFailed: 'audio',
+        },
+      });
+      expect(result.legs).toHaveLength(1);
+    },
+    15_000,
+  );
 
   it.runIf(usable).each([
     ['decode_budget', 7680, 4320, 1024],

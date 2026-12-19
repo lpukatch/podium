@@ -84,6 +84,11 @@ describe('attention findings', () => {
       { channelId: 123, group: 'reliability', content: { usableAlternative: false } },
     ]);
     expect(onlySource.map(({ kind }) => kind)).toEqual(['loop', 'no-backup']);
+    const exemptBackup = { ...primary, id: 56, name: 'Exempt backup', intentional: true };
+    expect(attentionFindings({ ...channel, assigned: [primary, exemptBackup] })).toMatchObject([
+      { group: 'critical', content: { usableAlternative: true } },
+      { group: 'reliability', content: { intentional: true } },
+    ]);
   });
 
   it('queues a recheck for the reserved sampler and records incorrect findings as feedback', () => {
@@ -116,6 +121,13 @@ describe('attention findings', () => {
       );
       store.reportPlayback({ channelId: 1, streamId: 2, symptom: 'content_recheck' });
       expect(store.pendingSoaks()).toHaveLength(1);
+      expect(
+        store.playbackReports(1).filter(({ symptom }) => symptom === 'content_recheck'),
+      ).toMatchObject([{ status: 'queued', occurrences: 2 }]);
+      store.queueSoaks([{ streamId: 2, seconds: 10 }], 'now');
+      const [urgent] = store.pendingSoaks();
+      expect(urgent).toMatchObject({ source: 'now', seconds: 10 });
+      expect(urgent?.reportedLoop).toBeUndefined();
     } finally {
       store.close();
     }

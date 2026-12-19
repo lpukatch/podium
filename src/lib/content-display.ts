@@ -32,7 +32,12 @@ export function describeContent(
   const last = soak?.diagnostics;
   const previous = soak?.previousVideo;
   const sample = last?.visual
-    ? { visual: last.visual, completedAt: soak!.completedAt, coverage: last.videoCoverage }
+    ? {
+        visual: last.visual,
+        completedAt: soak!.completedAt,
+        coverage: last.videoCoverage,
+        observationId: soak!.observationId,
+      }
     : previous;
 
   for (const kind of ['loop', 'freeze'] as const) {
@@ -68,6 +73,7 @@ export function describeContent(
       });
     } else if (
       sample?.visual?.kind === kind &&
+      (!health || sample.observationId !== health.lastObservationId) &&
       sample.completedAt > (health?.lastObservedAt ?? -Infinity) &&
       sample.completedAt + SOAK_CONTENT_EXPIRY_MS > now
     ) {

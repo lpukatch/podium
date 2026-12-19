@@ -118,7 +118,9 @@ export function AttentionInbox({
       {loading && <p className="text-sm">Reading findings…</p>}
       {unavailable && <p role="alert">Cannot read attention findings.</p>}
       {guideUnavailable && <p className="text-sm">Programme guide data is unavailable.</p>}
-      {message && <p role="status">{message}</p>}
+      <p role="status" className={message ? undefined : 'sr-only'}>
+        {message}
+      </p>
       {!loading &&
         !unavailable &&
         Object.entries(ATTENTION_GROUPS).map(([group, title]) => {
@@ -192,6 +194,7 @@ export function AttentionInbox({
                                   canExempt={content.kind === 'loop'}
                                   intentional={false}
                                   onChanged={() => setUpdates((value) => value + 1)}
+                                  onMessage={setMessage}
                                 />
                               )}
                             </li>

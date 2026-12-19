@@ -114,4 +114,28 @@ describe('content health display', () => {
     ]);
     expect(describeContent(undefined, expiresAt, observedAt).findings).toEqual([]);
   });
+
+  it.each(['current', 'previous'] as const)(
+    'does not revive expired confirmation from the %s sample',
+    (which) => {
+      const visual = { kind: 'loop', periodSeconds: 12, confidence: 94 } as const;
+      const observation = { observationId: 'same', completedAt: expiresAt - 500, visual, coverage };
+      const lastSoak = {
+        ...soak,
+        completedAt: observation.completedAt + 100,
+        contentHealth: {
+          state: 'unknown',
+          lastObservedAt: observation.completedAt - 50,
+          lastObservationId: observation.observationId,
+        },
+        ...(which === 'current'
+          ? {
+              observationId: observation.observationId,
+              diagnostics: { videoCoverage: coverage, visual },
+            }
+          : { previousVideo: observation }),
+      } satisfies StoredSoakResult;
+      expect(describeContent(lastSoak, expiresAt).findings).toEqual([]);
+    },
+  );
 });

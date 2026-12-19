@@ -694,12 +694,10 @@ export function CheckPanel({
         <>
           <p className="mt-4 text-sm">
             Calculated first:{' '}
-            {result.proposed[0] === undefined
-              ? 'None'
-              : streamLabel(result.rows, result.proposed[0])}
+            {result.proposed[0] === undefined ? 'None' : failoverLabel(result.proposed[0])}
             {' · '}
             Actual first in Dispatcharr at check time:{' '}
-            {result.current[0] === undefined ? 'None' : streamLabel(result.rows, result.current[0])}
+            {result.current[0] === undefined ? 'None' : failoverLabel(result.current[0])}
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-3 text-sm tabular-nums">
             {result.heldBack && (

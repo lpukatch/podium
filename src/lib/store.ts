@@ -4213,28 +4213,35 @@ export class Store {
     return this.db
       .transaction(() => {
         const now = Date.now();
-        const recent = this.sql(
+        const existing = this.sql(
           `SELECT p.id, p.cancelled, p.result IS NOT NULL AS completed,
                   q.stream_id IS NOT NULL AS queued
            FROM playback_reports p LEFT JOIN soak_requests q ON q.stream_id = p.stream_id
            WHERE p.channel_id = ? AND p.stream_id IS ? AND p.symptom = ? AND p.last_seen_at >= ?
            ORDER BY p.last_seen_at DESC, p.id DESC LIMIT 1`,
-        ).get(channelId, streamId, symptom, now - REPORT_REPEAT_MS) as
-          | { id: number; cancelled: number; completed: number; queued: number }
-          | undefined;
-        const existing = symptom === 'content_recheck' && recent?.completed ? undefined : recent;
+        ).get(
+          channelId,
+          streamId,
+          symptom,
+          symptom === 'content_recheck' ? 0 : now - REPORT_REPEAT_MS,
+        ) as { id: number; cancelled: number; completed: number; queued: number } | undefined;
+        const restart = symptom === 'content_recheck' && Boolean(existing?.completed);
         const queueDiagnostic =
           streamId !== null &&
           queuesPlaybackDiagnostic(symptom) &&
-          (!existing || (!existing.completed && (existing.cancelled || !existing.queued)));
+          (restart ||
+            !existing ||
+            (!existing.completed && (existing.cancelled || !existing.queued)));
 
         let id: number;
         if (existing) {
           this.sql(
             `UPDATE playback_reports SET last_seen_at = ?, occurrences = occurrences + 1,
-                    cancelled = CASE WHEN ? THEN 0 ELSE cancelled END
+                    cancelled = CASE WHEN ? THEN 0 ELSE cancelled END,
+                    result = CASE WHEN ? THEN NULL ELSE result END,
+                    reported_at = CASE WHEN ? THEN ? ELSE reported_at END
              WHERE id = ?`,
-          ).run(now, queueDiagnostic ? 1 : 0, existing.id);
+          ).run(now, Number(queueDiagnostic), Number(restart), Number(restart), now, existing.id);
           id = existing.id;
         } else {
           const inserted = this.sql(
@@ -4343,7 +4350,7 @@ export class Store {
   pendingSoaks(limit = 1000, options: { excludeSweep?: boolean } = {}): StoredSoakRequest[] {
     const rows = this.sql(
       `SELECT stream_id, channel_id, queued_at, source, seconds,
-              source IN ('diagnostic', 'now') AND EXISTS (
+              source = 'diagnostic' AND EXISTS (
                 SELECT 1 FROM playback_reports p WHERE p.stream_id = q.stream_id
                   AND p.symptom IN ('looping', 'content_recheck', 'holding_screen')
                   AND p.result IS NULL AND p.cancelled = 0

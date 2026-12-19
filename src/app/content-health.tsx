@@ -52,6 +52,7 @@ export function ContentActions({
   intentional,
   canReport = true,
   onChanged,
+  onMessage,
 }: {
   channelId: number;
   streamId: number;
@@ -60,13 +61,15 @@ export function ContentActions({
   intentional: boolean;
   canReport?: boolean;
   onChanged: () => void;
+  onMessage?: (message: string) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
+  const announce = onMessage ?? setMessage;
 
   async function submit(action: 'content_recheck' | 'incorrect_content_finding' | 'exemption') {
     setBusy(true);
-    setMessage('');
+    announce('');
     const exemption = action === 'exemption';
     try {
       const response = await fetch(exemption ? '/api/attention' : '/api/playback-reports', {
@@ -85,18 +88,18 @@ export function ContentActions({
       if (exemption ? body?.ok !== true : !Array.isArray(body?.reports)) {
         throw new Error('Could not verify the update. Refresh before trying again.');
       }
-      onChanged();
-      setMessage(
+      announce(
         exemption
           ? intentional
             ? 'Intentional-loop exemption removed.'
-            : 'Intentional-loop exemption saved for this channel and stream.'
+            : 'Intentional-loop exemption saved. The finding moves to the hidden list in Needs attention.'
           : action === 'content_recheck'
             ? `Recheck requested. ${CONTENT_QUEUE_NOTE}`
             : 'Incorrect finding reported. Sampled evidence is unchanged.',
       );
+      onChanged();
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : 'Cannot update content check.');
+      announce(error instanceof Error ? error.message : 'Cannot update content check.');
     } finally {
       setBusy(false);
     }
@@ -138,7 +141,7 @@ export function ContentActions({
           </button>
         )}
       </div>
-      <p role="status">{message}</p>
+      {!onMessage && <p role="status">{message}</p>}
     </>
   );
 }
