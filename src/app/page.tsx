@@ -15,6 +15,7 @@ import {
   readChannelView,
   writeChannelView,
 } from '@/lib/channel-view';
+import { CONTENT_QUEUE_NOTE } from '@/lib/content-display';
 import type { DeadResponse } from '@/lib/dead';
 import { DISPATCHARR_SETUP } from '@/lib/dispatcharr-setup';
 import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/palette-search';
@@ -31,6 +32,7 @@ import { BackupView } from './backup-view';
 import { ChannelReliabilityView, useChannelReliability } from './channel-reliability-view';
 import { CheckPanel } from './check-panel';
 import { CommandPalette } from './command-palette';
+import { StreamContent, useContentClock } from './content-health';
 import { DeadView } from './dead-view';
 import { NameNoiseView } from './name-noise-view';
 import { OrderingView } from './ordering-view';
@@ -157,6 +159,9 @@ interface StreamRow {
   lastBitrateKbps: number | null;
   lastBlack: boolean | null;
   lastSoak: StoredSoakResult | null;
+  audioOnly?: boolean;
+  intentionalLoop?: boolean;
+  holdingScreenAt?: number;
 }
 
 interface Preview {
@@ -501,6 +506,7 @@ export default function Page() {
   const [maxResolution, setMaxResolution] = useState('inherit');
   const [preview, setPreview] = useState<Preview | null>(null);
   const [previewing, setPreviewing] = useState(false);
+  const [reportRevision, setReportRevision] = useState(0);
   const previewRequest = useRef(0);
   const [saved, setSaved] = useState('');
   const [removing, setRemoving] = useState<number | null>(null);
@@ -795,27 +801,27 @@ export default function Page() {
     };
   }, []);
 
-  const openChannel = (c: ChannelRow, gid?: number) => {
+  const openChannel = (c: ChannelRow, gid?: number, action?: ChannelAction) => {
     if (probeAbortRef.current) {
       probeAbortRef.current.abort();
     }
-    navigate({ group: gid ?? groupId, channel: c.id });
+    navigate({ group: gid ?? groupId, channel: c.id, action });
     seedRules(c);
   };
 
   /** A dead-list channel chip: opens the editor as if the row were clicked. */
-  const openDeadChannel = (id: number, gid: number | null) => {
+  const openDeadChannel = (id: number, gid: number | null, action?: ChannelAction) => {
     for (const g of groups) {
       const row = g.rows.find((c) => c.id === id);
       if (row) {
-        openChannel(row, g.id);
+        openChannel(row, g.id, action);
         return;
       }
     }
     // Not in the loaded rows -- a disabled group's channel, or state has
     // refreshed since the dead data was fetched. Go straight there; the
     // editor seeds itself from the URL once the row arrives.
-    navigate({ group: gid, channel: id });
+    navigate({ group: gid, channel: id, action });
   };
 
   const runPreview = useCallback(async () => {
@@ -3172,6 +3178,12 @@ export default function Page() {
                       : 'The current order in Dispatcharr, then newly matched streams. “Not in rule” streams stay assigned until you remove them here or change the rule.'
                   }
                   rows={unifiedRows}
+                  contentChannelId={channel.id}
+                  onContentChanged={() => {
+                    setReportRevision((value) => value + 1);
+                    void runPreview();
+                  }}
+                  onRefreshContent={() => void runPreview()}
                   tone="normal"
                   flush
                   orphanedIds={orphanedIds}
@@ -3200,6 +3212,7 @@ export default function Page() {
             <PlaybackReports
               key={channel.id}
               channelId={channel.id}
+              revision={reportRevision}
               streams={unifiedRows
                 .filter((row) => row.assigned)
                 .map(({ id, raw }) => ({ id, name: raw }))}
@@ -3519,6 +3532,9 @@ function StreamList({
   flush,
   orphanedIds,
   offerAssignedAliases,
+  contentChannelId,
+  onContentChanged,
+  onRefreshContent,
 }: {
   title: string;
   hint?: string;
@@ -3532,10 +3548,14 @@ function StreamList({
   orphanedIds?: Set<number>;
   /** A ruleless channel has no orphans, but its assigned streams can seed a rule. */
   offerAssignedAliases?: boolean;
+  contentChannelId?: number;
+  onContentChanged?: () => void;
+  onRefreshContent?: () => void;
 }) {
   // Removing is a write to Dispatcharr with no undo, so it takes a second click
   // on the same row -- in place, rather than a browser dialog.
   const [confirming, setConfirming] = useState<number | null>(null);
+  const now = useContentClock();
   return (
     <div
       className={
@@ -3552,6 +3572,22 @@ function StreamList({
         {title}
       </h3>
       {hint && <p className="mt-1.5 text-sm text-[var(--color-muted)]">{hint}</p>}
+      {contentChannelId !== undefined && rows.some((row) => !row.audioOnly) && (
+        <div className="mt-2 text-sm">
+          <p>{CONTENT_QUEUE_NOTE}</p>
+          <div className="mt-1 flex flex-wrap items-center gap-3">
+            <a href="#channel-action-check" className="underline">
+              Compare calculated rank and Dispatcharr order
+            </a>
+            <a href="#playback-reports" className="underline">
+              View diagnostic queue status
+            </a>
+            <button type="button" className={btn} onClick={onRefreshContent}>
+              Refresh content checks
+            </button>
+          </div>
+        </div>
+      )}
       <ul className="scroll-shadow mt-2 max-h-[420px] overflow-y-auto">
         {rows.length === 0 ? (
           <li className="py-3 text-[var(--color-muted)]">Nothing here yet.</li>
@@ -3563,7 +3599,7 @@ function StreamList({
                 key={r.id}
                 className="flex flex-wrap items-start gap-3 border-b border-[var(--color-line)] py-3 last:border-0"
               >
-                <span className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1">
                   <span className="mono block break-all text-sm">{r.raw}</span>
                   <span className="mt-1 block text-sm text-[var(--color-muted)]">
                     {r.prefixes.map((p) => (
@@ -3643,19 +3679,19 @@ function StreamList({
                             ? describeSoakProgress(r.lastSoak.diagnostics.progress)
                             : 'Media progress unavailable'}
                         </span>
-                        {r.lastSoak.diagnostics?.visual && (
+                        {contentChannelId === undefined && r.lastSoak.diagnostics?.visual && (
                           <span className="block">
                             {describeSoakVisual(r.lastSoak.diagnostics.visual)}
                           </span>
                         )}
-                        <div>
+                        <span className="block">
                           {describeSoakVideoCoverage(
                             r.lastSoak.diagnostics?.videoCoverage,
                             r.lastSoak.diagnostics?.visual,
                           )}
-                        </div>
+                        </span>
                         {r.lastSoak.previousVideo && (
-                          <div>
+                          <span className="block">
                             Earlier video sample ({since(r.lastSoak.previousVideo.completedAt)}):{' '}
                             {r.lastSoak.previousVideo.visual &&
                               `${describeSoakVisual(r.lastSoak.previousVideo.visual)} · `}
@@ -3663,7 +3699,7 @@ function StreamList({
                               r.lastSoak.previousVideo.coverage,
                               r.lastSoak.previousVideo.visual,
                             )}
-                          </div>
+                          </span>
                         )}
                         {r.lastSoak.diagnostics?.audio && (
                           <span className="block">
@@ -3686,7 +3722,16 @@ function StreamList({
                       </span>
                     )}
                   </span>
-                </span>
+                  {contentChannelId !== undefined && onContentChanged && !r.audioOnly && (
+                    <StreamContent
+                      key={`${contentChannelId}:${r.id}`}
+                      channelId={contentChannelId}
+                      row={r}
+                      now={now}
+                      onChanged={onContentChanged}
+                    />
+                  )}
+                </div>
                 {onAdd && (orphaned || (offerAssignedAliases && r.assigned)) && (
                   <button
                     type="button"

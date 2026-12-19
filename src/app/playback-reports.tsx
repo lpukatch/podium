@@ -28,9 +28,11 @@ function findings(result: StoredSoakResult): string[] {
 export function PlaybackReports({
   channelId,
   streams,
+  revision = 0,
 }: {
   channelId: number;
   streams: { id: number; name: string }[];
+  revision?: number;
 }) {
   const [reports, setReports] = useState<StoredPlaybackReport[]>([]);
   const [pending, setPending] = useState(false);
@@ -91,7 +93,7 @@ export function PlaybackReports({
       abort.abort();
       clearInterval(timer);
     };
-  }, [channelId, hasQueued, idleLoadVersion]);
+  }, [channelId, hasQueued, idleLoadVersion, revision]);
 
   async function report(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -137,17 +139,24 @@ export function PlaybackReports({
   }
 
   return (
-    <section className="mt-4 rounded-lg border border-[var(--color-line)] p-4">
+    <section
+      id="playback-reports"
+      className="mt-4 rounded-lg border border-[var(--color-line)] p-4"
+    >
       <h3 className="text-sm font-semibold">Report a playback problem</h3>
       <form className="mt-2 flex flex-wrap items-end gap-2 text-sm" onSubmit={report}>
         <label>
           <span className="block text-xs text-[var(--color-muted)]">Problem</span>
           <select name="symptom" className="rounded border border-[var(--color-line)] p-1">
-            {Object.entries(PLAYBACK_SYMPTOMS).map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
+            {Object.entries(PLAYBACK_SYMPTOMS)
+              .filter(
+                ([value]) => value !== 'content_recheck' && value !== 'incorrect_content_finding',
+              )
+              .map(([value, label]) => (
+                <option key={value} value={value}>
+                  {label}
+                </option>
+              ))}
           </select>
         </label>
         <label>
@@ -192,9 +201,11 @@ export function PlaybackReports({
                 {item.status === 'running' && 'Diagnostic running.'}
                 {item.status === 'cleared' && 'Diagnostic removed from the queue.'}
                 {item.status === 'suggested' &&
-                  (item.symptom === 'wrong_content'
-                    ? 'Use Check now with audio comparison to compare candidate feeds.'
-                    : 'Re-check this channel, or submit the stream if you can identify it.')}
+                  (item.symptom === 'incorrect_content_finding'
+                    ? 'Feedback recorded. It does not change the sampled evidence.'
+                    : item.symptom === 'wrong_content'
+                      ? 'Use Check now with audio comparison to compare candidate feeds.'
+                      : 'Re-check this channel, or submit the stream if you can identify it.')}
                 {item.status === 'complete' && item.result && findings(item.result).join(' · ')}
               </p>
             </li>

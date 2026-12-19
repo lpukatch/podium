@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { intentionalLoopKey } from '@/lib/content-display';
 import { channelIsAudioOnly, Eligibility } from '@/lib/eligibility';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
@@ -7,6 +8,7 @@ import { type CachedVerdict, lastProbeFields } from '@/lib/last-probe';
 import type { ChannelRule } from '@/lib/matcher';
 import { resolveOrdering } from '@/lib/ordering';
 import { groupFilter } from '@/lib/provider-groups';
+import { reorderChannelKey } from '@/lib/reorder-history';
 import { parseProviders } from '@/lib/rules';
 import {
   config,
@@ -17,6 +19,7 @@ import {
   policies,
   snapshot,
 } from '@/lib/server/state';
+import { SOAK_CONTENT_EXPIRY_MS } from '@/lib/soak-content';
 import { Store, type StoredSoakResult } from '@/lib/store';
 
 export const dynamic = 'force-dynamic';
@@ -159,18 +162,29 @@ export async function POST(request: Request) {
     // without having to probe again.
     let verdicts = new Map<number, CachedVerdict>();
     let soakResults = new Map<number, StoredSoakResult>();
+    let intentional = new Map<string, { until: number | null }>();
+    let holdingScreens: Map<number, number> | undefined;
+    const streamById = new Map(snap.streams.map((s) => [s.id, s]));
+    let key: string | undefined;
     let store: Store | null = null;
     try {
       store = new Store(loadConfig().dbPath);
       const streamIds = [...new Set([...matchedIds, ...assigned])];
       verdicts = store.verdicts(streamIds);
-      soakResults = store.soakResults(streamIds);
+      soakResults = store.soakResults(streamIds, streamById, { includeLegacy: true });
+      if (channel) {
+        key = reorderChannelKey(config().DISPATCHARR_URL, channel.uuid || `id:${channel.id}`);
+        const now = Date.now();
+        intentional = store.attentionHolds(now);
+        holdingScreens = store
+          .recentHoldingScreens(now - SOAK_CONTENT_EXPIRY_MS, body.channelId)
+          .get(body.channelId);
+      }
     } catch {
       // Cache unavailable is not fatal; the editor just shows nothing known.
     } finally {
       store?.close();
     }
-    const streamById = new Map(snap.streams.map((s) => [s.id, s]));
     const providerNames = new Map(snap.providers.map((p) => [p.id, p.name]));
     const groupNames = new Map(snap.groups.map((g) => [g.id, g.name]));
     // The floor this channel is ranked under (a rules-file override wins over
@@ -205,6 +219,9 @@ export async function POST(request: Request) {
         // would resolve it -- see `channelIsAudioOnly`.
         ...lastProbeFields(verdicts.get(id), weights, channelIsAudioOnly(groupPolicy, channel)),
         lastSoak: soakResults.get(id) ?? null,
+        audioOnly: channelIsAudioOnly(groupPolicy, channel),
+        intentionalLoop: Boolean(key && intentional.has(`${key}:${intentionalLoopKey(stream)}`)),
+        holdingScreenAt: holdingScreens?.get(id),
       };
     };
 

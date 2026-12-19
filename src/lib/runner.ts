@@ -4136,7 +4136,7 @@ export class Runner {
             const reason =
               target?.reason ??
               (request?.reportedLoop
-                ? 'Frozen or looping picture report'
+                ? 'Targeted video diagnostic'
                 : request?.source === 'viewer_failure'
                   ? 'Dispatcharr viewer failure'
                   : request?.source === 'diagnostic'

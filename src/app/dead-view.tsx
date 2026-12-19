@@ -78,7 +78,7 @@ export function DeadView({
   onOpenRanking,
   onChanged,
 }: {
-  onOpenChannel?: (channelId: number, groupId: number | null) => void;
+  onOpenChannel?: (channelId: number, groupId: number | null, action?: 'check') => void;
   onOpenRanking?: () => void;
   onChanged?: () => Promise<void> | void;
 }) {

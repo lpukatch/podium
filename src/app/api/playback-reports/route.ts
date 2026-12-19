@@ -36,7 +36,9 @@ export async function POST(request: Request) {
     !Number.isSafeInteger(channelId) ||
     channelId <= 0 ||
     (streamId !== null && (!Number.isSafeInteger(streamId) || streamId <= 0)) ||
-    !isPlaybackSymptom(symptom)
+    !isPlaybackSymptom(symptom) ||
+    (streamId === null &&
+      (symptom === 'content_recheck' || symptom === 'incorrect_content_finding'))
   ) {
     return NextResponse.json({ error: 'Invalid playback report.' }, { status: 400 });
   }

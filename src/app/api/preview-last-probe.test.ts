@@ -97,7 +97,10 @@ describe('preview currentOrder exposes the last probe', () => {
       match: () => [],
     });
     state.ordering.mockReturnValue({ mode: 'quality', providerPreference: [], weights: {} });
-    state.config.mockReturnValue({ PODIUM_MIN_BITRATE_KBPS: 500 });
+    state.config.mockReturnValue({
+      PODIUM_MIN_BITRATE_KBPS: 500,
+      DISPATCHARR_URL: 'http://dispatcharr.example',
+    });
     state.policies.mockReturnValue(new Map());
 
     const store = new Store(loadConfig().dbPath);

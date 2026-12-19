@@ -5,6 +5,7 @@ import {
   type AttentionKind,
   attentionFindings,
 } from '@/lib/attention';
+import { describeContent, intentionalLoopKey } from '@/lib/content-display';
 import { DispatcharrClient } from '@/lib/dispatcharr';
 import {
   AFTER_EPG_START,
@@ -32,7 +33,7 @@ import {
   policies,
   snapshot,
 } from '@/lib/server/state';
-import { describeSoakVisual } from '@/lib/soak-visual';
+import { SOAK_CONTENT_EXPIRY_MS } from '@/lib/soak-content';
 import { Store } from '@/lib/store';
 import { verdictStatus } from '@/lib/variants';
 
@@ -89,8 +90,9 @@ export async function GET() {
     const store = new Store(config().dbPath);
     try {
       const verdicts = store.verdicts(measuredIds);
-      const soaks = store.soakResults(assignedIds);
+      const soaks = store.soakResults(assignedIds, byId, { includeLegacy: true });
       const holds = store.attentionHolds(now.getTime());
+      const holdingScreens = store.recentHoldingScreens(now.getTime() - SOAK_CONTENT_EXPIRY_MS);
       const findings = snap.channels.flatMap((channel) => {
         if (channel.hidden_from_output) return [];
         const groupName = names.get(channel.groupId ?? -1);
@@ -98,6 +100,7 @@ export async function GET() {
         if (policy.mode === 'never') return [];
         const gate = eligibility.allows(channel.groupId, channel.tvgId, programmes, now, groupName);
         const audioOnly = channelIsAudioOnly(policy, channel);
+        const key = channelKey(channel);
         const { weights } = withChannelRanking(strategy, {
           minResolution: channelResolutionFloor(floors, channel.id, policy.minResolution),
           maxResolution: channelResolutionCeiling(ceilings, channel.id, policy.maxResolution),
@@ -108,8 +111,8 @@ export async function GET() {
           const shared = provider ? strategy.failover?.failureDomains[provider]?.toLowerCase() : '';
           const verdict = verdicts.get(id);
           const soak = soaks.get(id);
-          const visual = audioOnly ? undefined : soak?.diagnostics?.visual;
           return {
+            id,
             name: stream?.name ?? `Stream #${id}`,
             domain: shared ? `upstream:${shared}` : provider ? `provider:${provider}` : undefined,
             status: !verdict
@@ -120,8 +123,11 @@ export async function GET() {
                   ? 'usable'
                   : 'degraded',
             stalls: soak?.diagnostics?.progress?.stalls,
-            visual: visual?.kind,
-            visualEvidence: visual ? describeSoakVisual(visual) : undefined,
+            content: audioOnly
+              ? undefined
+              : describeContent(soak, now.getTime(), holdingScreens.get(channel.id)?.get(id))
+                  .findings,
+            intentional: stream && holds.has(`${key}:${intentionalLoopKey(stream)}`),
           };
         };
         const assignedIds = new Set(channel.streams);
@@ -136,7 +142,9 @@ export async function GET() {
             .map(([id]) => describe(id)),
         }).map((finding) => ({
           ...finding,
-          hidden: holds.get(`${channelKey(channel)}:${finding.kind}`),
+          hidden: finding.content?.intentional
+            ? { until: null }
+            : holds.get(`${key}:${finding.kind}`),
         }));
       });
       return NextResponse.json({ findings, guideUnavailable: !rows });
@@ -155,15 +163,19 @@ export async function POST(request: Request) {
   const parsed = await readJson<{
     channelId?: number;
     kind?: AttentionKind;
-    action?: 'snooze' | 'suppress' | 'restore';
+    streamId?: number;
+    action?: 'snooze' | 'suppress' | 'restore' | 'exempt-loop' | 'remove-loop-exemption';
   }>(request);
   if (!parsed.ok) return NextResponse.json({ error: parsed.message }, { status: parsed.status });
-  const { channelId, kind, action } = parsed.value ?? {};
+  const { channelId, kind, action, streamId } = parsed.value ?? {};
+  const exemption = action === 'exempt-loop' || action === 'remove-loop-exemption';
   if (
     !Number.isSafeInteger(channelId) ||
     typeof kind !== 'string' ||
     !Object.hasOwn(ATTENTION_KINDS, kind) ||
-    (action !== 'snooze' && action !== 'suppress' && action !== 'restore')
+    (exemption
+      ? kind !== 'loop' || !Number.isSafeInteger(streamId)
+      : action !== 'snooze' && action !== 'suppress' && action !== 'restore')
   ) {
     return NextResponse.json({ error: 'Invalid attention action' }, { status: 400 });
   }
@@ -171,6 +183,12 @@ export async function POST(request: Request) {
     const snap = await snapshot();
     const channel = snap.channels.find((candidate) => candidate.id === channelId);
     if (!channel) return NextResponse.json({ error: 'Unknown channel' }, { status: 404 });
+    const stream = exemption
+      ? snap.streams.find((candidate) => candidate.id === streamId)
+      : undefined;
+    if (exemption && (!stream || !channel.streams.includes(stream.id))) {
+      return NextResponse.json({ error: 'Unknown assigned stream' }, { status: 404 });
+    }
     let until: number | null | undefined = action === 'suppress' ? null : undefined;
     if (action === 'snooze') {
       const rows = await guide();
@@ -188,7 +206,11 @@ export async function POST(request: Request) {
     }
     const store = new Store(config().dbPath);
     try {
-      store.updateAttentionHold(channelKey(channel), kind, until);
+      store.updateAttentionHold(
+        channelKey(channel),
+        stream ? intentionalLoopKey(stream) : kind,
+        action === 'exempt-loop' ? null : until,
+      );
     } finally {
       store.close();
     }
