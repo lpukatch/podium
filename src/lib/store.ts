@@ -813,6 +813,7 @@ export interface StoredSoakRequest extends SoakRequest {
   seconds: number | null;
   queuedAt: number;
   source: SoakSource;
+  reportedLoop?: true;
 }
 
 /** The last fully completed active soak for a stream. */
@@ -958,6 +959,7 @@ export interface Progress {
   /** Drops recorded so far this phase -- the reason anybody watches it. */
   soakDrops?: number;
   soakVideo?: { checked: number; suspected: number; incomplete: number };
+  soakDeferred?: string;
   dueAt: number | null;
   heldBack: Record<string, number>;
   lanes: Array<{
@@ -2379,6 +2381,7 @@ export class Store {
    */
   verdicts(
     streamIds: number[],
+    identities?: ReadonlyMap<number, { streamHash: string }>,
   ): Map<number, { probedAt: number; alive: boolean; result: ProbeResult; audioOnly: boolean }> {
     const out = new Map<
       number,
@@ -2408,6 +2411,7 @@ export class Store {
       }>;
       const newestByStream = new Map<number, (typeof rawRows)[number]>();
       for (const row of rawRows) {
+        if (identities && identities.get(row.stream_id)?.streamHash !== row.stream_hash) continue;
         const newest = newestByStream.get(row.stream_id);
         if (
           !newest ||
@@ -4302,27 +4306,25 @@ export class Store {
    * manual rows, and the sweep-sourced ones sit until the hours come round.
    */
   pendingSoaks(limit = 1000, options: { excludeSweep?: boolean } = {}): StoredSoakRequest[] {
-    const rows = (
-      options.excludeSweep
-        ? this.sql(
-            `SELECT stream_id, channel_id, queued_at, source, seconds
-               FROM soak_requests WHERE source NOT IN ('sweep', 'viewer_failure')
-              ORDER BY queued_at - CASE WHEN source = 'diagnostic' THEN 86400000 ELSE 0 END,
-                       stream_id LIMIT ?`,
-          ).all(limit)
-        : this.sql(
-            `SELECT stream_id, channel_id, queued_at, source, seconds
-               FROM soak_requests
-              ORDER BY queued_at - CASE source WHEN 'diagnostic' THEN 86400000
-                                               WHEN 'viewer_failure' THEN 43200000 ELSE 0 END,
-                       stream_id LIMIT ?`,
-          ).all(limit)
-    ) as Array<{
+    const rows = this.sql(
+      `SELECT stream_id, channel_id, queued_at, source, seconds,
+              source = 'diagnostic' AND EXISTS (
+                SELECT 1 FROM playback_reports p WHERE p.stream_id = q.stream_id
+                  AND p.symptom = 'looping' AND p.result IS NULL AND p.cancelled = 0
+              ) AS reported_loop
+       FROM soak_requests q
+       ${options.excludeSweep ? "WHERE source NOT IN ('sweep', 'viewer_failure')" : ''}
+       ORDER BY queued_at - CASE WHEN reported_loop THEN 172800000
+                                 WHEN source = 'diagnostic' THEN 86400000
+                                 WHEN source = 'viewer_failure' THEN 43200000 ELSE 0 END,
+                stream_id LIMIT ?`,
+    ).all(limit) as Array<{
       stream_id: number;
       channel_id: number | null;
       queued_at: number;
       source: string;
       seconds: number | null;
+      reported_loop: number;
     }>;
     return rows.map((row) => ({
       streamId: row.stream_id,
@@ -4336,6 +4338,7 @@ export class Store {
           ? row.source
           : 'manual',
       seconds: row.seconds,
+      ...(row.reported_loop && { reportedLoop: true as const }),
     }));
   }
 
@@ -4500,7 +4503,10 @@ export class Store {
   }
 
   /** Latest completed soak summaries, keyed by stream id for channel displays. */
-  soakResults(streamIds: number[]): Map<number, StoredSoakResult> {
+  soakResults(
+    streamIds: number[],
+    identities?: ReadonlyMap<number, { streamHash: string }>,
+  ): Map<number, StoredSoakResult> {
     const out = new Map<number, StoredSoakResult>();
     if (streamIds.length === 0) return out;
     for (let i = 0; i < streamIds.length; i += 400) {
@@ -4509,7 +4515,7 @@ export class Store {
       const rows = this.db
         .prepare(
           `SELECT stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics,
-                  observation_id, video_evidence
+                  observation_id, video_evidence, video_identity
              FROM soak_results WHERE stream_id IN (${holes})`,
         )
         .all(...chunk) as Array<{
@@ -4522,8 +4528,12 @@ export class Store {
         diagnostics: string | null;
         observation_id: string | null;
         video_evidence: string | null;
+        video_identity: string | null;
       }>;
       for (const row of rows) {
+        if (identities && identities.get(row.stream_id)?.streamHash !== row.video_identity) {
+          continue;
+        }
         const evidence = row.video_evidence
           ? (JSON.parse(row.video_evidence) as StoredVideoObservation)
           : undefined;

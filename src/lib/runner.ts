@@ -37,6 +37,7 @@ import type { StreamRef, WebhookEvent } from './notify';
 import { resolveOrdering, withChannelRanking } from './ordering';
 import { Pacer, type PacerConfig, viewersByProvider } from './pacer';
 import { PASS_FAILURE_LABELS, type PassFailureReason } from './pass-reliability';
+import { TARGETED_SOAK_SECONDS } from './playback-reports';
 import { primaryPolicyKey, primaryRulesKey } from './primary-policy';
 import { type PrimaryState, planPrimary, primaryBaseline } from './primary-retention';
 import {
@@ -72,7 +73,11 @@ import { describeSoakAudio } from './soak-audio';
 import { describeSoakBlackout } from './soak-blackout';
 import { describeSoakSamplerFailure } from './soak-diagnostics';
 import {
+  CONFIRMATION_SOAK_REASON,
+  EVENT_SOAK_RETRY_MS,
+  eventSoakWindow,
   laneQuotas,
+  lowBitrateSoakCandidates,
   makeKickDetector,
   minutesLeftInWindow,
   oneRoundBudgetMs,
@@ -83,10 +88,14 @@ import {
   type SoakReason,
   soakLimits,
   soakWindowOpen,
-  takePerLane,
+  targetedSoakReason,
 } from './soak-plan';
 import { describeSoakProgress } from './soak-progress';
-import { describeSoakVideoCoverage, describeSoakVisual } from './soak-visual';
+import {
+  describeSoakVideoCoverage,
+  describeSoakVisual,
+  emptySoakVideoCoverage,
+} from './soak-visual';
 
 // Re-exported: `statsPayload` lived here before the rule check needed it too,
 // and the API route and tests that import it from here still can.
@@ -1560,6 +1569,7 @@ export class Runner {
     delete this.progress.soakTotal;
     delete this.progress.soakDrops;
     delete this.progress.soakVideo;
+    delete this.progress.soakDeferred;
     this.emit({
       runId,
       phase: 'fetching',
@@ -2030,6 +2040,26 @@ export class Runner {
       counters.backlog = backlogStreams;
       counters.nextDueAt = nextDueAt;
       counters.nextEligibleAt = nextEligibleAt;
+      if (config.PODIUM_SOAK_EVENT_CHECKS) {
+        for (const channel of managedChannels) {
+          const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
+          const policy = eligibility.policyFor(channel.groupId, groupName);
+          if (channelIsAudioOnly(policy, channel)) continue;
+          const grace = (policy.mode === AFTER_EPG_START ? policy.graceMinutes : 0) * 60_000;
+          const live = programmes.get(channel.tvgId);
+          const nextLive = upcoming.nextLive.get(channel.tvgId);
+          const event = live?.isLive ? eventSoakWindow(live, grace / 60_000) : undefined;
+          const wake = Math.min(
+            nextLive === undefined ? Infinity : nextLive + grace,
+            event && now < event.end
+              ? Math.max(event.start, Math.min(event.end, now + EVENT_SOAK_RETRY_MS))
+              : Infinity,
+          );
+          if (Number.isFinite(wake)) {
+            counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, wake);
+          }
+        }
+      }
       counters.oldestProbedAt = oldestProbedAt;
       // Here rather than at the end of the pass because satisfaction cannot
       // un-do itself mid-run: probes only ever stamp later verdicts, and a
@@ -2663,6 +2693,7 @@ export class Runner {
             uuidMap,
             guard,
             channels,
+            managedChannels,
             groupNames,
             eligibility,
             epgRows,
@@ -3553,6 +3584,7 @@ export class Runner {
       uuidMap: Map<string, number>;
       guard: ViewerGuard | undefined;
       channels: Channel[];
+      managedChannels: Channel[];
       groupNames: Map<number, string>;
       eligibility: Eligibility;
       epgRows: unknown[];
@@ -3667,9 +3699,90 @@ export class Runner {
     const due = requested.filter((row) => !blocked.has(row.streamId));
     const asked = new Set(requested.map((row) => row.streamId));
     const wanted = due.map((row) => row.streamId);
+    const deferVideo = (message: string) => {
+      log(message);
+      this.emit({ soakDeferred: message });
+    };
     const requestFor = new Map(due.map((row) => [row.streamId, row]));
     const plannedReasons = new Map<number, SoakReason>();
     const screening = new Set<number>();
+    const targeted = new Map<number, { reason: string; end: number }>();
+    try {
+      const now = phaseStart.getTime();
+      const programmes = currentProgrammes(context.epgRows as never[], phaseStart);
+      const eventWindows = new Map<number, { start: number; end: number }>();
+      const managed = new Set<number>();
+      for (const channel of context.managedChannels) {
+        const groupName =
+          channel.groupId === null ? undefined : context.groupNames.get(channel.groupId);
+        const policy = context.eligibility.policyFor(channel.groupId, groupName);
+        if (channelIsAudioOnly(policy, channel)) continue;
+        managed.add(channel.id);
+        const programme = programmes.get(channel.tvgId);
+        if (!programme?.isLive) continue;
+        const event = eventSoakWindow(
+          programme,
+          policy.mode === AFTER_EPG_START ? policy.graceMinutes : 0,
+        );
+        if (event.start <= now && now < event.end) eventWindows.set(channel.id, event);
+      }
+      if (windowOpen || eventWindows.size > 0) {
+        const rows = store
+          .catalogue()
+          .rows.filter(
+            (row) =>
+              managed.has(row.channelId) &&
+              !asked.has(row.streamId) &&
+              !blocked.has(row.streamId) &&
+              (windowOpen || (row.slot <= 1 && eventWindows.has(row.channelId))),
+          );
+        const ids = [...new Set(rows.map((row) => row.streamId))];
+        const previous = store.soakResults(ids, streamById);
+        const candidates = rows.flatMap((row) => {
+          const event = row.slot <= 1 ? eventWindows.get(row.channelId) : undefined;
+          const last = previous.get(row.streamId);
+          const reason = targetedSoakReason(last, now, event?.start, windowOpen);
+          if (!reason) return [];
+          return [{ ...row, reason, end: event?.end ?? Infinity, last }];
+        });
+        if (candidates.length && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
+          deferVideo('Live event video checks deferred outside the soak window.');
+        } else if (candidates.length) {
+          const video = store.verdicts(ids, streamById);
+          const outliers = lowBitrateSoakCandidates(video);
+          const promotions = store.recentPrimaryChanges(now - 24 * 60 * 60_000);
+          const risk = (row: (typeof candidates)[number]) => {
+            const promotion = promotions.get(row.channelId);
+            const newlyPromoted =
+              row.slot === 0 &&
+              promotion?.streamId === row.streamId &&
+              promotion.at > (row.last?.completedAt ?? 0);
+            return (
+              2 * Number(newlyPromoted) +
+              Number(Boolean(row.last?.diagnostics?.progress?.stalls)) +
+              Number(outliers.has(row.streamId))
+            );
+          };
+          candidates.sort(
+            (a, b) =>
+              Number(b.reason === CONFIRMATION_SOAK_REASON) -
+                Number(a.reason === CONFIRMATION_SOAK_REASON) ||
+              a.slot - b.slot ||
+              risk(b) - risk(a) ||
+              (a.last?.completedAt ?? 0) - (b.last?.completedAt ?? 0) ||
+              a.streamId - b.streamId,
+          );
+          for (const candidate of candidates) {
+            const verdict = video.get(candidate.streamId);
+            if (!verdict?.alive || verdict.audioOnly || !verdict.result.height) continue;
+            if (targeted.has(candidate.streamId)) continue;
+            targeted.set(candidate.streamId, candidate);
+          }
+        }
+      }
+    } catch (error) {
+      log(`targeted video checks could not plan: ${errorText(error)}`);
+    }
     if (windowOpen) {
       try {
         const maxDepth = Math.max(0, config.PODIUM_SOAK_MAX_PER_CHANNEL);
@@ -3742,7 +3855,26 @@ export class Runner {
         log(`soak sweep could not plan: ${errorText(error)}`);
       }
     }
-    if (wanted.length === 0) return none;
+    if (!generous && targeted.size > 0) {
+      budgetMs = Math.max(budgetMs, oneRoundBudgetMs(TARGETED_SOAK_SECONDS, []) + cooldownMs);
+    }
+    if (wanted.length === 0 && targeted.size === 0) return none;
+
+    const regular = wanted.map((streamId) => ({ streamId, target: undefined }));
+    const afterReports = wanted.findIndex((id) => requestFor.get(id)?.source !== 'diagnostic');
+    // Preserve the planner's reserved routine turn in a single-slot pass.
+    const index =
+      afterReports < 0
+        ? wanted.length
+        : afterReports +
+          Number(
+            capacity === 1 && plannedReasons.get(wanted[afterReports]!) === 'Routine coverage',
+          );
+    const schedule = [
+      ...regular.slice(0, index),
+      ...[...targeted].map(([streamId, target]) => ({ streamId, target })),
+      ...regular.slice(index),
+    ];
 
     // Per stream, because a row may carry its own length: a baseline run of a
     // whole catalogue at sixty seconds and a routine three-minute soak can sit
@@ -3766,37 +3898,59 @@ export class Runner {
     // login it would really have occupied and an Xtream account's URL is
     // rewritten the way playback rewrites it.
     const drawSeq = new Map<number, number>();
-    function* resolved() {
-      for (const streamId of wanted) {
-        const stream = streamById.get(streamId);
-        const logins = stream ? loginsByProvider.get(stream.providerId) : undefined;
-        if (!stream || !logins) {
-          if (canJudge && asked.has(streamId)) orphaned.push(streamId);
-          continue;
-        }
-        if ((secondsFor.get(streamId) ?? soakSeconds) * 1000 + cooldownMs > budgetMs) continue;
-        const menu =
-          logins.length > 0
-            ? buildVariants(stream.url, logins)
-            : [{ variantId: POOLED_VARIANT, profileId: 0, url: stream.url }];
-        const seq = drawSeq.get(stream.providerId) ?? 0;
-        drawSeq.set(stream.providerId, seq + 1);
-        const variant = drawVariant(menu, stream.providerId, gentle, seq);
-        const lane = laneKey(stream.providerId, variant.profileId);
-        yield {
-          lane: (gentle.get(lane) ?? 0) > 0 ? lane : null,
-          job: {
-            streamId,
-            channelId: 0,
-            url: probeTargetUrl(variant, stream.streamHash, proxyBase),
-            providerId: stream.providerId,
-            profileId: variant.profileId,
-            stepOrder: 0,
-          } satisfies ProbeJob,
-        };
+    const seen = new Set<number>();
+    let reservedVideo: number | undefined;
+    const activeTargets = new Map<number, { reason: string; end: number }>();
+    const jobs: ProbeJob[] = [];
+    for (const { streamId, target } of schedule) {
+      if (seen.has(streamId)) continue;
+      const stream = streamById.get(streamId);
+      const logins = stream ? loginsByProvider.get(stream.providerId) : undefined;
+      if (!stream || !logins) {
+        if (canJudge && asked.has(streamId)) orphaned.push(streamId);
+        continue;
       }
+      const reportedLoop = requestFor.get(streamId)?.reportedLoop;
+      if (reportedLoop && reservedVideo !== undefined) continue;
+      const duration =
+        (target ? TARGETED_SOAK_SECONDS : (secondsFor.get(streamId) ?? soakSeconds)) * 1_000 +
+        cooldownMs;
+      if (duration > budgetMs) continue;
+      if (target && (reservedVideo !== undefined || Date.now() + duration > target.end)) continue;
+      const menu =
+        logins.length > 0
+          ? buildVariants(stream.url, logins)
+          : [{ variantId: POOLED_VARIANT, profileId: 0, url: stream.url }];
+      const seq = drawSeq.get(stream.providerId) ?? 0;
+      drawSeq.set(stream.providerId, seq + 1);
+      const variant = drawVariant(menu, stream.providerId, gentle, seq);
+      const lane = laneKey(stream.providerId, variant.profileId);
+      const remaining = quotas.get(lane) ?? 0;
+      if (!remaining) continue;
+      quotas.set(lane, remaining - 1);
+      seen.add(streamId);
+      if (target) {
+        activeTargets.set(streamId, target);
+        secondsFor.set(streamId, TARGETED_SOAK_SECONDS);
+        reservedVideo = streamId;
+      } else if (reportedLoop) {
+        reservedVideo = streamId;
+      }
+      jobs.push({
+        streamId,
+        channelId: 0,
+        url: probeTargetUrl(variant, stream.streamHash, proxyBase),
+        providerId: stream.providerId,
+        profileId: variant.profileId,
+        stepOrder: 0,
+      });
+      if (jobs.length === capacity) break;
     }
-    const jobs: ProbeJob[] = takePerLane(resolved(), quotas).map((entry) => entry.job);
+    if (targeted.size > activeTargets.size) {
+      deferVideo(
+        'Targeted video checks deferred: waiting for soak time, the video sampler or provider capacity.',
+      );
+    }
 
     if (orphaned.length > 0) {
       try {
@@ -3813,7 +3967,10 @@ export class Runner {
 
     let cachedVideo: ReturnType<Store['verdicts']> = new Map();
     try {
-      cachedVideo = store.verdicts(jobs.map((job) => job.streamId));
+      cachedVideo = store.verdicts(
+        jobs.map((job) => job.streamId),
+        streamById,
+      );
     } catch {
       // Visual sampling is optional when the probe cache is unavailable.
     }
@@ -3830,6 +3987,7 @@ export class Runner {
       for (const id of channel.streams) streams.add(id);
     }
     const deadline = (windowOpen ? phaseStart.getTime() : Date.now()) + budgetMs;
+    let videoReservedFor = reservedVideo;
     let spent = 0;
     let drops = 0;
     const soakVideo = { checked: 0, suspected: 0, incomplete: 0 };
@@ -3930,15 +4088,20 @@ export class Runner {
           // rest before dialling is part of what has to fit.
           const jobSeconds = secondsFor.get(job.streamId) ?? soakSeconds;
           const request = requestFor.get(job.streamId);
+          const target = activeTargets.get(job.streamId);
+          const jobDeadline = Math.min(deadline, target?.end ?? Infinity);
           const reason =
-            request?.source === 'viewer_failure'
-              ? 'Dispatcharr viewer failure'
-              : request?.source === 'diagnostic'
-                ? 'Playback problem report'
-                : request
-                  ? 'Operator request'
-                  : (plannedReasons.get(job.streamId) ?? 'Routine coverage');
-          const left = deadline - Date.now();
+            target?.reason ??
+            (request?.reportedLoop
+              ? 'Frozen or looping picture report'
+              : request?.source === 'viewer_failure'
+                ? 'Dispatcharr viewer failure'
+                : request?.source === 'diagnostic'
+                  ? 'Playback problem report'
+                  : request
+                    ? 'Operator request'
+                    : (plannedReasons.get(job.streamId) ?? 'Routine coverage'));
+          const left = jobDeadline - Date.now();
           if (left < jobSeconds * 1_000 + cooldownMs) return skipped;
 
           // Rest before connecting. The slot this job holds was, moments ago,
@@ -3955,7 +4118,7 @@ export class Runner {
               );
             }
           }
-          if (abort.aborted || Date.now() + jobSeconds * 1_000 > deadline) return skipped;
+          if (abort.aborted || Date.now() + jobSeconds * 1_000 > jobDeadline) return skipped;
 
           const laneId = laneKey(job.providerId, job.profileId);
           let inflight = soakCurrent.get(laneId);
@@ -3975,14 +4138,16 @@ export class Runner {
               track.channels === cachedProbe.audioChannels,
           );
           if (request) store.markSoakRunning(request, true);
+          const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
+          const samplerReserved =
+            videoReservedFor !== undefined && videoReservedFor !== job.streamId;
           const result = await soakStream(job.url, {
             seconds: jobSeconds,
             userAgent: soakUserAgent(config),
-            sampleVideo:
-              verdict?.alive && !verdict.audioOnly && verdict.result.height
-                ? verdict.result
-                : false,
-            audioTrack: audioExpected ? Math.max(0, preferredTrack ?? 0) : undefined,
+            sampleVideo: knownVideo && !samplerReserved ? verdict.result : false,
+            // Audio and video take the same sampler slot in soakStream.
+            audioTrack:
+              audioExpected && !samplerReserved ? Math.max(0, preferredTrack ?? 0) : undefined,
             onSamplerFailure: (detail) => {
               log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);
             },
@@ -3996,8 +4161,15 @@ export class Runner {
             // detector is let go of the same way.
             stop: () => abort.aborted || kicks.tripped(job.providerId),
           }).finally(() => {
+            if (videoReservedFor === job.streamId) videoReservedFor = undefined;
             if (request) store.markSoakRunning(request, false);
           });
+          if (samplerReserved && knownVideo) {
+            result.diagnostics = {
+              ...result.diagnostics,
+              videoCoverage: emptySoakVideoCoverage('sampler_reserved'),
+            };
+          }
           inflight.delete(job.streamId);
 
           const jobLegs: Leg[] = [];
@@ -4077,7 +4249,11 @@ export class Runner {
           // again. Now a restart loses only what was still in flight.
           const spend = !result.stopped;
           try {
-            if (request?.source !== 'diagnostic' && request?.source !== 'viewer_failure') {
+            if (
+              !target &&
+              request?.source !== 'diagnostic' &&
+              request?.source !== 'viewer_failure'
+            ) {
               store.recordLegs(
                 screening.has(job.streamId)
                   ? jobLegs.filter((leg) => leg.ended === 'dropped')
@@ -4095,7 +4271,10 @@ export class Runner {
                     selection: { reason, scheduledSeconds: jobSeconds },
                   },
                 },
-                request,
+                request?.reportedLoop &&
+                  result.diagnostics?.videoCoverage?.reason === 'sampler_busy'
+                  ? undefined
+                  : request,
                 streamById.get(job.streamId)?.streamHash,
               );
             }

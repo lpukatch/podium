@@ -39,7 +39,11 @@
  * does not replace the longer observation needed to earn stability credit.
  */
 
+import type { Programme } from './eligibility';
+import type { ProbeResult } from './probe';
+import { SOAK_VIDEO_MAX_PERIOD_SECONDS } from './soak-visual';
 import type { StabilityRecord } from './stability';
+import type { StoredSoakResult } from './store';
 
 /** Minutes past midnight, local time. */
 export interface SoakWindow {
@@ -135,6 +139,73 @@ export const SOAK_REASONS = [
 export type SoakReason = (typeof SOAK_REASONS)[number];
 export const SCREENING_SOAK_SECONDS = 45;
 const DAY_MS = 86_400_000;
+
+export const EVENT_SOAK_RETRY_MS = 5 * 60_000;
+const EVENT_SOAK_WINDOW_MS = 30 * 60_000;
+export const EVENT_SOAK_REASON = 'Live event video check';
+export const CONFIRMATION_SOAK_REASON = 'Recheck suspected repeating video';
+
+/** A bitrate outlier is a reason to look, never a content finding. */
+export function lowBitrateSoakCandidates(video: ReadonlyMap<number, { result: ProbeResult }>) {
+  const peers = new Map<string, Array<{ id: number; bitrate: number }>>();
+  for (const [id, { result }] of video) {
+    const { alive, videoCodec, width, height, fps, bitrateKbps } = result;
+    if (!alive || !videoCodec || !width || !height || !fps || !(bitrateKbps > 0)) continue;
+    const key = `${videoCodec}:${width}:${height}:${Math.round(fps)}`;
+    const group = peers.get(key) ?? [];
+    group.push({ id, bitrate: bitrateKbps });
+    peers.set(key, group);
+  }
+  const outliers = new Set<number>();
+  for (const group of peers.values()) {
+    if (group.length < 4) continue;
+    group.sort((a, b) => a.bitrate - b.bitrate);
+    const median = group[Math.floor(group.length / 2)]!.bitrate;
+    for (const { id, bitrate } of group) {
+      if (bitrate < median / 2) outliers.add(id);
+    }
+  }
+  return outliers;
+}
+
+export function eventSoakWindow(programme: Programme, graceMinutes: number) {
+  const start = programme.start.getTime() + graceMinutes * 60_000;
+  return { start, end: Math.min(start + EVENT_SOAK_WINDOW_MS, programme.end.getTime()) };
+}
+
+/** Selection only: a recheck is a new observation, never a confirmed fault. */
+export function targetedSoakReason(
+  last: StoredSoakResult | undefined,
+  now: number,
+  eventStart: number | undefined,
+  windowOpen: boolean,
+): typeof EVENT_SOAK_REASON | typeof CONFIRMATION_SOAK_REASON | undefined {
+  const coverage = last?.diagnostics?.videoCoverage;
+  const visual = coverage?.usableFrames ? last?.diagnostics?.visual : undefined;
+  const previous = last?.previousVideo;
+  const evidence = visual ? last?.completedAt : previous?.visual ? previous.completedAt : undefined;
+  const reason = last?.diagnostics?.selection?.reason;
+  const attempted = reason === EVENT_SOAK_REASON || reason === CONFIRMATION_SOAK_REASON;
+  const complete =
+    !coverage?.reason && (coverage?.maxTestedPeriodSeconds ?? 0) >= SOAK_VIDEO_MAX_PERIOD_SECONDS;
+  const age = last ? now - last.completedAt : Infinity;
+  if (attempted && age < EVENT_SOAK_RETRY_MS) return undefined;
+  if (
+    evidence !== undefined &&
+    now - evidence < EVENT_SOAK_WINDOW_MS &&
+    (eventStart === undefined ? windowOpen : evidence >= eventStart) &&
+    !(reason === CONFIRMATION_SOAK_REASON && (visual || complete)) &&
+    !(complete && !visual)
+  ) {
+    return CONFIRMATION_SOAK_REASON;
+  }
+  if (
+    eventStart !== undefined &&
+    (!last || last.completedAt < eventStart || (!visual && !complete))
+  ) {
+    return EVENT_SOAK_REASON;
+  }
+}
 
 export interface SoakPlanOptions {
   candidates: SoakCandidate[];

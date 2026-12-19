@@ -941,6 +941,18 @@ feed that dies at forty, which is the failure the whole thing was built for;
 three minutes is the thorough answer and is more than one night. Re-soak
 whatever it finds wanting at the longer length afterwards.
 
+### Checking live events
+
+Automatic video checks normally wait for the soak window. To allow them at
+other times, enable **Check live events outside soak hours** in Settings.
+Podium can spend one four-minute check per pass on a live primary or first
+backup in the first 30 minutes after the event grace period.
+
+Podium gives a reported or suspected loop priority for the video sampler.
+It still respects connection limits and viewer activity. The Progress view
+shows when a check has to wait. A short sample covers fewer possible loop
+lengths than a long one. These video checks do not change stream order.
+
 ### Watching one happen
 
 While a pass is soaking, the Progress tab says **Soaking** and shows its own bar

@@ -5,6 +5,8 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  CONFIRMATION_SOAK_REASON,
+  EVENT_SOAK_REASON,
   laneQuotas,
   makeKickDetector,
   minutesLeftInWindow,
@@ -17,8 +19,10 @@ import {
   soaksThatFit,
   soakWindowOpen,
   takePerLane,
+  targetedSoakReason,
 } from './soak-plan';
 import type { StabilityRecord } from './stability';
+import type { StoredSoakResult } from './store';
 
 const DAY = 86_400_000;
 const NOW = new Date('2026-09-16T12:00:00').getTime();
@@ -44,6 +48,69 @@ function record(over: Partial<StabilityRecord> = {}): StabilityRecord {
 function candidate(over: Partial<SoakCandidate> = {}): SoakCandidate {
   return { streamId: 1, channelId: 100, slot: 0, ...over };
 }
+
+describe('targeted video observations', () => {
+  const start = NOW - 10 * 60_000;
+  const short: StoredSoakResult = {
+    streamId: 1,
+    heldMs: 45_000,
+    completedAt: NOW - 6 * 60_000,
+    drops: 0,
+    failedDials: 0,
+    unreachable: false,
+    diagnostics: {
+      videoCoverage: {
+        usableFrames: 45,
+        sampledSeconds: 44,
+        longestWindowSeconds: 44,
+        maxTestedPeriodSeconds: 22,
+      },
+    },
+  };
+
+  it('escalates a short clean screen, but accepts coverage of the full tested range', () => {
+    expect(targetedSoakReason(short, NOW, start, false)).toBe(EVENT_SOAK_REASON);
+    const broad = {
+      ...short,
+      diagnostics: {
+        videoCoverage: {
+          usableFrames: 125,
+          sampledSeconds: 124,
+          longestWindowSeconds: 124,
+          maxTestedPeriodSeconds: 60,
+        },
+      },
+    };
+    expect(targetedSoakReason(broad, NOW, start, false)).toBeUndefined();
+  });
+
+  it('rechecks a recent suspicion without treating the recheck as an endless confirmation request', () => {
+    const suspected: StoredSoakResult = {
+      ...short,
+      diagnostics: {
+        ...short.diagnostics,
+        visual: { kind: 'loop', periodSeconds: 20, confidence: 95 },
+      },
+    };
+    expect(targetedSoakReason(suspected, NOW, start, false)).toBe(CONFIRMATION_SOAK_REASON);
+    expect(targetedSoakReason(suspected, NOW, undefined, false)).toBeUndefined();
+    expect(targetedSoakReason(suspected, NOW, undefined, true)).toBe(CONFIRMATION_SOAK_REASON);
+    expect(
+      targetedSoakReason(
+        {
+          ...suspected,
+          diagnostics: {
+            ...suspected.diagnostics,
+            selection: { reason: CONFIRMATION_SOAK_REASON, scheduledSeconds: 240 },
+          },
+        },
+        NOW,
+        start,
+        false,
+      ),
+    ).toBeUndefined();
+  });
+});
 
 describe('parseSoakWindow', () => {
   it('reads a plain range', () => {

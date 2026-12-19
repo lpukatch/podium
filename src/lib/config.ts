@@ -492,6 +492,8 @@ export const configSchema = z.object({
    * applied continuously instead of by the clock.
    */
   PODIUM_SOAK_WINDOW: z.string().default(''),
+  /** Allow one automatic video investigation per pass around live kickoff. */
+  PODIUM_SOAK_EVENT_CHECKS: bool(false),
   /**
    * How long each soak holds its stream.
    *
