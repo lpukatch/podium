@@ -151,6 +151,54 @@ it.each([
 });
 
 const invalidReport = 'Invalid playback report.';
+
+it('offers an explicit save action for a sampled holding-screen report', async () => {
+  const sampleAt = Date.UTC(2026, 11, 19);
+  const sampled = {
+    ...report,
+    symptom: 'holding_screen',
+    status: 'complete',
+    holdingSampleAt: sampleAt,
+  };
+  const fetchReports = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(Response.json({ reports: [sampled], references: [] }))
+    .mockResolvedValueOnce(
+      Response.json({
+        reports: [{ ...sampled, holdingSampleAt: undefined }],
+        references: [
+          {
+            id: 1,
+            label: 'Sling',
+            kind: 'static',
+            capturedAt: sampleAt,
+            enabled: true,
+            lastMatchedAt: null,
+          },
+        ],
+      }),
+    );
+
+  await withReports(fetchReports, async (container) => {
+    const label = container.querySelector<HTMLInputElement>('input[name="label"]')!;
+    label.value = 'Sling';
+    await act(async () => {
+      label.form!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    });
+    const [, options] = fetchReports.mock.calls[1]!;
+    expect(options?.method).toBe('PATCH');
+    expect(JSON.parse(String(options?.body))).toEqual({
+      channelId: 1,
+      reportId: 1,
+      sampleAt,
+      label: 'Sling',
+    });
+    expect(container.textContent).toContain('Holding screen remembered.');
+    expect(container.textContent).toContain('Saved holding screens (1)');
+    expect(container.textContent).not.toContain('Remember holding screen');
+  });
+});
+
 it.each([
   ['JSON', Response.json({ error: invalidReport }, { status: 400 }), invalidReport],
   ['HTML', new Response('<h1>Bad Request</h1>', { status: 400 }), 'Could not submit report.'],

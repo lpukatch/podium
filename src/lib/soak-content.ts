@@ -1,3 +1,4 @@
+import type { HoldingFrame } from './holding-screens';
 import {
   SOAK_CONTENT_MIN_WINDOW_SECONDS,
   type SoakVideoCoverage,
@@ -15,6 +16,7 @@ export interface SoakContentObservation {
   endedAt: number;
   coverage: SoakVideoCoverage;
   candidates: SoakVisualCandidates;
+  holdingSample?: HoldingFrame[];
   /** A reconnect can supply new positive evidence, but cannot verify recovery. */
   reconnected: boolean;
 }

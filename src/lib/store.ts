@@ -39,6 +39,14 @@ import type { ConnectEventName } from './connect-events';
 import type { ConnectActivity, ConnectDelivery, ConnectSummary } from './connect-status';
 import { errorText } from './error-text';
 import {
+  HOLDING_REFERENCE_LIMIT,
+  HOLDING_SAMPLE_TTL_MS,
+  type HoldingFingerprint,
+  type HoldingReference,
+  holdingFingerprint,
+  matchesHoldingScreen,
+} from './holding-screens';
+import {
   type PassFailureReason,
   type PassReliability,
   passFailureReason,
@@ -665,6 +673,16 @@ CREATE INDEX IF NOT EXISTS playback_reports_channel ON playback_reports (channel
 CREATE INDEX IF NOT EXISTS playback_reports_stream ON playback_reports (stream_id);
 CREATE INDEX IF NOT EXISTS playback_reports_time ON playback_reports (last_seen_at);
 
+CREATE TABLE IF NOT EXISTS holding_screen_references (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    label           TEXT NOT NULL,
+    fingerprint     TEXT NOT NULL,
+    kind            TEXT NOT NULL,
+    captured_at     INTEGER NOT NULL,
+    enabled         INTEGER NOT NULL DEFAULT 1,
+    last_matched_at INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS viewer_diagnostic_signals (
     stream_id  INTEGER PRIMARY KEY,
     matched_at INTEGER NOT NULL
@@ -833,6 +851,7 @@ export interface StoredSoakResult {
   contentHealth?: SoakContentSummary;
   observationId?: string;
   previousVideo?: StoredVideoObservation;
+  holdingScreenMatch?: { label: string; observedAt: number };
   streamId: number;
   completedAt: number;
   heldMs: number;
@@ -855,6 +874,12 @@ export interface StoredPlaybackReport extends PlaybackReport {
   occurrences: number;
   status: 'suggested' | 'queued' | 'running' | 'complete' | 'cleared';
   result?: StoredSoakResult;
+  holdingSampleAt?: number;
+}
+
+interface StagedHoldingSample {
+  fingerprint: HoldingFingerprint;
+  streamHash: string;
 }
 
 /** One queued Connect delivery, between the webhook route and the ledger. */
@@ -1698,6 +1723,9 @@ export class Store {
         ['soak_results', 'observation_id TEXT'],
         ['soak_results', 'video_evidence TEXT'],
         ['soak_results', 'content_evidence TEXT'],
+        ['soak_results', 'holding_reference_id INTEGER'],
+        ['playback_reports', 'holding_sample TEXT'],
+        ['playback_reports', 'holding_sample_at INTEGER'],
         // Rules Podium itself last generated, kept separate from the merged
         // ruleset so stale-rule pruning never treats hand-written rules as its own.
         ['teamarr_rules', "generated TEXT NOT NULL DEFAULT '[]'"],
@@ -2241,6 +2269,9 @@ export class Store {
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM playback_reports WHERE last_seen_at < ?').run(now - 30 * 86_400_000);
+      this.sql(
+        'UPDATE playback_reports SET holding_sample = NULL, holding_sample_at = NULL WHERE holding_sample_at <= ?',
+      ).run(now - HOLDING_SAMPLE_TTL_MS);
       this.sql('DELETE FROM viewer_diagnostic_signals WHERE matched_at < ?').run(
         now - 30 * 86_400_000,
       );
@@ -4279,10 +4310,83 @@ export class Store {
     return reports;
   }
 
+  holdingReferences(): HoldingReference[] {
+    const rows = this.sql(
+      'SELECT id, label, kind, captured_at AS capturedAt, enabled, last_matched_at AS lastMatchedAt FROM holding_screen_references ORDER BY id DESC',
+    ).all() as (Omit<HoldingReference, 'enabled'> & { enabled: number })[];
+    return rows.map((row) => ({ ...row, enabled: Boolean(row.enabled) }));
+  }
+
+  needsHoldingSample(streamId: number): boolean {
+    const { needed } = this.sql(
+      `SELECT EXISTS (SELECT 1 FROM holding_screen_references WHERE enabled = 1)
+           OR EXISTS (SELECT 1 FROM playback_reports WHERE stream_id = ?
+                       AND symptom = 'holding_screen' AND cancelled = 0
+                       AND result IS NULL AND reported_at > ?) AS needed`,
+    ).get(streamId, Date.now() - HOLDING_SAMPLE_TTL_MS) as { needed: number };
+    return Boolean(needed);
+  }
+
+  rememberHoldingScreen(
+    channelId: number,
+    reportId: number,
+    sampleAt: number,
+    label: string,
+    identities: ReadonlyMap<number, string>,
+  ): 'saved' | 'unavailable' | 'full' {
+    return this.db
+      .transaction(() => {
+        const row = this.sql(
+          `SELECT stream_id, holding_sample FROM playback_reports
+           WHERE channel_id = ? AND id = ? AND holding_sample_at = ?
+             AND holding_sample_at > ? AND cancelled = 0`,
+        ).get(channelId, reportId, sampleAt, Date.now() - HOLDING_SAMPLE_TTL_MS) as
+          | { stream_id: number; holding_sample: string }
+          | undefined;
+        if (!row) return 'unavailable' as const;
+        const { fingerprint, streamHash } = JSON.parse(row.holding_sample) as StagedHoldingSample;
+        if (streamHash !== identities.get(row.stream_id)) return 'unavailable' as const;
+        const { count } = this.sql(
+          'SELECT COUNT(*) AS count FROM holding_screen_references',
+        ).get() as {
+          count: number;
+        };
+        if (count >= HOLDING_REFERENCE_LIMIT) return 'full' as const;
+        this.sql(
+          'INSERT INTO holding_screen_references (label, fingerprint, kind, captured_at) VALUES (?, ?, ?, ?)',
+        ).run(label, JSON.stringify(fingerprint), fingerprint.kind, sampleAt);
+        this.sql(
+          'UPDATE playback_reports SET holding_sample = NULL, holding_sample_at = NULL WHERE id = ?',
+        ).run(reportId);
+        return 'saved' as const;
+      })
+      .immediate();
+  }
+
+  updateHoldingReference(id: number, enabled: boolean | null): boolean {
+    return this.db
+      .transaction(() => {
+        const { changes } =
+          enabled === null
+            ? this.sql('DELETE FROM holding_screen_references WHERE id = ?').run(id)
+            : this.sql('UPDATE holding_screen_references SET enabled = ? WHERE id = ?').run(
+                Number(enabled),
+                id,
+              );
+        if (changes && !enabled) {
+          this.sql(
+            'UPDATE soak_results SET holding_reference_id = NULL WHERE holding_reference_id = ?',
+          ).run(id);
+        }
+        return changes > 0;
+      })
+      .immediate();
+  }
+
   playbackReports(channelId: number): StoredPlaybackReport[] {
     const rows = this.sql(
       `SELECT p.id, p.stream_id, p.symptom, p.reported_at, p.last_seen_at, p.occurrences,
-              p.cancelled, p.result,
+              p.cancelled, p.result, p.holding_sample_at,
               q.stream_id IS NOT NULL AS queued, q.started_at
        FROM playback_reports p LEFT JOIN soak_requests q ON q.stream_id = p.stream_id
        WHERE p.channel_id = ? ORDER BY p.last_seen_at DESC, p.id DESC LIMIT 10`,
@@ -4297,6 +4401,7 @@ export class Store {
       started_at: number | null;
       cancelled: number;
       result: string | null;
+      holding_sample_at: number | null;
     }>;
     return rows.map((row) => {
       const suggested = row.stream_id === null || !queuesPlaybackDiagnostic(row.symptom);
@@ -4319,6 +4424,9 @@ export class Store {
                 : 'queued'
               : 'cleared',
         result,
+        ...(row.holding_sample_at !== null &&
+          row.holding_sample_at > Date.now() - HOLDING_SAMPLE_TTL_MS &&
+          !row.cancelled && { holdingSampleAt: row.holding_sample_at }),
       };
     });
   }
@@ -4494,6 +4602,7 @@ export class Store {
         ? { observationId, completedAt, coverage, visual: result.diagnostics?.visual }
         : null;
     let content: SoakContentEvidence | undefined;
+    let holdingReferenceId: number | undefined;
     if (streamHash && observation) {
       const row = this.sql(
         'SELECT content_evidence FROM soak_results WHERE stream_id = ? AND video_identity = ?',
@@ -4504,12 +4613,28 @@ export class Store {
           : undefined,
         observation,
       );
+      if (!observation.coverage.reason && observation.holdingSample && !observation.reconnected) {
+        const references = this.sql(
+          'SELECT id, fingerprint FROM holding_screen_references WHERE enabled = 1 ORDER BY id',
+        ).all() as { id: number; fingerprint: string }[];
+        holdingReferenceId = references.find(({ fingerprint }) =>
+          matchesHoldingScreen(
+            JSON.parse(fingerprint) as HoldingFingerprint,
+            observation.holdingSample!,
+          ),
+        )?.id;
+        if (holdingReferenceId !== undefined) {
+          this.sql(
+            'UPDATE holding_screen_references SET last_matched_at = MAX(COALESCE(last_matched_at, 0), ?) WHERE id = ?',
+          ).run(completedAt, holdingReferenceId);
+        }
+      }
     }
     this.sql(
       `INSERT INTO soak_results
          (stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics,
-          video_identity, observation_id, video_evidence, content_evidence)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          video_identity, observation_id, video_evidence, content_evidence, holding_reference_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(stream_id) DO UPDATE SET
          completed_at = excluded.completed_at,
          held_ms = excluded.held_ms,
@@ -4519,6 +4644,7 @@ export class Store {
          diagnostics = excluded.diagnostics,
          video_identity = excluded.video_identity,
          observation_id = excluded.observation_id,
+         holding_reference_id = excluded.holding_reference_id,
          video_evidence = CASE
            WHEN excluded.video_evidence IS NOT NULL THEN excluded.video_evidence
            WHEN excluded.video_identity = soak_results.video_identity THEN soak_results.video_evidence
@@ -4539,6 +4665,7 @@ export class Store {
       observationId,
       evidence ? JSON.stringify(evidence) : null,
       content ? JSON.stringify(content) : null,
+      holdingReferenceId ?? null,
     );
   }
 
@@ -4558,12 +4685,37 @@ export class Store {
           WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ?`,
         ).run(streamId, request.queuedAt, request.source, request.seconds);
         if (!spent.changes) return;
-        const summary = this.soakResults([streamId]).get(streamId);
+        const summary = this.soakResults([streamId]).get(streamId)!;
+        // Resolve reference matches live so disable/delete also removes them from view.
+        const { holdingScreenMatch: _match, ...reportResult } = summary;
+        const observation = result.contentObservation;
+        if (
+          streamHash &&
+          !result.stopped &&
+          observation?.holdingSample &&
+          !observation.reconnected &&
+          !observation.coverage.reason
+        ) {
+          const fingerprint = holdingFingerprint(observation.holdingSample);
+          if (fingerprint) {
+            this.sql(
+              `UPDATE playback_reports SET holding_sample = ?, holding_sample_at = ?
+               WHERE stream_id = ? AND symptom = 'holding_screen' AND result IS NULL
+                 AND cancelled = 0 AND reported_at BETWEEN ? AND ?`,
+            ).run(
+              JSON.stringify({ fingerprint, streamHash } satisfies StagedHoldingSample),
+              observation.endedAt,
+              streamId,
+              observation.startedAt - HOLDING_SAMPLE_TTL_MS,
+              observation.startedAt,
+            );
+          }
+        }
         this.sql(
           `UPDATE playback_reports SET result = ?
          WHERE stream_id = ? AND result IS NULL AND cancelled = 0
            AND symptom NOT IN ('wrong_content', 'incorrect_content_finding')`,
-        ).run(JSON.stringify(summary), streamId);
+        ).run(JSON.stringify(reportResult), streamId);
       })
       .immediate();
   }
@@ -4583,8 +4735,12 @@ export class Store {
       const rows = this.db
         .prepare(
           `SELECT stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics,
-                  observation_id, video_evidence, video_identity, content_evidence
-             FROM soak_results WHERE stream_id IN (${holes})`,
+                  observation_id, video_evidence, video_identity, content_evidence,
+                  holding_screen_references.label AS holding_reference_label
+             FROM soak_results LEFT JOIN holding_screen_references
+               ON holding_screen_references.id = soak_results.holding_reference_id
+              AND holding_screen_references.enabled = 1
+             WHERE stream_id IN (${holes})`,
         )
         .all(...chunk) as Array<{
         stream_id: number;
@@ -4598,6 +4754,7 @@ export class Store {
         video_evidence: string | null;
         video_identity: string | null;
         content_evidence: string | null;
+        holding_reference_label: string | null;
       }>;
       for (const row of rows) {
         if (
@@ -4617,6 +4774,12 @@ export class Store {
           drops: row.drops,
           failedDials: row.failed_dials,
           unreachable: Boolean(row.unreachable),
+          ...(row.holding_reference_label !== null && {
+            holdingScreenMatch: {
+              label: row.holding_reference_label,
+              observedAt: row.completed_at,
+            },
+          }),
           ...(row.content_evidence && {
             contentHealth: summarizeSoakContent(
               JSON.parse(row.content_evidence) as SoakContentEvidence,
@@ -5072,6 +5235,7 @@ export class Store {
       this.sql('DELETE FROM soak_requests').run();
       this.sql('DELETE FROM soak_results').run();
       this.sql('DELETE FROM playback_reports').run();
+      this.sql('DELETE FROM holding_screen_references').run();
       this.sql('DELETE FROM viewer_diagnostic_signals').run();
       // Records of past passes and state derived from them. A reset that kept
       // any of these would leave the UI and the metrics narrating data the

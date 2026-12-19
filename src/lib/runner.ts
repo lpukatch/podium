@@ -77,6 +77,7 @@ import {
   contentFollowUps,
   EVENT_SOAK_REASON,
   eventSoakWindow,
+  holdingScreenFollowUp,
   laneQuotas,
   lowBitrateSoakCandidates,
   makeKickDetector,
@@ -2076,7 +2077,9 @@ export class Runner {
               for (const id of streams) {
                 const last = soaks.get(id);
                 if (!last) continue;
-                for (const finding of contentFollowUps(last, now, event.start)) {
+                const holding = holdingScreenFollowUp(last, event.start);
+                const findings = contentFollowUps(last, now, event.start);
+                for (const finding of holding ? [...findings, holding] : findings) {
                   const wake = Math.max(
                     now,
                     finding.retryAt,
@@ -4188,6 +4191,8 @@ export class Runner {
               seconds: jobSeconds,
               userAgent: soakUserAgent(config),
               sampleVideo: knownVideo && !samplerReserved ? verdict.result : false,
+              captureHoldingSample:
+                Boolean(knownVideo && !samplerReserved) && store.needsHoldingSample(job.streamId),
               // Audio and video take the same sampler slot in soakStream.
               audioTrack:
                 audioExpected && !samplerReserved ? Math.max(0, preferredTrack ?? 0) : undefined,

@@ -12,6 +12,7 @@ export interface ContentFinding {
   expiresAt: number;
   retryAt?: number;
   confirmed?: boolean;
+  referenceMatch?: true;
 }
 
 export const CONTENT_RANKING_NOTE = 'Content checks are advisory. No ranking penalty is applied.';
@@ -88,7 +89,17 @@ export function describeContent(
     }
   }
 
-  if (holdingScreenAt !== undefined && holdingScreenAt + SOAK_CONTENT_EXPIRY_MS > now) {
+  const match = soak?.holdingScreenMatch;
+  if (match && match.observedAt + SOAK_CONTENT_EXPIRY_MS > now) {
+    findings.push({
+      kind: 'holding-screen',
+      label: `Matched holding screen: ${match.label}`,
+      evidence: 'Saved artwork matched; a match alone does not confirm a fault',
+      observedAt: match.observedAt,
+      expiresAt: match.observedAt + SOAK_CONTENT_EXPIRY_MS,
+      referenceMatch: true,
+    });
+  } else if (holdingScreenAt !== undefined && holdingScreenAt + SOAK_CONTENT_EXPIRY_MS > now) {
     findings.push({
       kind: 'holding-screen',
       label: 'Holding screen reported',

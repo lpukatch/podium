@@ -1,3 +1,5 @@
+import { HOLDING_SAMPLE_FRAMES, type HoldingFrame, holdingFrame } from './holding-screens';
+
 const WIDTH = 9;
 const HEIGHT = 8;
 const FRAME_BYTES = WIDTH * HEIGHT;
@@ -87,13 +89,20 @@ export class SoakVisualMonitor {
   private history: { signature: SoakFrameSignature; time: number }[] = [];
   private still: SoakFrameSignature | undefined;
   private stillSince = 0;
+  private holdingFrames: HoldingFrame[] = [];
   private previous = NaN;
   private windowSeconds = 0;
   private coverage = emptySoakVideoCoverage('insufficient_coverage');
-  private frames: SoakFrameSignature[] = [];
+  private frames: { signature: SoakFrameSignature; holding?: HoldingFrame }[] = [];
   private timestamps: number[] = [];
   private overflow = false;
   readonly candidates: SoakVisualCandidates = {};
+
+  constructor(private readonly captureHoldingSample = false) {}
+
+  get holdingSample(): HoldingFrame[] | undefined {
+    return this.overflow || !this.captureHoldingSample ? undefined : this.holdingFrames;
+  }
 
   get finding(): SoakVisual | undefined {
     const { freeze, loop } = this.candidates;
@@ -123,7 +132,10 @@ export class SoakVisualMonitor {
       this.offset += end - start;
       start = end;
       if (this.offset !== FRAME_BYTES) continue;
-      this.frames.push(signature(this.frame));
+      this.frames.push({
+        signature: signature(this.frame),
+        holding: this.captureHoldingSample ? holdingFrame(this.frame, WIDTH, HEIGHT) : undefined,
+      });
       this.drain();
       this.offset = 0;
     }
@@ -131,7 +143,8 @@ export class SoakVisualMonitor {
 
   private drain(): void {
     while (this.frames.length && this.timestamps.length) {
-      this.sample(this.frames.shift()!, this.timestamps.shift()!);
+      const frame = this.frames.shift()!;
+      this.sample(frame.signature, frame.holding, this.timestamps.shift()!);
     }
     if (Math.max(this.frames.length, this.timestamps.length) > MAX_PENDING_SAMPLES) {
       this.overflow = true;
@@ -151,7 +164,11 @@ export class SoakVisualMonitor {
     };
   }
 
-  private sample(current: SoakFrameSignature, time: number): void {
+  private sample(
+    current: SoakFrameSignature,
+    holding: HoldingFrame | undefined,
+    time: number,
+  ): void {
     const gap = time - this.previous;
     if (gap > 0 && gap <= MAX_SAMPLE_GAP_SECONDS) {
       this.coverage.sampledSeconds += gap;
@@ -162,11 +179,16 @@ export class SoakVisualMonitor {
       );
     } else {
       this.history = [];
+      this.holdingFrames = [];
       this.still = undefined;
       this.windowSeconds = 0;
     }
     this.previous = time;
     if (!Number.isFinite(time)) return;
+    if (holding) {
+      this.holdingFrames.push(holding);
+      if (this.holdingFrames.length > HOLDING_SAMPLE_FRAMES) this.holdingFrames.shift();
+    }
     this.coverage.usableFrames += 1;
     if (!this.still || !similarSoakFrames(this.still, current)) {
       this.still = current;
