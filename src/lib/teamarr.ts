@@ -320,6 +320,16 @@ export interface ChannelCheck {
   ambiguous: boolean;
   teamarr: PickView;
   podium: PickView;
+  /** Manual checks only. These values never participate in sync or its guard. */
+  contentPreview?: {
+    catalogueFirst: number;
+    catalogueAt: number;
+    faults: number[];
+    winner: number;
+    name: string;
+    margin: number;
+    beforeMargin: number;
+  };
   /** What the measurements say is lost by taking Teamarr's pick, in kbps. */
   gapKbps: number;
   /** What the measurements say is lost in `quality_score` (0..1). */
@@ -368,6 +378,7 @@ export interface RuleCheck {
 }
 
 export interface ChannelInput {
+  preview?: { catalogueFirst: number; catalogueAt: number; faults: Set<number> };
   channelId: number;
   channelName: string;
   audioOnly?: boolean;
@@ -453,6 +464,28 @@ export function checkRules(
     const podiumPick = measured[0]!;
     const top = scores.get(teamarrPick)?.points ?? 0;
     const runnerUp = scores.get(byPoints[1]!.facts.streamId)?.points ?? 0;
+    const preview = channel.preview;
+    let contentPreview: ChannelCheck['contentPreview'];
+    if (preview && (preview.faults.size || preview.catalogueFirst !== teamarrPick)) {
+      // Keep the trial isolated from both the technical score and the saved rules.
+      const trial = byPoints
+        .map(({ facts, stepOrder }) => ({
+          facts,
+          stepOrder,
+          points:
+            scores.get(facts.streamId)!.points - (preview.faults.has(facts.streamId) ? 150 : 0),
+        }))
+        .sort((a, b) => b.points - a.points || a.stepOrder - b.stepOrder);
+      contentPreview = {
+        catalogueFirst: preview.catalogueFirst,
+        catalogueAt: preview.catalogueAt,
+        faults: [...preview.faults],
+        winner: trial[0]!.facts.streamId,
+        name: trial[0]!.facts.name,
+        margin: trial[0]!.points - trial[1]!.points,
+        beforeMargin: top - runnerUp,
+      };
+    }
     const teamarr = view(teamarrPick);
     const podium = view(podiumPick);
 
@@ -466,6 +499,7 @@ export function checkRules(
       managed: Boolean(channel.managed),
       agree: teamarrPick === podiumPick,
       ambiguous: top === runnerUp,
+      ...(contentPreview && { contentPreview }),
       teamarr,
       podium,
       gapKbps: teamarrPick === podiumPick ? 0 : podium.bitrateKbps - teamarr.bitrateKbps,

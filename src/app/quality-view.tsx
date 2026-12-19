@@ -879,6 +879,38 @@ export function QualityView() {
           )}
         </div>
 
+        {check?.channels.some((row) => row.contentPreview) && (
+          <details className="mt-3 text-sm">
+            <summary>Catalogue order and content penalty preview</summary>
+            <p className={muted}>
+              Among measured streams only. A live pin can keep a different stream first; a mismatch
+              alone does not prove a pin. This trial subtracts 150 points once per confirmed faulted
+              stream. It does not change rules or playback.
+            </p>
+            <ul className="mt-2 space-y-2">
+              {check.channels.map((row) => {
+                const trial = row.contentPreview;
+                if (!trial) return null;
+                return (
+                  <li key={row.channelId}>
+                    <strong>{row.channelName}</strong> · Dispatcharr snapshot at{' '}
+                    {new Date(trial.catalogueAt).toLocaleString()}: #{trial.catalogueFirst} first.{' '}
+                    Rules: {row.teamarr.name} #{row.teamarr.streamId} (
+                    {trial.beforeMargin ? `lead ${trial.beforeMargin}` : 'tie'}).
+                    {trial.faults.length > 0 && (
+                      <>
+                        {' '}
+                        Trial after demoting #{trial.faults.join(', #')}: {trial.name} #
+                        {trial.winner} ({trial.margin ? `lead ${trial.margin}` : 'tie'}).
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          </details>
+        )}
+
         {check && check.summary.managedGapKbps > 0 && (
           <p className={`mt-3 max-w-[75ch] text-sm ${muted}`}>
             Bitrate lost across these disagreements: {rate(check.summary.managedGapKbps)}.
