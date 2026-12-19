@@ -522,6 +522,97 @@ describe('the soak phase', () => {
     expect(store.soakResults([102, 103]).size).toBe(2);
   });
 
+  it('checks shared streams in eligible contexts and reports the gate on other requests', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: {
+          1: { mode: 'assigned' },
+          2: { mode: 'after_epg_start', grace_minutes: 0, window_minutes: 30, measure_only: true },
+        },
+      }),
+    );
+    const now = Date.now();
+    const channels = [
+      { id: 1, channel_group_id: 1, streams: [101] },
+      { id: 2, channel_group_id: 2, tvg_id: 'live', streams: [102, 101] },
+      { id: 3, channel_group_id: 2, tvg_id: 'future', streams: [101, 102, 103] },
+      { id: 4, channel_group_id: 2, tvg_id: 'missing', streams: [104] },
+      { id: 5, channel_group_id: 2, tvg_id: 'expired', streams: [105] },
+    ].map((channel) => ({ ...channel, name: `Channel ${channel.id}` }));
+    const epg = (tvgId: string, offset: number) => ({
+      tvg_id: tvgId,
+      start_time: new Date(now + offset * 60_000).toISOString(),
+      end_time: new Date(now + (offset + 120) * 60_000).toISOString(),
+      is_live: true,
+    });
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/'))
+        return Response.json({ count: channels.length, next: null, results: channels });
+      if (url.includes('/epg/grid/'))
+        return Response.json({ data: [epg('live', -5), epg('future', 20), epg('expired', -60)] });
+      return originalStub(input);
+    }) as typeof fetch;
+    store.queueSoaks([
+      { streamId: 101, channelId: 1, seconds: 135 },
+      { streamId: 103 },
+      { streamId: 104 },
+      { streamId: 105 },
+    ]);
+    store.reportPlayback({ channelId: 3, streamId: 102, symptom: 'buffering' });
+    store.reportPlayback({ channelId: 2, streamId: 102, symptom: 'looping' });
+    const sample = vi.fn(async (_url: string, _options: SoakOptions) => clean());
+    script.run = sample;
+    const env = { PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_LANE_STAGGER_MS: '0' };
+
+    const summary = await runner(env).runOnce();
+    expect(sample).toHaveBeenCalledTimes(2);
+    expect(sample).toHaveBeenCalledWith(
+      expect.stringMatching(/\/101\.ts$/),
+      expect.objectContaining({ seconds: 135 }),
+    );
+    expect(sample).toHaveBeenCalledWith(
+      expect.stringMatching(/\/102\.ts$/),
+      expect.objectContaining({ seconds: 240 }),
+    );
+    expect(store.playbackReports(2)[0]?.status).toBe('complete');
+    expect(store.playbackReports(3)[0]?.status).toBe('queued');
+    expect(summary.soakBacklog).toBe(0);
+    expect(store.getProgress().soakHolds).toMatchObject({
+      total: 4,
+      requests: expect.arrayContaining([
+        { streamId: 102, reason: 'no EPG data', retryAt: now + 20 * 60_000 },
+        { streamId: 103, reason: 'no EPG data', retryAt: now + 20 * 60_000 },
+        expect.objectContaining({
+          streamId: 104,
+          reason: 'no EPG data',
+          retryAt: expect.any(Number),
+        }),
+        expect.objectContaining({ streamId: 105, reason: 'event window passed' }),
+      ]),
+    });
+
+    // A night sweep may use the live attachment, but must not plan work from
+    // the future row or schedule another check for that identity in this pass.
+    store.clearSoaks();
+    sample.mockClear();
+    await runner({
+      ...env,
+      PODIUM_SOAK_WINDOW: windowAroundNow(),
+      PODIUM_SOAK_MAX_AGE_MS: '0',
+    }).runOnce();
+    const dialed = sample.mock.calls.map(([url]) => url);
+    expect(dialed.sort()).toEqual([
+      'http://provider.example/live/101.ts',
+      'http://provider.example/live/102.ts',
+    ]);
+  });
+
   it('checks one actual live primary outside soak hours only when enabled, even when shared', async () => {
     store.clearSoaks();
     writeFileSync(

@@ -34,6 +34,7 @@ import {
   snapshot,
 } from '@/lib/server/state';
 import { SOAK_CONTENT_EXPIRY_MS } from '@/lib/soak-content';
+import { eventContentContext } from '@/lib/soak-eligibility';
 import { Store } from '@/lib/store';
 import { verdictStatus } from '@/lib/variants';
 
@@ -99,6 +100,11 @@ export async function GET() {
         const policy = eligibility.policyFor(channel.groupId, groupName);
         if (policy.mode === 'never') return [];
         const gate = eligibility.allows(channel.groupId, channel.tvgId, programmes, now, groupName);
+        const programme = programmes.get(channel.tvgId);
+        const context =
+          programme && (programme.isLive || policy.mode === AFTER_EPG_START)
+            ? eventContentContext(programme)
+            : null;
         const audioOnly = channelIsAudioOnly(policy, channel);
         const key = channelKey(channel);
         const { weights } = withChannelRanking(strategy, {
@@ -111,6 +117,8 @@ export async function GET() {
           const shared = provider ? strategy.failover?.failureDomains[provider]?.toLowerCase() : '';
           const verdict = verdicts.get(id);
           const soak = soaks.get(id);
+          const sampleContext = soak?.diagnostics?.contentContext;
+          const contentSoak = (sampleContext ?? null) === context ? soak : undefined;
           return {
             id,
             name: stream?.name ?? `Stream #${id}`,
@@ -125,7 +133,7 @@ export async function GET() {
             stalls: soak?.diagnostics?.progress?.stalls,
             content: audioOnly
               ? undefined
-              : describeContent(soak, now.getTime(), holdingScreens.get(channel.id)?.get(id))
+              : describeContent(contentSoak, now.getTime(), holdingScreens.get(channel.id)?.get(id))
                   .findings,
             intentional: stream && holds.has(`${key}:${intentionalLoopKey(stream)}`),
           };

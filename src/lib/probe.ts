@@ -924,6 +924,8 @@ export interface SoakLeg {
 
 export interface SoakDiagnostics {
   selection?: { reason: string; scheduledSeconds: number };
+  /** Programme identity, or null for a check of a linear feed. */
+  contentContext?: string | null;
   audio?: SoakAudio;
   blackout?: SoakBlackout;
   progress?: SoakProgress;

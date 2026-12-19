@@ -6,6 +6,7 @@ import {
   type PassFailureReason,
   type PassReliability,
 } from '@/lib/pass-reliability';
+import type { Progress as WorkerProgress } from '@/lib/store';
 
 interface Lane {
   id: number;
@@ -49,6 +50,7 @@ interface Progress {
   soakDrops?: number;
   soakVideo?: { checked: number; suspected: number; incomplete: number };
   soakDeferred?: string;
+  soakHolds?: WorkerProgress['soakHolds'];
   dead: number;
   reordered: number;
   /** Optional: a progress row written by an older worker will not have it. */
@@ -690,6 +692,21 @@ export function ProgressView() {
                       <>Runs as soon as a pass has spare capacity and nobody is watching.</>
                     )}
                   </p>
+                  {p?.soakHolds && (
+                    <details className="mt-1 text-xs text-[var(--color-muted)]">
+                      <summary>{n(p.soakHolds.total)} waiting for programme eligibility</summary>
+                      <ul className="mt-1">
+                        {p.soakHolds.requests.map(({ streamId, reason, retryAt }) => (
+                          <li key={streamId}>
+                            Stream #{streamId}: {reason}.{' '}
+                            {retryAt !== null && retryAt > Date.now()
+                              ? `Rechecked at or after ${new Date(retryAt).toLocaleString()}.`
+                              : 'Rechecked on the next pass with programme data.'}
+                          </li>
+                        ))}
+                      </ul>
+                    </details>
+                  )}
                 </div>
                 <button
                   type="button"

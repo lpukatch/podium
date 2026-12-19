@@ -73,6 +73,7 @@ import { describeSoakAudio } from './soak-audio';
 import { describeSoakBlackout } from './soak-blackout';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { describeSoakSamplerFailure } from './soak-diagnostics';
+import { eventContentContext, soakEligibility } from './soak-eligibility';
 import {
   contentFollowUps,
   EVENT_SOAK_REASON,
@@ -1573,6 +1574,7 @@ export class Runner {
     delete this.progress.soakDrops;
     delete this.progress.soakVideo;
     delete this.progress.soakDeferred;
+    delete this.progress.soakHolds;
     this.emit({
       runId,
       phase: 'fetching',
@@ -2047,6 +2049,7 @@ export class Runner {
         const followUpEvents: Array<{
           streams: number[];
           event: ReturnType<typeof eventSoakWindow>;
+          content: string;
         }> = [];
         for (const channel of managedChannels) {
           const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
@@ -2062,8 +2065,12 @@ export class Runner {
               ? Math.max(event.start, Math.min(event.screeningEnd, now + SOAK_CONTENT_RETRY_MS))
               : Infinity,
           );
-          if (event && now >= event.screeningEnd && now < event.end) {
-            followUpEvents.push({ streams: channel.streams.slice(0, 2), event });
+          if (live && event && now >= event.screeningEnd && now < event.end) {
+            followUpEvents.push({
+              streams: channel.streams.slice(0, 2),
+              event,
+              content: eventContentContext(live),
+            });
           }
           if (Number.isFinite(wake)) {
             counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, wake);
@@ -2073,10 +2080,12 @@ export class Runner {
           try {
             const ids = [...new Set(followUpEvents.flatMap(({ streams }) => streams))];
             const soaks = store.soakResults(ids, streamById);
-            for (const { streams, event } of followUpEvents) {
+            for (const { streams, event, content } of followUpEvents) {
               for (const id of streams) {
                 const last = soaks.get(id);
                 if (!last) continue;
+                const savedContext = last.diagnostics?.contentContext;
+                if (savedContext !== undefined && savedContext !== content) continue;
                 const holding = holdingScreenFollowUp(last, event.start);
                 const findings = contentFollowUps(last, now, event.start);
                 for (const finding of holding ? [...findings, holding] : findings) {
@@ -2736,6 +2745,7 @@ export class Runner {
             groupNames,
             eligibility,
             epgRows,
+            gridExpiresAt: epg.expiresAt,
           },
           config,
         );
@@ -2819,7 +2829,15 @@ export class Runner {
           failed: row.failed + lane.failed,
         };
       }
-      const blockedSoaks = this.blockedSoakStreams(channels, groupNames, eligibility, epgRows);
+      const soakGate = soakEligibility(
+        channels,
+        groupNames,
+        eligibility,
+        epgRows as never[],
+        new Date(),
+        epg.expiresAt,
+      );
+      const soakBacklog = this.summarizeSoakQueue(soakGate, counters);
       this.catalogueContext = {
         key: catalogueKey(),
         activityKey,
@@ -2834,7 +2852,7 @@ export class Runner {
         eligibleChannels,
         lanes,
         false,
-        blockedSoaks,
+        soakBacklog,
       );
     } catch (error) {
       this.catalogueContext = null;
@@ -3627,6 +3645,7 @@ export class Runner {
       groupNames: Map<number, string>;
       eligibility: Eligibility;
       epgRows: unknown[];
+      gridExpiresAt: number | null;
     },
     config: Config,
   ): Promise<{ soaked: number; drops: number }> {
@@ -3688,11 +3707,13 @@ export class Runner {
     // probing. A soak must not mistake their pregame placeholder (or missing
     // EPG) for evidence that the actual event feed drops. Re-evaluate at soak
     // time: probes may have taken long enough for the gate to change.
-    const blocked = this.blockedSoakStreams(
+    const soakGate = soakEligibility(
       context.channels,
       context.groupNames,
       context.eligibility,
-      context.epgRows,
+      context.epgRows as never[],
+      phaseStart,
+      context.gridExpiresAt,
     );
 
     // The rest before each soak comes out of the round, so it is counted in.
@@ -3733,9 +3754,13 @@ export class Runner {
         ) + cooldownMs;
     }
 
-    // Keep gated requests in the queue; they can run on a later pass when the
-    // event opens. This applies to manual requests too, including "soak now".
-    const due = requested.filter((row) => !blocked.has(row.streamId));
+    const contexts = new Map<number, { content: string | null; end: number }>();
+    const due = requested.filter((row) => {
+      const gate = soakGate.request(row);
+      if ('reason' in gate) return false;
+      contexts.set(row.streamId, gate);
+      return true;
+    });
     const asked = new Set(requested.map((row) => row.streamId));
     const wanted = due.map((row) => row.streamId);
     const deferVideo = (message: string) => {
@@ -3745,25 +3770,31 @@ export class Runner {
     const requestFor = new Map(due.map((row) => [row.streamId, row]));
     const plannedReasons = new Map<number, SoakReason>();
     const screening = new Set<number>();
-    const targeted = new Map<number, { reason: string; end: number }>();
+    const targeted = new Map<number, { reason: string; end: number; content: string | null }>();
     try {
       const now = phaseStart.getTime();
-      const programmes = currentProgrammes(context.epgRows as never[], phaseStart);
-      const eventWindows = new Map<number, ReturnType<typeof eventSoakWindow>>();
+      const eventWindows = new Map<
+        number,
+        ReturnType<typeof eventSoakWindow> & { content: string }
+      >();
       const managed = new Set<number>();
       for (const channel of context.managedChannels) {
         const groupName =
           channel.groupId === null ? undefined : context.groupNames.get(channel.groupId);
         const policy = context.eligibility.policyFor(channel.groupId, groupName);
-        if (channelIsAudioOnly(policy, channel)) continue;
+        const gate = soakGate.channel(channel.id);
+        if ('reason' in gate || channelIsAudioOnly(policy, channel)) continue;
         managed.add(channel.id);
-        const programme = programmes.get(channel.tvgId);
+        const programme = soakGate.programmes.get(channel.tvgId);
         if (!programme?.isLive) continue;
         const event = eventSoakWindow(
           programme,
           policy.mode === AFTER_EPG_START ? policy.graceMinutes : 0,
         );
-        if (event.start <= now && now < event.end) eventWindows.set(channel.id, event);
+        event.end = Math.min(event.end, gate.end);
+        event.screeningEnd = Math.min(event.screeningEnd, event.end);
+        if (event.start <= now && now < event.end)
+          eventWindows.set(channel.id, { ...event, content: eventContentContext(programme) });
       }
       if (windowOpen || eventWindows.size > 0) {
         const rows = store
@@ -3772,14 +3803,18 @@ export class Runner {
             (row) =>
               managed.has(row.channelId) &&
               !asked.has(row.streamId) &&
-              !blocked.has(row.streamId) &&
               (windowOpen || (row.slot <= 1 && eventWindows.has(row.channelId))),
           );
         const ids = [...new Set(rows.map((row) => row.streamId))];
         const previous = store.soakResults(ids, streamById);
         const candidates = rows.flatMap((row) => {
           const event = row.slot <= 1 ? eventWindows.get(row.channelId) : undefined;
-          const last = previous.get(row.streamId);
+          const gate = soakGate.channel(row.channelId);
+          if ('reason' in gate) return [];
+          const content = event?.content ?? gate.content;
+          const saved = previous.get(row.streamId);
+          const savedContext = saved?.diagnostics?.contentContext;
+          const last = savedContext === undefined || savedContext === content ? saved : undefined;
           const reason = targetedSoakReason(
             last,
             now,
@@ -3789,10 +3824,10 @@ export class Runner {
           );
           if (!reason) return [];
           const end = reason === EVENT_SOAK_REASON ? event?.screeningEnd : event?.end;
-          return [{ ...row, reason, end: end ?? Infinity, last }];
+          return [{ ...row, reason, end: end ?? gate.end, content, last }];
         });
         if (candidates.length && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
-          deferVideo('Live event video checks deferred outside the soak window.');
+          deferVideo('Automatic live event video checks are disabled outside the soak window.');
         } else if (candidates.length) {
           const video = store.verdicts(ids, streamById);
           const outliers = lowBitrateSoakCandidates(video);
@@ -3836,13 +3871,13 @@ export class Runner {
           .rows.filter(
             (row) =>
               !asked.has(row.streamId) &&
-              !blocked.has(row.streamId) &&
+              !('reason' in soakGate.channel(row.channelId)) &&
               (maxDepth === 0 || row.slot < maxDepth),
           );
         const now = Date.now();
         const lastSoaks = store.soakResults(catalogue.map((row) => row.streamId));
         const promotions = store.recentPrimaryChanges(now - 24 * 60 * 60_000);
-        const upcoming = nextProgrammeStarts(context.epgRows as never[], new Date(now)).nextLive;
+        const upcoming = soakGate.upcoming.nextLive;
         const live = new Map((context.channels ?? []).map((channel) => [channel.id, channel]));
         const records = store.stabilityRecords();
         const candidates = new Map<number, SoakCandidate>();
@@ -3889,7 +3924,13 @@ export class Runner {
           // one provider's streams and leave the other lanes empty.
           limit: fitting.length,
         });
-        for (const id of planned) plannedReasons.set(id, candidates.get(id)!.reason!);
+        for (const id of planned) {
+          const candidate = candidates.get(id)!;
+          const gate = soakGate.channel(candidate.channelId);
+          if ('reason' in gate) continue;
+          contexts.set(id, gate);
+          plannedReasons.set(id, candidate.reason!);
+        }
         wanted.push(...planned);
         for (const id of planned) {
           if (candidates.get(id)!.slot > 0) screening.add(id);
@@ -3945,7 +3986,10 @@ export class Runner {
     const drawSeq = new Map<number, number>();
     const seen = new Set<number>();
     let reservedVideo: number | undefined;
-    const activeTargets = new Map<number, { reason: string; end: number }>();
+    const activeTargets = new Map<
+      number,
+      { reason: string; end: number; content: string | null }
+    >();
     const jobs: ProbeJob[] = [];
     for (const { streamId, target } of schedule) {
       if (seen.has(streamId)) continue;
@@ -3960,8 +4004,9 @@ export class Runner {
       const duration =
         (target ? TARGETED_SOAK_SECONDS : (secondsFor.get(streamId) ?? soakSeconds)) * 1_000 +
         cooldownMs;
-      if (duration > budgetMs) continue;
-      if (target && (reservedVideo !== undefined || Date.now() + duration > target.end)) continue;
+      const contextEnd = target?.end ?? contexts.get(streamId)?.end ?? Infinity;
+      if (duration > budgetMs || Date.now() + duration > contextEnd) continue;
+      if (target && reservedVideo !== undefined) continue;
       const menu =
         logins.length > 0
           ? buildVariants(stream.url, logins)
@@ -4135,7 +4180,8 @@ export class Runner {
             const jobSeconds = secondsFor.get(job.streamId) ?? soakSeconds;
             const request = requestFor.get(job.streamId);
             const target = activeTargets.get(job.streamId);
-            const jobDeadline = Math.min(deadline, target?.end ?? Infinity);
+            const selected = target ?? contexts.get(job.streamId);
+            const jobDeadline = Math.min(deadline, selected?.end ?? Infinity);
             const reason =
               target?.reason ??
               (request?.reportedLoop
@@ -4315,6 +4361,7 @@ export class Runner {
                     drops: recordedDrops,
                     diagnostics: {
                       ...result.diagnostics,
+                      contentContext: selected?.content ?? null,
                       selection: { reason, scheduledSeconds: jobSeconds },
                     },
                   },
@@ -4323,6 +4370,10 @@ export class Runner {
                     ? undefined
                     : request,
                   streamById.get(job.streamId)?.streamHash,
+                  (channelId) => {
+                    const gate = soakGate.channel(channelId);
+                    return !('reason' in gate) && gate.content === (selected?.content ?? null);
+                  },
                 );
               }
             } catch (error) {
@@ -4380,44 +4431,30 @@ export class Runner {
     return { soaked: spent, drops };
   }
 
-  private blockedSoakStreams(
-    channels: Channel[],
-    groupNames: Map<number, string>,
-    eligibility: Eligibility,
-    epgRows: unknown[],
-  ): Set<number> {
-    const programmes = currentProgrammes(epgRows as never[]);
-    const blocked = new Set<number>();
-    for (const channel of channels) {
-      const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
-      if (eligibility.policyFor(channel.groupId, groupName).mode !== AFTER_EPG_START) continue;
-      if (
-        !eligibility.allows(channel.groupId, channel.tvgId, programmes, new Date(), groupName)
-          .allowed
-      ) {
-        for (const streamId of channel.streams) blocked.add(streamId);
-      }
-    }
-    return blocked;
-  }
-
-  /**
-   * How many queued soaks a pass could start now. See `RunSummary.soakBacklog`.
-   *
-   * Zero on any read failure. This only ever keeps the loop awake, and an
-   * unreadable queue is not a reason to stop the loop from sleeping -- the
-   * alternative is a worker spinning once a minute on a table it cannot read.
-   */
-  private drainableSoaks(blocked?: Set<number>): number {
+  private summarizeSoakQueue(
+    gate: ReturnType<typeof soakEligibility>,
+    counters: { nextEligibleAt: number | null },
+  ): number {
     try {
       const config = this.deps.config();
       const windowOpen = soakWindowOpen(config.PODIUM_SOAK_WINDOW);
-      if (!blocked || blocked.size === 0) {
-        const queue = this.deps.store.pendingSoakCount();
-        return queue.manual + queue.now + (windowOpen ? queue.sweep : 0);
-      }
       const rows = this.deps.store.pendingSoaks(SOAK_QUEUE_SCAN, { excludeSweep: !windowOpen });
-      return rows.filter((row) => !blocked.has(row.streamId)).length;
+      const holds: NonNullable<Progress['soakHolds']>['requests'] = [];
+      let held = 0;
+      const now = Date.now();
+      for (const row of rows) {
+        const verdict = gate.request(row);
+        if (!('reason' in verdict)) continue;
+        held += 1;
+        const retryAt = verdict.retryAt !== null && verdict.retryAt > now ? verdict.retryAt : null;
+        if (holds.length < 20)
+          holds.push({ streamId: row.streamId, reason: verdict.reason, retryAt });
+        if (retryAt !== null) {
+          counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, retryAt);
+        }
+      }
+      if (held > 0) this.emit({ soakHolds: { total: held, requests: holds } });
+      return rows.length - held;
     } catch {
       return 0;
     }
@@ -4925,7 +4962,7 @@ export class Runner {
     eligibleChannels: number,
     lanes: RunSummary['lanes'],
     paused: boolean,
-    blockedSoaks?: Set<number>,
+    soakBacklog = 0,
   ): RunSummary {
     this.deps.store.finishRun(runId, { ...counters, channels: eligibleChannels });
     const summary: RunSummary = {
@@ -4933,7 +4970,7 @@ export class Runner {
       elapsedMs: Date.now() - started,
       channels: eligibleChannels,
       ...counters,
-      soakBacklog: paused ? 0 : this.drainableSoaks(blockedSoaks),
+      soakBacklog,
       eligibleChannels,
       heldBack,
       lanes,

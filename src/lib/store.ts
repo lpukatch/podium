@@ -997,6 +997,10 @@ export interface Progress {
   soakDrops?: number;
   soakVideo?: { checked: number; suspected: number; incomplete: number };
   soakDeferred?: string;
+  soakHolds?: {
+    total: number;
+    requests: Array<{ streamId: number; reason: string; retryAt: number | null }>;
+  };
   dueAt: number | null;
   heldBack: Record<string, number>;
   lanes: Array<{
@@ -4177,7 +4181,14 @@ export class Store {
         const insert = this.sql(
           `INSERT INTO soak_requests (stream_id, channel_id, queued_at, source, seconds)
          VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(stream_id) DO UPDATE SET
+          ON CONFLICT(stream_id) DO UPDATE SET
+           channel_id = CASE
+             WHEN excluded.source = 'now' THEN excluded.channel_id
+             WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
+               THEN excluded.channel_id
+             WHEN excluded.source = 'manual' AND soak_requests.source IN ('manual', 'viewer_failure', 'sweep')
+               THEN excluded.channel_id
+             ELSE soak_requests.channel_id END,
            -- A stream already waiting keeps its place, but is promoted to the
            -- more urgent source and to whichever length was asked for last.
            -- Without this, "soak everything now" would silently do nothing on
@@ -4188,7 +4199,7 @@ export class Store {
                             THEN excluded.source
                           WHEN excluded.source = 'viewer_failure' AND soak_requests.source = 'sweep'
                             THEN excluded.source
-                          WHEN excluded.source = 'manual' AND soak_requests.source = 'viewer_failure'
+                           WHEN excluded.source = 'manual' AND soak_requests.source IN ('viewer_failure', 'sweep')
                             THEN excluded.source
                           ELSE soak_requests.source END,
            seconds = CASE WHEN excluded.source = 'diagnostic'
@@ -4434,13 +4445,14 @@ export class Store {
   markSoakRunning(request: StoredSoakRequest, running: boolean): void {
     this.sql(
       `UPDATE soak_requests SET started_at = ?
-        WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ?`,
+         WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?`,
     ).run(
       running ? Date.now() : null,
       request.streamId,
       request.queuedAt,
       request.source,
       request.seconds,
+      request.channelId,
     );
   }
 
@@ -4605,8 +4617,11 @@ export class Store {
     let holdingReferenceId: number | undefined;
     if (streamHash && observation) {
       const row = this.sql(
-        'SELECT content_evidence FROM soak_results WHERE stream_id = ? AND video_identity = ?',
-      ).get(streamId, streamHash) as { content_evidence: string | null } | undefined;
+        `SELECT content_evidence FROM soak_results WHERE stream_id = ? AND video_identity = ?
+         AND json_extract(diagnostics, '$.contentContext') IS ?`,
+      ).get(streamId, streamHash, result.diagnostics?.contentContext ?? null) as
+        | { content_evidence: string | null }
+        | undefined;
       content = observeSoakContent(
         row?.content_evidence
           ? (JSON.parse(row.content_evidence) as SoakContentEvidence)
@@ -4647,11 +4662,15 @@ export class Store {
          holding_reference_id = excluded.holding_reference_id,
          video_evidence = CASE
            WHEN excluded.video_evidence IS NOT NULL THEN excluded.video_evidence
-           WHEN excluded.video_identity = soak_results.video_identity THEN soak_results.video_evidence
+           WHEN excluded.video_identity = soak_results.video_identity AND
+             json_extract(excluded.diagnostics, '$.contentContext') IS json_extract(soak_results.diagnostics, '$.contentContext')
+             THEN soak_results.video_evidence
          END,
          content_evidence = CASE
            WHEN excluded.content_evidence IS NOT NULL THEN excluded.content_evidence
-           WHEN excluded.video_identity = soak_results.video_identity THEN soak_results.content_evidence
+           WHEN excluded.video_identity = soak_results.video_identity AND
+             json_extract(excluded.diagnostics, '$.contentContext') IS json_extract(soak_results.diagnostics, '$.contentContext')
+             THEN soak_results.content_evidence
          END`,
     ).run(
       streamId,
@@ -4675,6 +4694,7 @@ export class Store {
     result: SoakResult,
     request: StoredSoakRequest | undefined,
     streamHash?: string,
+    reportMatches: (channelId: number) => boolean = () => true,
   ): void {
     this.db
       .transaction(() => {
@@ -4682,13 +4702,27 @@ export class Store {
         if (!request) return;
         const spent = this.sql(
           `DELETE FROM soak_requests
-          WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ?`,
-        ).run(streamId, request.queuedAt, request.source, request.seconds);
+          WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?`,
+        ).run(streamId, request.queuedAt, request.source, request.seconds, request.channelId);
         if (!spent.changes) return;
         const summary = this.soakResults([streamId]).get(streamId)!;
         // Resolve reference matches live so disable/delete also removes them from view.
         const { holdingScreenMatch: _match, ...reportResult } = summary;
         const observation = result.contentObservation;
+        const pending = this.sql(
+          `SELECT channel_id AS channelId, symptom FROM playback_reports
+           WHERE stream_id = ? AND result IS NULL AND cancelled = 0 ORDER BY reported_at, id`,
+        ).all(streamId) as Array<{ channelId: number; symptom: PlaybackReport['symptom'] }>;
+        const eligibleChannels = new Set(
+          pending
+            .filter((report) => reportMatches(report.channelId))
+            .map((report) => report.channelId),
+        );
+        const waiting = pending.find(
+          (report) =>
+            !eligibleChannels.has(report.channelId) && queuesPlaybackDiagnostic(report.symptom),
+        );
+        const channelsJson = JSON.stringify([...eligibleChannels]);
         if (
           streamHash &&
           !result.stopped &&
@@ -4700,12 +4734,14 @@ export class Store {
           if (fingerprint) {
             this.sql(
               `UPDATE playback_reports SET holding_sample = ?, holding_sample_at = ?
-               WHERE stream_id = ? AND symptom = 'holding_screen' AND result IS NULL
-                 AND cancelled = 0 AND reported_at BETWEEN ? AND ?`,
+                WHERE stream_id = ? AND symptom = 'holding_screen' AND result IS NULL
+                  AND channel_id IN (SELECT value FROM json_each(?))
+                  AND cancelled = 0 AND reported_at BETWEEN ? AND ?`,
             ).run(
               JSON.stringify({ fingerprint, streamHash } satisfies StagedHoldingSample),
               observation.endedAt,
               streamId,
+              channelsJson,
               observation.startedAt - HOLDING_SAMPLE_TTL_MS,
               observation.startedAt,
             );
@@ -4714,8 +4750,15 @@ export class Store {
         this.sql(
           `UPDATE playback_reports SET result = ?
          WHERE stream_id = ? AND result IS NULL AND cancelled = 0
+           AND channel_id IN (SELECT value FROM json_each(?))
            AND symptom NOT IN ('wrong_content', 'incorrect_content_finding')`,
-        ).run(JSON.stringify(reportResult), streamId);
+        ).run(JSON.stringify(reportResult), streamId, channelsJson);
+        if (waiting) {
+          this.queueSoaks(
+            [{ streamId, channelId: waiting.channelId, seconds: TARGETED_SOAK_SECONDS }],
+            'diagnostic',
+          );
+        }
       })
       .immediate();
   }

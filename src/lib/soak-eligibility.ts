@@ -1,0 +1,109 @@
+import type { Channel } from './dispatcharr';
+import {
+  AFTER_EPG_START,
+  currentProgrammes,
+  describeVerdict,
+  type Eligibility,
+  NEVER,
+  nextProgrammeStarts,
+  type Programme,
+} from './eligibility';
+import type { StoredSoakRequest } from './store';
+
+export interface SoakHold {
+  reason: string;
+  retryAt: number | null;
+}
+
+interface SoakContext {
+  /** The content ledger must start over when the programme changes. */
+  content: string | null;
+  end: number;
+}
+
+export function eventContentContext(programme: Programme): string {
+  return JSON.stringify([programme.tvgId, programme.start.getTime()]);
+}
+
+export function soakEligibility(
+  channels: Channel[],
+  groupNames: Map<number, string>,
+  eligibility: Eligibility,
+  epgRows: Parameters<typeof currentProgrammes>[0],
+  now: Date,
+  gridExpiresAt: number | null,
+) {
+  const programmes = currentProgrammes(epgRows, now);
+  const upcoming = nextProgrammeStarts(epgRows, now);
+  const byChannel = new Map<number, SoakContext | SoakHold>();
+  const byStream = new Map<number, SoakContext | SoakHold>();
+  const linear = { content: null, end: Infinity };
+  for (const channel of channels) {
+    const groupName = groupNames.get(channel.groupId ?? -1);
+    const policy = eligibility.policyFor(channel.groupId, groupName);
+    if (policy.mode === NEVER || (channel.hidden_from_output && policy.mode !== AFTER_EPG_START))
+      continue;
+
+    const programme = programmes.get(channel.tvgId);
+    let context: SoakContext | SoakHold = programme?.isLive
+      ? { content: eventContentContext(programme), end: programme.end.getTime() }
+      : linear;
+    if (policy.mode === AFTER_EPG_START) {
+      const verdict = eligibility.allows(
+        channel.groupId,
+        channel.tvgId,
+        programmes,
+        now,
+        groupName,
+        upcoming,
+      );
+      if (!verdict.allowed) {
+        context = {
+          reason: describeVerdict(verdict),
+          retryAt: verdict.eligibleAt ?? gridExpiresAt,
+        };
+      } else {
+        context = {
+          content: eventContentContext(programme!),
+          end: Math.min(
+            programme!.end.getTime(),
+            programme!.start.getTime() + policy.windowMinutes * 60_000,
+          ),
+        };
+      }
+    }
+    byChannel.set(channel.id, context);
+    for (const id of channel.streams) {
+      const previous = byStream.get(id);
+      if ('reason' in context) {
+        if (
+          previous &&
+          (!('reason' in previous) ||
+            (previous.retryAt ?? Infinity) <= (context.retryAt ?? Infinity))
+        )
+          continue;
+      } else if (
+        channel.hidden_from_output ||
+        (previous && 'content' in previous && previous.end >= context.end)
+      ) {
+        continue;
+      }
+      byStream.set(id, context);
+    }
+  }
+  return {
+    programmes,
+    upcoming,
+    channel: (id: number) => byChannel.get(id) ?? linear,
+    request(row: StoredSoakRequest) {
+      // A channel request or playback report must wait for that channel.
+      // A stream request or catalogue sweep can use any eligible attachment.
+      const scoped = row.source === 'manual' || row.source === 'diagnostic';
+      return (
+        (scoped && row.channelId !== null ? byChannel.get(row.channelId) : undefined) ??
+        byStream.get(row.streamId) ??
+        linear
+      );
+    },
+  };
+}
