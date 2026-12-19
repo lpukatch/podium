@@ -15,7 +15,23 @@ export interface ContentFinding {
   referenceMatch?: true;
 }
 
+export interface ContentOrderDecision {
+  kind: 'loop' | 'freeze';
+  demotedId: number;
+  preferredId: number;
+  expiresAt: number;
+}
+
+export function describeContentOrder(
+  decision: ContentOrderDecision,
+  label: (id: number) => string,
+) {
+  return `${label(decision.preferredId)} preferred ahead of ${label(decision.demotedId)} because independent checks confirmed a video ${decision.kind}.`;
+}
+
 export const CONTENT_RANKING_NOTE = 'Content checks are advisory. No ranking penalty is applied.';
+export const CONTENT_ORDERING_NOTE =
+  'Podium can prefer a playable backup when independent video checks confirm a fault on this channel.';
 export const CONTENT_QUEUE_NOTE =
   'Rechecks wait for spare provider capacity, an available video sampler, and no active viewers. Pre-event holds can delay automatic checks until the event starts or the scheduled soak window.';
 

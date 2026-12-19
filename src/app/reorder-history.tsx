@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { describeContentOrder } from '@/lib/content-display';
 import type { ReorderCause, ReorderHistoryEntry } from '@/lib/reorder-history';
 import { FailoverExplanation, PrimaryExplanation, WhyThisOrder } from './ranking-explanation';
 
@@ -41,6 +42,7 @@ function HistoryOrder({
 }
 
 function HistoryReason({ cause, label }: { cause: ReorderCause; label: (id: number) => string }) {
+  if (cause.kind === 'content') return <p>{describeContentOrder(cause.decision, label)}</p>;
   if (cause.kind === 'primary')
     return <PrimaryExplanation decision={cause.decision} label={label} />;
   if (cause.kind === 'failover') {

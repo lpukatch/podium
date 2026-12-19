@@ -4675,7 +4675,10 @@ export class Store {
       }
     }
     if (!contentScope || !streamHash || holdingReferenceId !== undefined) {
-      this.sql('DELETE FROM scoped_content_evidence WHERE stream_id = ?').run(streamId);
+      this.sql('DELETE FROM scoped_content_evidence WHERE stream_id = ? AND observed_at <= ?').run(
+        streamId,
+        observation?.endedAt ?? completedAt,
+      );
     } else if (observation) {
       const row = this.sql(
         'SELECT evidence FROM scoped_content_evidence WHERE stream_id = ? AND stream_hash = ? AND scope = ?',
@@ -4687,7 +4690,8 @@ export class Store {
           `INSERT INTO scoped_content_evidence (stream_id, stream_hash, scope, observed_at, evidence)
            VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(stream_id) DO UPDATE SET stream_hash = excluded.stream_hash,
-             scope = excluded.scope, observed_at = excluded.observed_at, evidence = excluded.evidence`,
+             scope = excluded.scope, observed_at = excluded.observed_at, evidence = excluded.evidence
+           WHERE excluded.observed_at > scoped_content_evidence.observed_at`,
         ).run(streamId, streamHash, contentScope, scoped.endedAt, JSON.stringify(scoped));
       }
     }
@@ -4834,11 +4838,17 @@ export class Store {
     ).run(streamId, checkedAt, streamHash, scope);
   }
 
-  contentPublicationIds(source: string, since: number | null): number[] {
+  contentPublicationIds(
+    source: string,
+    since: number | null,
+    after: number,
+    limit: number,
+  ): number[] {
     const rows = this.sql(
-      `SELECT stream_id FROM published_content_stats WHERE source = ?
-       UNION SELECT stream_id FROM scoped_content_evidence WHERE observed_at > ?`,
-    ).all(source, since) as Array<{ stream_id: number }>;
+      `SELECT stream_id FROM published_content_stats WHERE source = ? AND stream_id > ?
+       UNION SELECT stream_id FROM scoped_content_evidence WHERE observed_at > ? AND stream_id > ?
+       ORDER BY stream_id LIMIT ?`,
+    ).all(source, after, since, after, limit) as Array<{ stream_id: number }>;
     return rows.map((row) => row.stream_id);
   }
 
@@ -4882,11 +4892,11 @@ export class Store {
   soakResults(
     streamIds: number[],
     identities?: ReadonlyMap<number, { streamHash: string }>,
-    options: { includeLegacy?: boolean } = {},
+    options: { includeLegacy?: boolean; now?: number } = {},
   ): Map<number, StoredSoakResult> {
     const out = new Map<number, StoredSoakResult>();
     if (streamIds.length === 0) return out;
-    const now = Date.now();
+    const now = options.now ?? Date.now();
     for (let i = 0; i < streamIds.length; i += 400) {
       const chunk = streamIds.slice(i, i + 400);
       const holes = chunk.map(() => '?').join(',');
@@ -5168,6 +5178,22 @@ export class Store {
       REORDER_HISTORY_PER_CHANNEL,
     ) as ReorderHistoryRow[];
     return rows.map(reorderHistoryEntry);
+  }
+
+  latestReorderForChannel(channelId: number, channelKey: string): ReorderHistoryEntry | null {
+    const row = this.sql(
+      `SELECT id, source, written_at, before_order, after_order, cause, restored_at
+       FROM reorder_history WHERE channel_id = ? AND channel_key = ? ORDER BY id DESC LIMIT 1`,
+    ).get(channelId, channelKey) as ReorderHistoryRow | undefined;
+    return row ? reorderHistoryEntry(row) : null;
+  }
+
+  resolveContentReorder(channelId: number, id: number): void {
+    this.sql(
+      `UPDATE reorder_history SET cause = json_set(cause, '$.resolved', json('true'))
+       WHERE channel_id = ? AND id = ? AND json_extract(cause, '$.kind') = 'content'
+         AND restored_at IS NULL`,
+    ).run(channelId, id);
   }
 
   /** Latest change of primary per channel, ignoring reorders of backups. */

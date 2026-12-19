@@ -331,6 +331,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     const live = currentConfig();
     if (!live.hasCredentials || live.PODIUM_DRY_RUN || !live.PODIUM_WRITE_STATS) return;
     const enabled = live.PODIUM_PUBLISH_CONTENT_STATS;
+    const eligibility = rules.get().eligibility;
     const canWrite = () => {
       if (!holding || stopping) return false;
       const current = currentConfig();
@@ -339,14 +340,15 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
         !current.PODIUM_DRY_RUN &&
         current.PODIUM_WRITE_STATS &&
         current.DISPATCHARR_URL === live.DISPATCHARR_URL &&
-        current.PODIUM_PUBLISH_CONTENT_STATS === enabled
+        current.PODIUM_PUBLISH_CONTENT_STATS === enabled &&
+        (!enabled || rules.get().eligibility === eligibility)
       );
     };
     publishingContent = publishContentStats(
       () => sessionClient(live),
       store,
       live.DISPATCHARR_URL,
-      rules.get().eligibility,
+      eligibility,
       enabled,
       canWrite,
       log,

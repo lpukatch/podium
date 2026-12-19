@@ -95,6 +95,7 @@ export const configSchema = z.object({
    */
   PODIUM_WRITE_STATS: bool(true),
   PODIUM_PUBLISH_CONTENT_STATS: bool(false),
+  PODIUM_DEMOTE_CONTENT_FAULTS: bool(false),
 
   /**
    * Whether a reorder drops streams the rule does not claim.

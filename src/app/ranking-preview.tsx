@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import { describeContentOrder } from '@/lib/content-display';
 import type { RankingSimulation, SimulationSide } from '@/lib/ranking-simulator';
 import {
   eligibilityProblems,
@@ -84,7 +85,10 @@ function OrderDetails({
           ))}
         </ul>
       )}
-      {side.primary && <PrimaryExplanation decision={side.primary} label={label} />}
+      {side.content && <p>{describeContentOrder(side.content, label)}</p>}
+      {side.primary && !side.content && (
+        <PrimaryExplanation decision={side.primary} label={label} />
+      )}
       {side.failover && <FailoverExplanation moves={side.failover} label={label} />}
       {ranking && <WhyThisOrder ranking={ranking} label={label} />}
     </div>

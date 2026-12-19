@@ -1,14 +1,20 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { loadConfig } from './config';
 import { intentionalLoopKey } from './content-display';
+import { contentOrderPolicy } from './content-order';
 import { publishContentStats, publishProbeStats } from './content-publication';
-import { contentScopes } from './content-stats';
-import type { Channel } from './dispatcharr';
+import { contentScopes, contentStats, UNKNOWN_CONTENT } from './content-stats';
+import type { Channel, DispatcharrClient, Stream } from './dispatcharr';
 import { AFTER_EPG_START, ASSIGNED, DEFAULT_POLICY, Eligibility } from './eligibility';
-import type { SoakResult } from './probe';
+import type { ProbeResult, SoakResult } from './probe';
+import { simulateRanking } from './ranking-simulator';
 import { reorderChannelKey } from './reorder-history';
+import { RulesSource } from './rules-source';
+import { Runner } from './runner';
+import { DEFAULT_STRATEGY, explainRanking, type RankEntry, type RankStrategy } from './scoring';
 import {
   observeSoakContent,
   type SoakContentEvidence,
@@ -112,6 +118,7 @@ describe('global content stats', () => {
     const client = {
       channels: vi.fn(async () => channels),
       groups: vi.fn(async () => []),
+      epgWindow: vi.fn(async () => []),
       streamStats: vi.fn(async () => ({ streamHash: hash, stats })),
       setStreamStats: vi.fn(async (_id: number, next: Record<string, unknown>) => {
         stats = next;
@@ -147,6 +154,8 @@ describe('global content stats', () => {
       await sync();
       expect(stats).toEqual({
         ...technical,
+        content_evidence_version: 1,
+        content_stream_hash: stream.streamHash,
         content_fault: 1,
         content_observed_at_ms: BASE + 14 * MINUTE,
         content_expires_at_ms: BASE + 44 * MINUTE,
@@ -233,9 +242,7 @@ describe('global content stats', () => {
       await sync();
       expect(stats).toEqual({
         ...technical,
-        content_fault: null,
-        content_observed_at_ms: null,
-        content_expires_at_ms: null,
+        ...UNKNOWN_CONTENT,
       });
 
       soak(98, MOVING);
@@ -247,6 +254,259 @@ describe('global content stats', () => {
       expect(stats.content_fault).toBe(0);
       await sync(false);
       expect(stats.content_fault).toBeNull();
+      await sync();
+      expect(stats.content_fault).toBe(0);
+      now.mockReturnValue(BASE + 128 * MINUTE);
+      await publishProbeStats(client, store, source, stream.id, hash, technical);
+      expect(stats).toEqual({ ...technical, ...UNKNOWN_CONTENT });
+    } finally {
+      now.mockRestore();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes only fresh evidence with a matching identity envelope', () => {
+    const evidence = record([sample(Array(40).fill(85), 2), sample(Array(40).fill(85), 8)]);
+    const at = BASE + 8 * MINUTE;
+    const summary = summarizeSoakContent(evidence, at);
+    expect(contentStats(summary, at, 'current')).toMatchObject({
+      content_evidence_version: 1,
+      content_stream_hash: 'current',
+      content_fault: 1,
+    });
+    expect(contentStats(summary, at, '')).toEqual(UNKNOWN_CONTENT);
+    expect(contentStats(summary, at - 1, 'current')).toEqual(UNKNOWN_CONTENT);
+    expect(contentStats(summary, at + 30 * MINUTE, 'current')).toEqual(UNKNOWN_CONTENT);
+    expect(contentStats(summary, at, 'current').content_observed_at_ms).toBe(at);
+  });
+});
+
+describe('local content ordering', () => {
+  it('scopes confirmed faults and uses the same decision in a dry run and a worker write', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'podium-local-content-'));
+    const config = loadConfig({
+      PODIUM_DATA_DIR: dir,
+      DISPATCHARR_URL: 'http://dispatcharr.test',
+      PODIUM_DEMOTE_CONTENT_FAULTS: 'true',
+    });
+    const source = config.DISPATCHARR_URL;
+    const file = join(dir, 'test.db');
+    let store = new Store(file);
+    const now = vi.spyOn(Date, 'now');
+    const channel: Channel = {
+      id: 10,
+      uuid: 'linear',
+      name: 'Test',
+      tvgId: 'linear.tv',
+      streams: [4, 5],
+      groupId: 1,
+      isRadio: false,
+    };
+    const streams = new Map<number, Stream>(
+      [4, 5].map((id) => [
+        id,
+        {
+          id,
+          streamHash: `stream-${id}`,
+          name: `Stream ${id}`,
+          url: '',
+          providerId: id,
+          currentViewers: 0,
+          groupId: null,
+        },
+      ]),
+    );
+    const streamHash = (id: number) => streams.get(id)!.streamHash;
+    const entries: RankEntry[] = [4, 5].map((streamId) => ({
+      streamId,
+      providerId: streamId,
+      stepOrder: 0,
+      result: {
+        alive: true,
+        black: false,
+        width: 1920,
+        height: 1080,
+        fps: 50,
+        bitrateKbps: streamId === 4 ? 8000 : 4000,
+      } as ProbeResult,
+    }));
+    const strategy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      primaryRetention: { enabled: true, improvementPercent: 40, observations: 3 },
+    };
+    const ranking = explainRanking(entries, strategy);
+    const eligibility = new Eligibility(
+      new Map([
+        [1, { ...DEFAULT_POLICY, mode: ASSIGNED }],
+        [2, { ...DEFAULT_POLICY, mode: AFTER_EPG_START }],
+      ]),
+    );
+    const event = { ...channel, id: 20, uuid: 'event', tvgId: 'event.tv', groupId: 2 };
+    const guide = [
+      {
+        tvg_id: event.tvgId,
+        title: 'Live event',
+        start_time: new Date(BASE).toISOString(),
+        end_time: new Date(BASE + 60 * MINUTE).toISOString(),
+        is_live: true,
+      },
+    ];
+    const inspect = (context = channel, identities = streams) =>
+      contentOrderPolicy({
+        source,
+        channel: context,
+        eligibility,
+        identities,
+        store,
+        guide,
+        enabled: true,
+        now: Date.now(),
+      }).apply([4, 5], ranking);
+    const recordSoak = (minute: number, id = 4, frames = Array<number>(40).fill(85)) => {
+      now.mockReturnValue(BASE + minute * MINUTE);
+      store.finishSoak(
+        id,
+        {
+          heldMs: 40_000,
+          drops: 0,
+          failedDials: 0,
+          unreachable: false,
+          stopped: false,
+          legs: [],
+          contentObservation: sample(frames, minute),
+        },
+        undefined,
+        streamHash(id),
+      );
+    };
+    const rulesPath = join(dir, 'rules.json');
+    writeFileSync(rulesPath, JSON.stringify({ groups: { 1: ASSIGNED } }));
+    const rules = new RulesSource(rulesPath);
+    let live = channel;
+    const write = vi.fn(async (_: number, streams: number[]) => {
+      live = { ...live, streams };
+    });
+    const readStats = vi.fn(async (id: number) => ({ streamHash: streamHash(id), stats: {} }));
+    const client = {
+      channel: async () => live,
+      epgWindow: async () => guide,
+      streamStats: readStats,
+      setStreamOrder: write,
+    } as unknown as DispatcharrClient;
+    const run = async (dryRun: boolean, enabled = true) => {
+      const runner = new Runner({
+        config: () => ({
+          ...config,
+          PODIUM_DRY_RUN: dryRun,
+          PODIUM_DEMOTE_CONTENT_FAULTS: enabled,
+        }),
+        store,
+        rules,
+      });
+      const log = vi.fn();
+      // biome-ignore lint/complexity/useLiteralKeys: Exercise the private final worker stage.
+      await runner['reorder'](
+        client,
+        channel.id,
+        entries,
+        { reordered: 0, unchanged: 0, assigned: 0, removed: 0 },
+        log,
+        live.streams,
+        strategy,
+        { channel: live, channelName: channel.name, byId: streams, providerNames: new Map() },
+      );
+      expect(log.mock.calls.flat()).not.toEqual(
+        expect.arrayContaining([expect.stringContaining('reorder failed')]),
+      );
+      return log;
+    };
+    try {
+      recordSoak(2);
+      expect(inspect().decision).toBeUndefined();
+      recordSoak(8);
+      expect(inspect()).toMatchObject({ order: [5, 4], decision: { kind: 'freeze' } });
+      expect(inspect(event).decision).toBeUndefined();
+      expect(inspect({ ...channel, isRadio: true }).decision).toBeUndefined();
+      expect(inspect(channel, new Map([[5, streams.get(5)!]])).decision).toBeUndefined();
+      const channelKey = reorderChannelKey(source, channel.uuid);
+      store.updateAttentionHold(channelKey, 'freeze', null);
+      expect(inspect().decision).toBeUndefined();
+      store.updateAttentionHold(channelKey, 'freeze', undefined);
+      for (const { streamId, result } of entries) store.put(streamId, streamHash(streamId), result);
+      const preview = simulateRanking(
+        {
+          channels: [channel, event],
+          streams: [...streams.values()],
+          providers: [],
+          groups: [],
+          fetchedAt: Date.now(),
+        },
+        store,
+        { ...config, PODIUM_DEMOTE_CONTENT_FAULTS: false },
+        { groups: { 1: ASSIGNED, 2: AFTER_EPG_START } },
+        { groups: { 1: ASSIGNED, 2: AFTER_EPG_START } },
+        { proposedConfig: config, guide },
+      );
+      expect(preview.channels).toMatchObject([
+        {
+          id: channel.id,
+          before: { order: [4, 5] },
+          after: { order: [5, 4], content: inspect().decision },
+        },
+      ]);
+      const dryLog = await run(true);
+      expect(dryLog).toHaveBeenCalledWith(
+        expect.stringMatching(/dry-run.*5,4.*confirmed a video freeze/),
+      );
+      expect(write).not.toHaveBeenCalled();
+      const lock = store.tryChannelOrderLock(channel.id)!;
+      try {
+        await run(false);
+        expect(write).not.toHaveBeenCalled();
+      } finally {
+        lock.release();
+      }
+      await run(false);
+      expect(write).toHaveBeenLastCalledWith(channel.id, [5, 4]);
+      expect(store.reorderHistory(channel.id)[0]?.cause?.kind).toBe('content');
+
+      // One clean sample does not undo a verified fault. A second does, even
+      // after restart and with primary retention enabled.
+      recordSoak(14, 4, MOVING);
+      await run(false);
+      expect(write).toHaveBeenCalledTimes(1);
+      store.close();
+      store = new Store(file);
+      recordSoak(20, 4, MOVING);
+      await run(false);
+      expect(write).toHaveBeenLastCalledWith(channel.id, [4, 5]);
+
+      recordSoak(26);
+      recordSoak(32);
+      await run(false);
+      expect(write).toHaveBeenLastCalledWith(channel.id, [5, 4]);
+      await run(false, false);
+      expect(write).toHaveBeenLastCalledWith(channel.id, [4, 5]);
+
+      write.mockClear();
+      readStats.mockImplementationOnce(async () => ({ streamHash: 'reused', stats: {} }));
+      await run(false);
+      expect(write).not.toHaveBeenCalled();
+      readStats.mockImplementationOnce(async (id) => {
+        now.mockReturnValue(BASE + 62 * MINUTE);
+        return { streamHash: streamHash(id), stats: {} };
+      });
+      await run(false);
+      expect(write).not.toHaveBeenCalled();
+
+      recordSoak(68);
+      recordSoak(69, 5);
+      recordSoak(74);
+      recordSoak(75, 5);
+      expect(inspect()).toEqual({ order: [4, 5], decision: undefined });
+      await run(false);
+      expect(write).not.toHaveBeenCalled();
     } finally {
       now.mockRestore();
       store.close();

@@ -357,6 +357,14 @@ export const FIELDS: FieldSpec[] = [
     int: true,
   },
   {
+    key: 'PODIUM_DEMOTE_CONTENT_FAULTS',
+    kind: 'boolean',
+    label: 'Demote confirmed video faults',
+    help: 'Prefer a playable backup on Podium-managed channels when independent checks confirm a video loop or freeze. Off by default.',
+    section: 'behaviour',
+    group: 'channel-changes',
+  },
+  {
     key: 'PODIUM_WRITE_STATS',
     kind: 'boolean',
     label: 'Publish stats to Dispatcharr',

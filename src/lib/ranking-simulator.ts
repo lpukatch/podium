@@ -1,4 +1,6 @@
 import type { Config } from './config';
+import type { ContentOrderDecision } from './content-display';
+import { contentOrderPolicy } from './content-order';
 import type { Channel } from './dispatcharr';
 import {
   AFTER_EPG_START,
@@ -6,6 +8,7 @@ import {
   channelIsAudioOnly,
   compileGlob,
   Eligibility,
+  type EpgRow,
   NEVER,
   parseGroupPatterns,
   parsePolicies,
@@ -47,6 +50,7 @@ export interface SimulationSide {
   afterKickoff: boolean;
   failover?: FailoverMove[];
   primary?: PrimaryDecision;
+  content?: ContentOrderDecision;
 }
 
 export interface SimulationChannel {
@@ -92,10 +96,12 @@ export function simulateRanking(
     scope,
     now = Date.now(),
     proposedConfig = config,
+    guide = null,
   }: {
     scope?: SimulationScope;
     now?: number;
     proposedConfig?: Config;
+    guide?: EpgRow[] | null;
   } = {},
 ): RankingSimulation {
   const providers = new Map(snapshot.providers.map((provider) => [provider.id, provider.name]));
@@ -268,10 +274,21 @@ export function simulateRanking(
     const ordered = removal
       ? dropDeadStreams(composed, byId, removal, store.deadStreaks(composed), alive)
       : { order: composed };
+    const content = contentOrderPolicy({
+      source: cfg.DISPATCHARR_URL,
+      channel,
+      eligibility: view.policy,
+      groupName,
+      identities: byId,
+      store,
+      guide,
+      enabled: cfg.PODIUM_DEMOTE_CONTENT_FAULTS,
+      now,
+    });
     const retention = strategy.primaryRetention?.enabled
       ? planPrimary(
           ordered.order,
-          channel.streams,
+          content.baseline,
           ranking,
           strategy,
           entries,
@@ -283,12 +300,8 @@ export function simulateRanking(
           store.primaryState(channel.id),
         )
       : undefined;
-    const { order, moves } = diversifyBackups(
-      retention?.order ?? ordered.order,
-      ranking,
-      strategy,
-      audioOnly,
-    );
+    const adjusted = content.apply(retention?.order ?? ordered.order, ranking);
+    const { order, moves } = diversifyBackups(adjusted.order, ranking, strategy, audioOnly);
     return {
       ...base,
       status: 'ranked',
@@ -296,6 +309,7 @@ export function simulateRanking(
       ranking,
       ...(retention?.decision ? { primary: retention.decision } : {}),
       ...(moves.length > 0 ? { failover: moves } : {}),
+      ...(adjusted.decision ? { content: adjusted.decision } : {}),
       eligibleFallbacks: order.slice(1).filter((id) => eligible.has(id)),
     };
   }

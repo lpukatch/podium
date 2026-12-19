@@ -33,6 +33,7 @@ export interface AttentionFinding {
   evidence: string;
   nextEventAt?: number;
   hidden?: { until: number | null };
+  contentOrdering?: boolean;
   content?: ContentFinding & {
     streamId: number;
     stream: string;
