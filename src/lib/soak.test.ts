@@ -11,7 +11,7 @@
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { soakStream } from './probe';
 import { SOAK_AUDIO_FILTER } from './soak-audio';
 
@@ -83,6 +83,14 @@ describe('soakStream', () => {
 
   afterAll(() => {
     if (dir) rmSync(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    vi.spyOn(process, 'availableMemory').mockReturnValue(1024 * 1024 * 1024);
+  });
+
+  afterEach(() => {
+    vi.mocked(process.availableMemory).mockRestore();
   });
 
   it.runIf(usable)('reports no drops when the connection serves its whole budget', async () => {
@@ -213,6 +221,56 @@ describe('soakStream', () => {
       },
     });
     expect(result.legs).toHaveLength(1);
+  });
+
+  it.runIf(usable).each([
+    ['decode_budget', 7680, 4320, 1024],
+    ['memory_pressure', 3840, 2160, 256],
+  ] as const)(
+    'keeps the transport and audio when video is deferred: %s',
+    async (reason, width, height, freeMiB) => {
+      vi.mocked(process.availableMemory).mockReturnValue(freeMiB * 1024 * 1024);
+      const result = await soakStream(URL_, {
+        seconds: 3,
+        ffmpegPath: recordsArgs,
+        sampleVideo: { width, height },
+        audioTrack: 0,
+      });
+      const args = readFileSync(argsFile, 'utf8').split('\n');
+      expect(args).toContain('0:a:0');
+      expect(args).not.toContain('pipe:3');
+      expect(args).not.toContain('-max_pixels:v');
+      expect(result).toMatchObject({
+        drops: 0,
+        failedDials: 0,
+        diagnostics: { videoCoverage: { reason, usableFrames: 0 } },
+      });
+    },
+  );
+
+  it.runIf(usable)('does not count a decoder size rejection after progress as a drop', async () => {
+    const ffmpeg = stub('pixel-limit', [
+      'for arg in "$@"; do',
+      '  if [ "$arg" = -max_pixels:v ]; then',
+      "    printf 'out_time_us=3000000\\n' >&1",
+      "    printf 'Picture size 7680x4320 exceeds specified max pixel count 9437184\\n' >&2",
+      '    exit 1',
+      '  fi',
+      'done',
+      'exec sleep 60',
+    ]);
+    const result = await soakStream(URL_, {
+      seconds: 3,
+      ffmpegPath: ffmpeg,
+      sampleVideo: { width: 3840, height: 2160 },
+      backoffMs: [0],
+    });
+    expect(result.legs).toHaveLength(1);
+    expect(result).toMatchObject({
+      drops: 0,
+      failedDials: 0,
+      diagnostics: { videoCoverage: { reason: 'decode_budget' } },
+    });
   });
 
   it
@@ -591,6 +649,8 @@ describe('soakStream', () => {
     const args = readFileSync(argsFile, 'utf8').split('\n');
     expect(args[args.indexOf('-f') + 1]).toBe('null');
     expect(args).not.toContain('mpegts');
+    expect(args).not.toContain('-max_pixels:v');
+    expect(args).not.toContain('pipe:3');
     expect(args.some((arg) => arg.startsWith('0:a:'))).toBe(false);
     expect(args).not.toContain(SOAK_AUDIO_FILTER);
   });
