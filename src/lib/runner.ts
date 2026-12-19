@@ -4070,249 +4070,252 @@ export class Runner {
         staggerMs: config.PODIUM_LANE_STAGGER_MS,
         log,
         probe: async (job) => {
-          const skipped: SoakResult = {
-            legs: [],
-            heldMs: 0,
-            drops: 0,
-            failedDials: 0,
-            unreachable: false,
-            stopped: true,
-          };
-          // An account that has been closing soaks as fast as Podium opens
-          // them gets no more this pass. The request stays queued.
-          if (kicks.tripped(job.providerId)) return skipped;
-
-          // Re-checked per job rather than only up front: the queue was sized
-          // against an estimate, and a soak that would cross the deadline is
-          // better skipped than truncated into a leg that reads as a drop. The
-          // rest before dialling is part of what has to fit.
-          const jobSeconds = secondsFor.get(job.streamId) ?? soakSeconds;
-          const request = requestFor.get(job.streamId);
-          const target = activeTargets.get(job.streamId);
-          const jobDeadline = Math.min(deadline, target?.end ?? Infinity);
-          const reason =
-            target?.reason ??
-            (request?.reportedLoop
-              ? 'Frozen or looping picture report'
-              : request?.source === 'viewer_failure'
-                ? 'Dispatcharr viewer failure'
-                : request?.source === 'diagnostic'
-                  ? 'Playback problem report'
-                  : request
-                    ? 'Operator request'
-                    : (plannedReasons.get(job.streamId) ?? 'Routine coverage'));
-          const left = jobDeadline - Date.now();
-          if (left < jobSeconds * 1_000 + cooldownMs) return skipped;
-
-          // Rest before connecting. The slot this job holds was, moments ago,
-          // either a probe or another soak, and a provider still counting that
-          // closed connection would see this one as one too many. Resting
-          // before rather than after also covers the first soak of a phase,
-          // whose slot the probe lanes were using a second earlier.
-          if (cooldownMs > 0) {
-            const until = Date.now() + cooldownMs;
-            while (Date.now() < until) {
-              if (abort.aborted || kicks.tripped(job.providerId)) return skipped;
-              await new Promise((resolve) =>
-                setTimeout(resolve, Math.min(500, until - Date.now())),
-              );
-            }
-          }
-          if (abort.aborted || Date.now() + jobSeconds * 1_000 > jobDeadline) return skipped;
-
-          const laneId = laneKey(job.providerId, job.profileId);
-          let inflight = soakCurrent.get(laneId);
-          if (!inflight) {
-            inflight = new Map();
-            soakCurrent.set(laneId, inflight);
-          }
-          const name = streamById.get(job.streamId)?.name ?? `#${job.streamId}`;
-          inflight.set(job.streamId, `${name} · ${reason} · ${jobSeconds}s`);
-          this.emit({ lanes: soakLanes() });
-          const verdict = cachedVideo.get(job.streamId);
-          const audioExpected = !exemptAudio.has(job.streamId) || expectedAudio.has(job.streamId);
-          const cachedProbe = verdict?.result;
-          const preferredTrack = cachedProbe?.audioTracks?.findIndex(
-            (track) =>
-              track.language === cachedProbe.audioLanguage &&
-              track.channels === cachedProbe.audioChannels,
-          );
-          if (request) store.markSoakRunning(request, true);
-          const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
-          const samplerReserved =
-            videoReservedFor !== undefined && videoReservedFor !== job.streamId;
-          const result = await soakStream(job.url, {
-            seconds: jobSeconds,
-            userAgent: soakUserAgent(config),
-            sampleVideo: knownVideo && !samplerReserved ? verdict.result : false,
-            // Audio and video take the same sampler slot in soakStream.
-            audioTrack:
-              audioExpected && !samplerReserved ? Math.max(0, preferredTrack ?? 0) : undefined,
-            onSamplerFailure: (detail) => {
-              log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);
-            },
-            minGapMs: cooldownMs,
-            onConnect: (at) => kicks.opened(job.providerId, job.streamId, at),
-            // Killed mid-connection rather than left to finish. runLanes stops
-            // *dispatching* on an abort, which is right for a ten-second probe
-            // and wrong for a three-minute soak: without this, a viewer
-            // arriving would wait out every soak already in flight before
-            // getting the connections back. An account that trips the kick
-            // detector is let go of the same way.
-            stop: () => abort.aborted || kicks.tripped(job.providerId),
-          }).finally(() => {
-            if (videoReservedFor === job.streamId) videoReservedFor = undefined;
-            if (request) store.markSoakRunning(request, false);
-          });
-          if (samplerReserved && knownVideo) {
-            result.diagnostics = {
-              ...result.diagnostics,
-              videoCoverage: emptySoakVideoCoverage('sampler_reserved'),
-            };
-          }
-          inflight.delete(job.streamId);
-
-          const jobLegs: Leg[] = [];
-          let recordedDrops = 0;
-          let suspect = 0;
-          for (const leg of result.legs) {
-            // A failed dial served nothing, so it is neither clean watching
-            // nor a break -- it is recorded in the result and the progress
-            // line, and kept out of the ledger. Written as a leg it would be
-            // charged as a drop, which is how one refused reconnect after
-            // another turned a single failure into four.
-            if (leg.failedDial) continue;
-            // A drop landing just as another soak on the same account
-            // connected is the account making room, not the stream failing.
-            // Recording it would charge the stream for Podium's own crowding.
-            if (
-              leg.dropped &&
-              kicks.isSuspect(job.providerId, job.streamId, leg.startedAt + leg.heldMs)
-            ) {
-              suspect += 1;
-              if (kicks.noteSuspect(job.providerId) && !warned.has(job.providerId)) {
-                warned.add(job.providerId);
-                const account = providerNames.get(job.providerId) ?? `#${job.providerId}`;
-                log(
-                  `${account}: soaks are being closed as fast as new ones open -- stopped ` +
-                    'soaking this account for this pass. Its connection limit may be lower ' +
-                    'than Dispatcharr has it, or the provider counts closed connections for ' +
-                    'longer than PODIUM_SOAK_COOLDOWN_MS.',
-                );
-                this.emit({
-                  message:
-                    `${account}: soaks were being cut off by the provider -- ` +
-                    'stopped soaking this account for this pass',
-                });
-              }
-              continue;
-            }
-            if (leg.dropped) recordedDrops += 1;
-            jobLegs.push({
-              channelKey: `soak:${job.streamId}`,
-              channelId: null,
-              streamId: job.streamId,
-              // The leg's own start, not a running sum of durations: there are
-              // backoff waits between legs now, and a summed cursor would
-              // place every later leg too early.
-              startedAt: leg.startedAt,
-              endedAt: leg.startedAt + leg.heldMs,
-              watchedMs: leg.heldMs,
-              stalledMs: 0,
-              stalls: 0,
-              // A soak that ran its budget out is this process stopping the
-              // watching, which is charged to nobody -- the same reading a
-              // viewer switching off gets.
-              ended: leg.dropped ? 'dropped' : 'gone',
-            });
-          }
-
-          // A soak that was cut off by its own account even once is not a
-          // measurement of the stream, clean legs included: for some of it the
-          // connection was living on borrowed room. Nothing is written and the
-          // request stays queued for a quieter pass. Waiting for the account to
-          // trip before doing this spent the first few such soaks with nothing
-          // recorded -- marked done, unmeasured.
-          if (suspect > 0 || kicks.tripped(job.providerId)) {
-            this.emit({
-              lanes: soakLanes(),
-              message: `${name}: cut off by its account, left in the queue`,
-            });
-            return { ...result, stopped: true };
-          }
-
-          drops += recordedDrops;
-          // Written the moment this soak lands, not at the end of the phase.
-          // A phase can run for half an hour, and batching the writes meant a
-          // restart -- a deploy, say -- threw away every result it had
-          // gathered, and put every one of those streams back to be soaked
-          // again. Now a restart loses only what was still in flight.
-          const spend = !result.stopped;
           try {
-            if (
-              !target &&
-              request?.source !== 'diagnostic' &&
-              request?.source !== 'viewer_failure'
-            ) {
-              store.recordLegs(
-                screening.has(job.streamId)
-                  ? jobLegs.filter((leg) => leg.ended === 'dropped')
-                  : jobLegs,
-              );
+            const skipped: SoakResult = {
+              legs: [],
+              heldMs: 0,
+              drops: 0,
+              failedDials: 0,
+              unreachable: false,
+              stopped: true,
+            };
+            // An account that has been closing soaks as fast as Podium opens
+            // them gets no more this pass. The request stays queued.
+            if (kicks.tripped(job.providerId)) return skipped;
+
+            // Re-checked per job rather than only up front: the queue was sized
+            // against an estimate, and a soak that would cross the deadline is
+            // better skipped than truncated into a leg that reads as a drop. The
+            // rest before dialling is part of what has to fit.
+            const jobSeconds = secondsFor.get(job.streamId) ?? soakSeconds;
+            const request = requestFor.get(job.streamId);
+            const target = activeTargets.get(job.streamId);
+            const jobDeadline = Math.min(deadline, target?.end ?? Infinity);
+            const reason =
+              target?.reason ??
+              (request?.reportedLoop
+                ? 'Frozen or looping picture report'
+                : request?.source === 'viewer_failure'
+                  ? 'Dispatcharr viewer failure'
+                  : request?.source === 'diagnostic'
+                    ? 'Playback problem report'
+                    : request
+                      ? 'Operator request'
+                      : (plannedReasons.get(job.streamId) ?? 'Routine coverage'));
+            const left = jobDeadline - Date.now();
+            if (left < jobSeconds * 1_000 + cooldownMs) return skipped;
+
+            // Rest before connecting. The slot this job holds was, moments ago,
+            // either a probe or another soak, and a provider still counting that
+            // closed connection would see this one as one too many. Resting
+            // before rather than after also covers the first soak of a phase,
+            // whose slot the probe lanes were using a second earlier.
+            if (cooldownMs > 0) {
+              const until = Date.now() + cooldownMs;
+              while (Date.now() < until) {
+                if (abort.aborted || kicks.tripped(job.providerId)) return skipped;
+                await new Promise((resolve) =>
+                  setTimeout(resolve, Math.min(500, until - Date.now())),
+                );
+              }
             }
-            if (spend) {
-              store.finishSoak(
-                job.streamId,
-                {
-                  ...result,
-                  drops: recordedDrops,
-                  diagnostics: {
-                    ...result.diagnostics,
-                    selection: { reason, scheduledSeconds: jobSeconds },
+            if (abort.aborted || Date.now() + jobSeconds * 1_000 > jobDeadline) return skipped;
+
+            const laneId = laneKey(job.providerId, job.profileId);
+            let inflight = soakCurrent.get(laneId);
+            if (!inflight) {
+              inflight = new Map();
+              soakCurrent.set(laneId, inflight);
+            }
+            const name = streamById.get(job.streamId)?.name ?? `#${job.streamId}`;
+            inflight.set(job.streamId, `${name} · ${reason} · ${jobSeconds}s`);
+            this.emit({ lanes: soakLanes() });
+            const verdict = cachedVideo.get(job.streamId);
+            const audioExpected = !exemptAudio.has(job.streamId) || expectedAudio.has(job.streamId);
+            const cachedProbe = verdict?.result;
+            const preferredTrack = cachedProbe?.audioTracks?.findIndex(
+              (track) =>
+                track.language === cachedProbe.audioLanguage &&
+                track.channels === cachedProbe.audioChannels,
+            );
+            if (request) store.markSoakRunning(request, true);
+            const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
+            const samplerReserved =
+              videoReservedFor !== undefined && videoReservedFor !== job.streamId;
+            const result = await soakStream(job.url, {
+              seconds: jobSeconds,
+              userAgent: soakUserAgent(config),
+              sampleVideo: knownVideo && !samplerReserved ? verdict.result : false,
+              // Audio and video take the same sampler slot in soakStream.
+              audioTrack:
+                audioExpected && !samplerReserved ? Math.max(0, preferredTrack ?? 0) : undefined,
+              onSamplerFailure: (detail) => {
+                log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);
+              },
+              minGapMs: cooldownMs,
+              onConnect: (at) => kicks.opened(job.providerId, job.streamId, at),
+              // Killed mid-connection rather than left to finish. runLanes stops
+              // *dispatching* on an abort, which is right for a ten-second probe
+              // and wrong for a three-minute soak: without this, a viewer
+              // arriving would wait out every soak already in flight before
+              // getting the connections back. An account that trips the kick
+              // detector is let go of the same way.
+              stop: () => abort.aborted || kicks.tripped(job.providerId),
+            }).finally(() => {
+              if (request) store.markSoakRunning(request, false);
+            });
+            if (samplerReserved && knownVideo) {
+              result.diagnostics = {
+                ...result.diagnostics,
+                videoCoverage: emptySoakVideoCoverage('sampler_reserved'),
+              };
+            }
+            inflight.delete(job.streamId);
+
+            const jobLegs: Leg[] = [];
+            let recordedDrops = 0;
+            let suspect = 0;
+            for (const leg of result.legs) {
+              // A failed dial served nothing, so it is neither clean watching
+              // nor a break -- it is recorded in the result and the progress
+              // line, and kept out of the ledger. Written as a leg it would be
+              // charged as a drop, which is how one refused reconnect after
+              // another turned a single failure into four.
+              if (leg.failedDial) continue;
+              // A drop landing just as another soak on the same account
+              // connected is the account making room, not the stream failing.
+              // Recording it would charge the stream for Podium's own crowding.
+              if (
+                leg.dropped &&
+                kicks.isSuspect(job.providerId, job.streamId, leg.startedAt + leg.heldMs)
+              ) {
+                suspect += 1;
+                if (kicks.noteSuspect(job.providerId) && !warned.has(job.providerId)) {
+                  warned.add(job.providerId);
+                  const account = providerNames.get(job.providerId) ?? `#${job.providerId}`;
+                  log(
+                    `${account}: soaks are being closed as fast as new ones open -- stopped ` +
+                      'soaking this account for this pass. Its connection limit may be lower ' +
+                      'than Dispatcharr has it, or the provider counts closed connections for ' +
+                      'longer than PODIUM_SOAK_COOLDOWN_MS.',
+                  );
+                  this.emit({
+                    message:
+                      `${account}: soaks were being cut off by the provider -- ` +
+                      'stopped soaking this account for this pass',
+                  });
+                }
+                continue;
+              }
+              if (leg.dropped) recordedDrops += 1;
+              jobLegs.push({
+                channelKey: `soak:${job.streamId}`,
+                channelId: null,
+                streamId: job.streamId,
+                // The leg's own start, not a running sum of durations: there are
+                // backoff waits between legs now, and a summed cursor would
+                // place every later leg too early.
+                startedAt: leg.startedAt,
+                endedAt: leg.startedAt + leg.heldMs,
+                watchedMs: leg.heldMs,
+                stalledMs: 0,
+                stalls: 0,
+                // A soak that ran its budget out is this process stopping the
+                // watching, which is charged to nobody -- the same reading a
+                // viewer switching off gets.
+                ended: leg.dropped ? 'dropped' : 'gone',
+              });
+            }
+
+            // A soak that was cut off by its own account even once is not a
+            // measurement of the stream, clean legs included: for some of it the
+            // connection was living on borrowed room. Nothing is written and the
+            // request stays queued for a quieter pass. Waiting for the account to
+            // trip before doing this spent the first few such soaks with nothing
+            // recorded -- marked done, unmeasured.
+            if (suspect > 0 || kicks.tripped(job.providerId)) {
+              this.emit({
+                lanes: soakLanes(),
+                message: `${name}: cut off by its account, left in the queue`,
+              });
+              return { ...result, stopped: true };
+            }
+
+            drops += recordedDrops;
+            // Written the moment this soak lands, not at the end of the phase.
+            // A phase can run for half an hour, and batching the writes meant a
+            // restart -- a deploy, say -- threw away every result it had
+            // gathered, and put every one of those streams back to be soaked
+            // again. Now a restart loses only what was still in flight.
+            const spend = !result.stopped;
+            try {
+              if (
+                !target &&
+                request?.source !== 'diagnostic' &&
+                request?.source !== 'viewer_failure'
+              ) {
+                store.recordLegs(
+                  screening.has(job.streamId)
+                    ? jobLegs.filter((leg) => leg.ended === 'dropped')
+                    : jobLegs,
+                );
+              }
+              if (spend) {
+                store.finishSoak(
+                  job.streamId,
+                  {
+                    ...result,
+                    drops: recordedDrops,
+                    diagnostics: {
+                      ...result.diagnostics,
+                      selection: { reason, scheduledSeconds: jobSeconds },
+                    },
                   },
-                },
-                request?.reportedLoop &&
-                  result.diagnostics?.videoCoverage?.reason === 'sampler_busy'
-                  ? undefined
-                  : request,
-                streamById.get(job.streamId)?.streamHash,
-              );
+                  request?.reportedLoop &&
+                    result.diagnostics?.videoCoverage?.reason === 'sampler_busy'
+                    ? undefined
+                    : request,
+                  streamById.get(job.streamId)?.streamHash,
+                );
+              }
+            } catch (error) {
+              log(`could not record the soak of ${name}: ${errorText(error)}`);
             }
-          } catch (error) {
-            log(`could not record the soak of ${name}: ${errorText(error)}`);
-          }
-          if (result.stopped) {
-            // A viewer arrived and the soak was cut short. Whatever legs had
-            // already finished are genuine and are kept above, but the request
-            // is *not* spent: it was never measured, and marking it done is how
-            // a stream used to vanish from the queue unmeasured the moment
-            // somebody turned the television on. It runs again on a later pass.
+            if (result.stopped) {
+              // A viewer arrived and the soak was cut short. Whatever legs had
+              // already finished are genuine and are kept above, but the request
+              // is *not* spent: it was never measured, and marking it done is how
+              // a stream used to vanish from the queue unmeasured the moment
+              // somebody turned the television on. It runs again on a later pass.
+              this.emit({
+                lanes: soakLanes(),
+                message: `${name}: stopped for a viewer, left in the queue`,
+              });
+              return result;
+            }
+            // Spent whatever it found, including nothing: a stream that would not
+            // connect has said what it had to say, and leaving the request would
+            // have the sweep redial the same dead address every night.
+            spent += 1;
+            soakDone.set(laneId, (soakDone.get(laneId) ?? 0) + 1);
+            const reported: SoakResult = { ...result, drops: recordedDrops };
+            const coverage = result.diagnostics?.videoCoverage;
+            if (result.diagnostics?.visual && coverage?.usableFrames) soakVideo.suspected += 1;
+            else if (coverage && !coverage.reason) soakVideo.checked += 1;
+            else soakVideo.incomplete += 1;
             this.emit({
+              soaked: spent,
+              soakDrops: drops,
+              soakVideo: { ...soakVideo },
               lanes: soakLanes(),
-              message: `${name}: stopped for a viewer, left in the queue`,
+              // Named rather than only counted: on a run measured in hours, the
+              // question somebody actually has is "what is it doing right now".
+              message: `${name} (${reason}, ${jobSeconds}s planned): ${describeSoak(reported)}`,
             });
             return result;
+          } finally {
+            if (videoReservedFor === job.streamId) videoReservedFor = undefined;
           }
-          // Spent whatever it found, including nothing: a stream that would not
-          // connect has said what it had to say, and leaving the request would
-          // have the sweep redial the same dead address every night.
-          spent += 1;
-          soakDone.set(laneId, (soakDone.get(laneId) ?? 0) + 1);
-          const reported: SoakResult = { ...result, drops: recordedDrops };
-          const coverage = result.diagnostics?.videoCoverage;
-          if (result.diagnostics?.visual && coverage?.usableFrames) soakVideo.suspected += 1;
-          else if (coverage && !coverage.reason) soakVideo.checked += 1;
-          else soakVideo.incomplete += 1;
-          this.emit({
-            soaked: spent,
-            soakDrops: drops,
-            soakVideo: { ...soakVideo },
-            lanes: soakLanes(),
-            // Named rather than only counted: on a run measured in hours, the
-            // question somebody actually has is "what is it doing right now".
-            message: `${name} (${reason}, ${jobSeconds}s planned): ${describeSoak(reported)}`,
-          });
-          return result;
         },
         onChannelComplete: async () => {
           // Soaks are per stream; there is no channel to settle.

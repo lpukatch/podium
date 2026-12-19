@@ -143,7 +143,7 @@ const DAY_MS = 86_400_000;
 export const EVENT_SOAK_RETRY_MS = 5 * 60_000;
 const EVENT_SOAK_WINDOW_MS = 30 * 60_000;
 export const EVENT_SOAK_REASON = 'Live event video check';
-export const CONFIRMATION_SOAK_REASON = 'Recheck suspected repeating video';
+export const CONFIRMATION_SOAK_REASON = 'Recheck suspected freeze or loop';
 
 /** A bitrate outlier is a reason to look, never a content finding. */
 export function lowBitrateSoakCandidates(video: ReadonlyMap<number, { result: ProbeResult }>) {
@@ -185,7 +185,9 @@ export function targetedSoakReason(
   const previous = last?.previousVideo;
   const evidence = visual ? last?.completedAt : previous?.visual ? previous.completedAt : undefined;
   const reason = last?.diagnostics?.selection?.reason;
-  const attempted = reason === EVENT_SOAK_REASON || reason === CONFIRMATION_SOAK_REASON;
+  const recheck =
+    reason === CONFIRMATION_SOAK_REASON || reason === 'Recheck suspected repeating video';
+  const attempted = reason === EVENT_SOAK_REASON || recheck;
   const complete =
     !coverage?.reason && (coverage?.maxTestedPeriodSeconds ?? 0) >= SOAK_VIDEO_MAX_PERIOD_SECONDS;
   const age = last ? now - last.completedAt : Infinity;
@@ -194,7 +196,7 @@ export function targetedSoakReason(
     evidence !== undefined &&
     now - evidence < EVENT_SOAK_WINDOW_MS &&
     (eventStart === undefined ? windowOpen : evidence >= eventStart) &&
-    !(reason === CONFIRMATION_SOAK_REASON && (visual || complete)) &&
+    !(recheck && (visual || complete)) &&
     !(complete && !visual)
   ) {
     return CONFIRMATION_SOAK_REASON;

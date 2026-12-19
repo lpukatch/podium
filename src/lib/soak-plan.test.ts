@@ -84,32 +84,40 @@ describe('targeted video observations', () => {
     expect(targetedSoakReason(broad, NOW, start, false)).toBeUndefined();
   });
 
-  it('rechecks a recent suspicion without treating the recheck as an endless confirmation request', () => {
-    const suspected: StoredSoakResult = {
-      ...short,
-      diagnostics: {
-        ...short.diagnostics,
-        visual: { kind: 'loop', periodSeconds: 20, confidence: 95 },
-      },
-    };
-    expect(targetedSoakReason(suspected, NOW, start, false)).toBe(CONFIRMATION_SOAK_REASON);
-    expect(targetedSoakReason(suspected, NOW, undefined, false)).toBeUndefined();
-    expect(targetedSoakReason(suspected, NOW, undefined, true)).toBe(CONFIRMATION_SOAK_REASON);
-    expect(
-      targetedSoakReason(
-        {
-          ...suspected,
-          diagnostics: {
-            ...suspected.diagnostics,
-            selection: { reason: CONFIRMATION_SOAK_REASON, scheduledSeconds: 240 },
-          },
+  it.each([
+    { kind: 'loop', periodSeconds: 20, confidence: 95 },
+    { kind: 'freeze', seconds: 20 },
+  ] as const)(
+    'rechecks a suspected $kind without scheduling endless confirmation requests',
+    (visual) => {
+      const suspected: StoredSoakResult = {
+        ...short,
+        diagnostics: {
+          ...short.diagnostics,
+          visual,
         },
-        NOW,
-        start,
-        false,
-      ),
-    ).toBeUndefined();
-  });
+      };
+      expect(targetedSoakReason(suspected, NOW, start, false)).toBe(
+        'Recheck suspected freeze or loop',
+      );
+      expect(targetedSoakReason(suspected, NOW, undefined, false)).toBeUndefined();
+      expect(targetedSoakReason(suspected, NOW, undefined, true)).toBe(CONFIRMATION_SOAK_REASON);
+      expect(
+        targetedSoakReason(
+          {
+            ...suspected,
+            diagnostics: {
+              ...suspected.diagnostics,
+              selection: { reason: CONFIRMATION_SOAK_REASON, scheduledSeconds: 240 },
+            },
+          },
+          NOW,
+          start,
+          false,
+        ),
+      ).toBeUndefined();
+    },
+  );
 });
 
 describe('parseSoakWindow', () => {

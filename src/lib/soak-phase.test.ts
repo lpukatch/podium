@@ -635,18 +635,43 @@ describe('the soak phase', () => {
     store.clearSoaks();
     store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
     store.reportPlayback({ channelId: 1, streamId: 102, symptom: 'looping' });
-    const sample = vi.fn(async (url: string) => ({
-      ...clean(240_000),
-      diagnostics: {
-        videoCoverage: emptySoakVideoCoverage(
-          url.endsWith('/102.ts') ? 'sampler_busy' : 'no_known_video',
-        ),
-      },
-    }));
+    for (const id of [101, 102]) cacheVideo(id);
+    const otherStarted = Promise.withResolvers<void>();
+    const sample = vi.fn(async (url: string, _options: SoakOptions) => {
+      if (url.endsWith('/102.ts')) {
+        await otherStarted.promise;
+        return {
+          ...clean(240_000),
+          diagnostics: { videoCoverage: emptySoakVideoCoverage('sampler_busy') },
+        };
+      }
+      otherStarted.resolve();
+      return clean(240_000);
+    });
     script.run = sample;
-    await runner({ PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_SOAK_SPARE_SLOTS: '4' }).runOnce();
+    const instance = runner({
+      PODIUM_SOAK_COOLDOWN_MS: '0',
+      PODIUM_LANE_STAGGER_MS: '0',
+      PODIUM_MAX_CONCURRENT_PROBES: '2',
+    });
+    await instance.runOnce();
 
-    expect(sample.mock.calls.map(([url]) => url)).toEqual([expect.stringMatching(/\/102\.ts$/)]);
+    expect(sample).toHaveBeenNthCalledWith(
+      1,
+      expect.stringMatching(/\/102\.ts$/),
+      expect.objectContaining({
+        sampleVideo: expect.objectContaining({ height: 1080 }),
+        audioTrack: 0,
+      }),
+    );
+    expect(sample).toHaveBeenNthCalledWith(
+      2,
+      expect.stringMatching(/\/101\.ts$/),
+      expect.objectContaining({ sampleVideo: false, audioTrack: undefined }),
+    );
+    expect(store.soakResults([101]).get(101)?.diagnostics?.videoCoverage?.reason).toBe(
+      'sampler_reserved',
+    );
     expect(store.playbackReports(1)).toEqual(
       expect.arrayContaining([expect.objectContaining({ streamId: 102, status: 'queued' })]),
     );
@@ -654,6 +679,53 @@ describe('the soak phase', () => {
       selection: { reason: 'Frozen or looping picture report', scheduledSeconds: 240 },
       videoCoverage: { reason: 'sampler_busy' },
     });
+    script.run = async () => clean(240_000);
+    await instance.runOnce();
+    expect(store.playbackReports(1)).toEqual(
+      expect.arrayContaining([expect.objectContaining({ streamId: 102, status: 'complete' })]),
+    );
+  });
+
+  function cacheVideo(id: number) {
+    store.put(id, `h${id}`, {
+      ...parsePayload({ streams: [{ codec_type: 'video', width: 1920, height: 1080 }] }),
+      elapsedMs: 100,
+      error: '',
+    });
+  }
+
+  it('releases the sampler when a reserved soak can no longer fit before the deadline', async () => {
+    store.clearSoaks();
+    store.reportPlayback({ channelId: 1, streamId: 102, symptom: 'looping' });
+    store.queueSoaks([{ streamId: 101, seconds: 10 }]);
+    cacheVideo(101);
+    cacheVideo(102);
+    const sample = vi.fn(async (_url: string, _options: SoakOptions) => clean());
+    script.run = sample;
+    try {
+      await runner(
+        {
+          PODIUM_SOAK_COOLDOWN_MS: '0',
+          PODIUM_LANE_STAGGER_MS: '0',
+          PODIUM_MAX_CONCURRENT_PROBES: '1',
+        },
+        (message) => {
+          // Consume the dispatch slack after planning, so the 240s report
+          // misses its deadline but the 10s operator check still fits.
+          if (message.startsWith('soaking 2 stream(s)')) vi.setSystemTime(Date.now() + 61_000);
+        },
+      ).runOnce();
+      expect(sample).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/\/101\.ts$/),
+        expect.objectContaining({
+          sampleVideo: expect.objectContaining({ height: 1080 }),
+          audioTrack: 0,
+        }),
+      );
+      expect(store.playbackReports(1)[0]?.status).toBe('queued');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('clears soak progress fields at the start of a subsequent run', async () => {
