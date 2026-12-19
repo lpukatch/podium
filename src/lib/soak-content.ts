@@ -48,6 +48,7 @@ interface FaultSummary {
   periodSeconds?: number;
   confidence?: number;
   seconds?: number;
+  windowSeconds?: number;
 }
 
 export interface SoakContentSummary {
@@ -192,6 +193,7 @@ export function summarizeSoakContent(
     const common = {
       state,
       observedAt,
+      windowSeconds: candidate.windowSeconds,
       expiresAt: expiresAt(active),
       retryAt: Math.max(observedAt + delay, evidence.endedAt + SOAK_CONTENT_RETRY_MS),
     } satisfies FaultSummary;

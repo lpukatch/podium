@@ -43,7 +43,12 @@ import {
   type PassReliability,
   passFailureReason,
 } from './pass-reliability';
-import { type PlaybackReport, REPORT_REPEAT_MS, TARGETED_SOAK_SECONDS } from './playback-reports';
+import {
+  type PlaybackReport,
+  queuesPlaybackDiagnostic,
+  REPORT_REPEAT_MS,
+  TARGETED_SOAK_SECONDS,
+} from './playback-reports';
 import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
 import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
@@ -4214,21 +4219,29 @@ export class Store {
            FROM playback_reports p LEFT JOIN soak_requests q ON q.stream_id = p.stream_id
            WHERE p.channel_id = ? AND p.stream_id IS ? AND p.symptom = ? AND p.last_seen_at >= ?
            ORDER BY p.last_seen_at DESC, p.id DESC LIMIT 1`,
-        ).get(channelId, streamId, symptom, now - REPORT_REPEAT_MS) as
-          | { id: number; cancelled: number; completed: number; queued: number }
-          | undefined;
+        ).get(
+          channelId,
+          streamId,
+          symptom,
+          symptom === 'content_recheck' ? 0 : now - REPORT_REPEAT_MS,
+        ) as { id: number; cancelled: number; completed: number; queued: number } | undefined;
+        const restart = symptom === 'content_recheck' && Boolean(existing?.completed);
         const queueDiagnostic =
           streamId !== null &&
-          symptom !== 'wrong_content' &&
-          (!existing || (!existing.completed && (existing.cancelled || !existing.queued)));
+          queuesPlaybackDiagnostic(symptom) &&
+          (restart ||
+            !existing ||
+            (!existing.completed && (existing.cancelled || !existing.queued)));
 
         let id: number;
         if (existing) {
           this.sql(
             `UPDATE playback_reports SET last_seen_at = ?, occurrences = occurrences + 1,
-                    cancelled = CASE WHEN ? THEN 0 ELSE cancelled END
+                    cancelled = CASE WHEN ? THEN 0 ELSE cancelled END,
+                    result = CASE WHEN ? THEN NULL ELSE result END,
+                    reported_at = CASE WHEN ? THEN ? ELSE reported_at END
              WHERE id = ?`,
-          ).run(now, queueDiagnostic ? 1 : 0, existing.id);
+          ).run(now, Number(queueDiagnostic), Number(restart), Number(restart), now, existing.id);
           id = existing.id;
         } else {
           const inserted = this.sql(
@@ -4243,6 +4256,27 @@ export class Store {
         return id;
       })
       .immediate();
+  }
+
+  recentHoldingScreens(since: number, channelId?: number): Map<number, Map<number, number>> {
+    const rows = this.sql(
+      `SELECT channel_id, stream_id, MAX(last_seen_at) AS observed_at
+         FROM playback_reports
+        WHERE last_seen_at > ? AND symptom = 'holding_screen' AND stream_id IS NOT NULL
+          ${channelId === undefined ? '' : 'AND channel_id = ?'}
+        GROUP BY channel_id, stream_id`,
+    ).all(...(channelId === undefined ? [since] : [since, channelId])) as {
+      channel_id: number;
+      stream_id: number;
+      observed_at: number;
+    }[];
+    const reports = new Map<number, Map<number, number>>();
+    for (const row of rows) {
+      const streams = reports.get(row.channel_id) ?? new Map<number, number>();
+      streams.set(row.stream_id, row.observed_at);
+      reports.set(row.channel_id, streams);
+    }
+    return reports;
   }
 
   playbackReports(channelId: number): StoredPlaybackReport[] {
@@ -4265,7 +4299,7 @@ export class Store {
       result: string | null;
     }>;
     return rows.map((row) => {
-      const suggested = row.stream_id === null || row.symptom === 'wrong_content';
+      const suggested = row.stream_id === null || !queuesPlaybackDiagnostic(row.symptom);
       const result = row.result ? (JSON.parse(row.result) as StoredSoakResult) : undefined;
       return {
         id: row.id,
@@ -4318,7 +4352,8 @@ export class Store {
       `SELECT stream_id, channel_id, queued_at, source, seconds,
               source = 'diagnostic' AND EXISTS (
                 SELECT 1 FROM playback_reports p WHERE p.stream_id = q.stream_id
-                  AND p.symptom = 'looping' AND p.result IS NULL AND p.cancelled = 0
+                  AND p.symptom IN ('looping', 'content_recheck', 'holding_screen')
+                  AND p.result IS NULL AND p.cancelled = 0
               ) AS reported_loop
        FROM soak_requests q
        ${options.excludeSweep ? "WHERE source NOT IN ('sweep', 'viewer_failure')" : ''}
@@ -4526,7 +4561,8 @@ export class Store {
         const summary = this.soakResults([streamId]).get(streamId);
         this.sql(
           `UPDATE playback_reports SET result = ?
-         WHERE stream_id = ? AND result IS NULL AND cancelled = 0 AND symptom <> 'wrong_content'`,
+         WHERE stream_id = ? AND result IS NULL AND cancelled = 0
+           AND symptom NOT IN ('wrong_content', 'incorrect_content_finding')`,
         ).run(JSON.stringify(summary), streamId);
       })
       .immediate();
@@ -4536,6 +4572,7 @@ export class Store {
   soakResults(
     streamIds: number[],
     identities?: ReadonlyMap<number, { streamHash: string }>,
+    options: { includeLegacy?: boolean } = {},
   ): Map<number, StoredSoakResult> {
     const out = new Map<number, StoredSoakResult>();
     if (streamIds.length === 0) return out;
@@ -4563,7 +4600,11 @@ export class Store {
         content_evidence: string | null;
       }>;
       for (const row of rows) {
-        if (identities && identities.get(row.stream_id)?.streamHash !== row.video_identity) {
+        if (
+          identities &&
+          identities.get(row.stream_id)?.streamHash !== row.video_identity &&
+          !(options.includeLegacy && row.video_identity === null)
+        ) {
           continue;
         }
         const evidence = row.video_evidence

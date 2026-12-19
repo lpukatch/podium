@@ -1,3 +1,5 @@
+import type { ContentFinding } from './content-display';
+
 export const ATTENTION_GROUPS = {
   critical: 'Critical',
   reliability: 'Reliability',
@@ -11,6 +13,7 @@ export const ATTENTION_KINDS = {
   stall: 'Playback stalls',
   freeze: 'Suspected freeze',
   loop: 'Suspected loop',
+  'holding-screen': 'Holding screen reported',
   'no-backup': 'No usable backup',
   'unmeasured-backup': 'Backup coverage is unknown',
   'one-provider': 'One provider or shared upstream',
@@ -30,6 +33,13 @@ export interface AttentionFinding {
   evidence: string;
   nextEventAt?: number;
   hidden?: { until: number | null };
+  content?: ContentFinding & {
+    streamId: number;
+    stream: string;
+    primary: boolean;
+    usableAlternative: boolean;
+    intentional: boolean;
+  };
 }
 
 export interface AttentionChannel {
@@ -44,17 +54,23 @@ export interface AttentionChannel {
 }
 
 interface AttentionStream {
+  id?: number;
   name: string;
   domain?: string;
   status: 'unknown' | 'down' | 'degraded' | 'usable';
   stalls?: number;
-  visual?: 'freeze' | 'loop';
-  visualEvidence?: string;
+  content?: ContentFinding[];
+  intentional?: boolean;
 }
 
 export function attentionFindings(channel: AttentionChannel): AttentionFinding[] {
   const findings: AttentionFinding[] = [];
-  const add = (group: AttentionGroup, kind: AttentionKind, evidence: string) =>
+  const add = (
+    group: AttentionGroup,
+    kind: AttentionKind,
+    evidence: string,
+    content?: AttentionFinding['content'],
+  ) =>
     findings.push({
       channelId: channel.id,
       channel: channel.name,
@@ -63,6 +79,7 @@ export function attentionFindings(channel: AttentionChannel): AttentionFinding[]
       group,
       kind,
       evidence,
+      ...(content && { content }),
     });
 
   if (channel.epgGap) add('coverage', 'epg-gap', 'No current programme for this channel.');
@@ -71,16 +88,36 @@ export function attentionFindings(channel: AttentionChannel): AttentionFinding[]
   const [primary, ...backups] = channel.assigned;
   if (primary?.status === 'down') add('critical', 'primary-down', primary.name);
   if (primary?.status === 'degraded') add('reliability', 'primary-degraded', primary.name);
-  for (const kind of ['stall', 'freeze', 'loop'] as const) {
-    const evidence = channel.assigned
-      .slice(0, 3)
-      .filter((stream) => (kind === 'stall' ? stream.stalls : stream.visual === kind))
-      .map((stream) =>
-        kind === 'stall'
-          ? `${stream.name}: ${stream.stalls} media gaps`
-          : `${stream.name}: ${stream.visualEvidence}`,
+  const stalls = channel.assigned
+    .slice(0, 3)
+    .filter((stream) => stream.stalls)
+    .map((stream) => `${stream.name}: ${stream.stalls} media gaps`);
+  if (stalls.length) add('reliability', 'stall', stalls.join('; '));
+
+  const healthy = [...backups, ...channel.alternatives].some(
+    (stream) =>
+      stream.status === 'usable' &&
+      !stream.content?.some((finding) => finding.kind !== 'loop' || !stream.intentional),
+  );
+  for (const stream of channel.assigned) {
+    if (stream.id === undefined) continue;
+    for (const content of stream.content ?? []) {
+      const isPrimary = stream === primary;
+      const intentional = content.kind === 'loop' && Boolean(stream.intentional);
+      add(
+        isPrimary && healthy && content.confirmed && !intentional ? 'critical' : 'reliability',
+        content.kind,
+        content.evidence,
+        {
+          ...content,
+          streamId: stream.id,
+          stream: stream.name,
+          primary: isPrimary,
+          usableAlternative: healthy,
+          intentional,
+        },
       );
-    if (evidence.length > 0) add('reliability', kind, evidence.join('; '));
+    }
   }
 
   const usable = backups.filter((stream) => stream.status === 'usable');
@@ -120,4 +157,19 @@ export function attentionFindings(channel: AttentionChannel): AttentionFinding[]
     }
   }
   return findings;
+}
+
+export function groupAttentionFindings(findings: AttentionFinding[]) {
+  const groups = new Map<string, AttentionFinding[]>();
+  const priority = (finding: AttentionFinding) =>
+    finding.content?.primary ? (finding.content.usableAlternative ? 2 : 1) : 0;
+  for (const finding of [...findings].sort((a, b) => priority(b) - priority(a))) {
+    const key = finding.content
+      ? `${finding.kind}:stream:${finding.content.streamId}`
+      : `${finding.kind}:channel:${finding.channelId}`;
+    const group = groups.get(key);
+    if (group) group.push(finding);
+    else groups.set(key, [finding]);
+  }
+  return [...groups.values()];
 }

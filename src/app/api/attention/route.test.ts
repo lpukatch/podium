@@ -38,6 +38,7 @@ vi.mock('@/lib/server/state', () => ({
       id,
       name: `Source ${id}`,
       providerId: id < 14 ? 1 : 2,
+      streamHash: `stream-${id}`,
     })),
   }),
 }));
@@ -52,6 +53,9 @@ vi.mock('@/lib/store', () => ({
       );
     }
     soakResults() {
+      return new Map();
+    }
+    recentHoldingScreens() {
       return new Map();
     }
     attentionHolds() {
@@ -105,6 +109,31 @@ describe('Needs attention guide and recommendations', () => {
         evidence: expect.stringContaining('Source 15'),
       }),
     ]);
+  });
+
+  it('scopes an intentional loop exemption to an assigned stream identity', async () => {
+    const exempt = (streamId: number, action = 'exempt-loop') =>
+      POST(
+        new Request('http://localhost/api/attention', {
+          method: 'POST',
+          body: JSON.stringify({ channelId: 1, streamId, kind: 'loop', action }),
+        }),
+      );
+
+    expect((await exempt(15)).status).toBe(404);
+    expect(mocks.updateHold).not.toHaveBeenCalled();
+    expect((await exempt(11)).status).toBe(200);
+    expect(mocks.updateHold).toHaveBeenCalledWith(
+      expect.any(String),
+      'intentional-loop:[11,"stream-11"]',
+      null,
+    );
+    expect((await exempt(11, 'remove-loop-exemption')).status).toBe(200);
+    expect(mocks.updateHold).toHaveBeenLastCalledWith(
+      expect.any(String),
+      'intentional-loop:[11,"stream-11"]',
+      undefined,
+    );
   });
 
   it.each([

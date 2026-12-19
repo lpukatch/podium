@@ -714,7 +714,7 @@ describe('the soak phase', () => {
       expect.arrayContaining([expect.objectContaining({ streamId: 102, status: 'queued' })]),
     );
     expect(store.soakResults([102]).get(102)?.diagnostics).toMatchObject({
-      selection: { reason: 'Frozen or looping picture report', scheduledSeconds: 240 },
+      selection: { reason: 'Targeted video diagnostic', scheduledSeconds: 240 },
       videoCoverage: { reason: 'sampler_busy' },
     });
     script.run = async () => clean(240_000);
