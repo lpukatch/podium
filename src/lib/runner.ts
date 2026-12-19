@@ -2742,7 +2742,7 @@ export class Runner {
       // viewer aborted the pass. Best-effort: a soak is extra information, and
       // a failure to gather it must not fail a pass that already did its job.
       try {
-        await this.soakPhase(
+        const { videoObserved } = await this.soakPhase(
           {
             abort,
             limits,
@@ -2762,6 +2762,11 @@ export class Runner {
           },
           config,
         );
+        if (config.PODIUM_DEMOTE_CONTENT_FAULTS && videoObserved) {
+          // Ordering ran before these samples completed. Revisit the result
+          // before an idle sleep can carry us past confirmation or recovery.
+          counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, Date.now());
+        }
       } catch (error) {
         log(`soak phase failed: ${errorText(error)}`);
       }
@@ -3662,9 +3667,9 @@ export class Runner {
       gridExpiresAt: number | null;
     },
     config: Config,
-  ): Promise<{ soaked: number; drops: number }> {
+  ): Promise<{ soaked: number; drops: number; videoObserved: boolean }> {
     const { abort, limits, loginsByProvider, streamById, providerNames, log } = context;
-    const none = { soaked: 0, drops: 0 };
+    const none = { soaked: 0, drops: 0, videoObserved: false };
     // A viewer arrived during the probe lanes. Whatever capacity looked free a
     // moment ago is not, and a soak is the least interruptible work here.
     if (abort.aborted) return none;
@@ -4101,6 +4106,7 @@ export class Runner {
     let videoReservedFor = reservedVideo;
     let spent = 0;
     let drops = 0;
+    let videoObserved = false;
     const soakVideo = { checked: 0, suspected: 0, incomplete: 0 };
 
     /**
@@ -4400,6 +4406,7 @@ export class Runner {
                     },
                   },
                 );
+                if (result.contentObservation) videoObserved = true;
               }
             } catch (error) {
               log(`could not record the soak of ${name}: ${errorText(error)}`);
@@ -4453,7 +4460,7 @@ export class Runner {
         `soaked ${spent} stream(s), ${drops} drop(s) recorded; video: ${soakVideo.checked} no repeat observed, ${soakVideo.suspected} suspected, ${soakVideo.incomplete} incomplete or unknown`,
       );
     }
-    return { soaked: spent, drops };
+    return { soaked: spent, drops, videoObserved };
   }
 
   private summarizeSoakQueue(
@@ -4514,6 +4521,7 @@ export class Runner {
       assigned: number;
       removed: number;
       measured: number;
+      nextEligibleAt?: number | null;
     },
     strategy: RankStrategy,
     /** The pass's one stability read, shared rather than queried again. */
@@ -4579,7 +4587,13 @@ export class Runner {
     client: DispatcharrClient,
     channelId: number,
     entries: RankEntry[],
-    counters: { reordered: number; unchanged: number; assigned: number; removed: number },
+    counters: {
+      reordered: number;
+      unchanged: number;
+      assigned: number;
+      removed: number;
+      nextEligibleAt?: number | null;
+    },
     log: (m: string) => void,
     assigned: number[] = [],
     strategy: RankStrategy,
@@ -4887,6 +4901,12 @@ export class Runner {
         primary = primaryFor(freshDropped.order, content?.baseline ?? live.streams);
         const adjusted = content?.apply(primary.order, ranking);
         contentDecision = adjusted?.decision;
+        if (contentDecision) {
+          counters.nextEligibleAt = Math.min(
+            counters.nextEligibleAt ?? Infinity,
+            contentDecision.expiresAt,
+          );
+        }
         failover = diversifyBackups(
           adjusted?.order ?? primary.order,
           ranking,

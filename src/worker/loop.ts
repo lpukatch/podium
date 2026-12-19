@@ -68,14 +68,11 @@ function clock(ms: number): string {
  * actually differ, bounded by the idle cap so a stream the provider added in
  * the meantime is still picked up.
  *
- * Two things can change that answer without anybody touching the install, and
- * both are known to the millisecond by the pass that just ran:
+ * The pass records the times at which the answer can change without operator input:
  *
  *   - `nextDueAt`  -- the earliest cached verdict falling due for a re-probe.
- *   - `nextEligibleAt` -- the earliest channel the gate held back turning
- *     eligible: a kickoff arriving where the clock alone decides it, and
- *     otherwise the next EPG grid landing, which is the only thing that can
- *     change the rest. See `AllowResult.eligibleAt`.
+ *   - `nextEligibleAt` -- when a programme gate opens, the guide refreshes,
+ *     or local content evidence needs another ordering decision.
  *
  * This used to ask a much blunter question -- "did the pass hold anything back
  * for a reason the clock could clear?" -- and if so kept the base cadence. That

@@ -405,21 +405,24 @@ describe('local content ordering', () => {
         rules,
       });
       const log = vi.fn();
+      const counters = {
+        reordered: 0,
+        unchanged: 0,
+        assigned: 0,
+        removed: 0,
+        nextEligibleAt: null as number | null,
+      };
       // biome-ignore lint/complexity/useLiteralKeys: Exercise the private final worker stage.
-      await runner['reorder'](
-        client,
-        channel.id,
-        entries,
-        { reordered: 0, unchanged: 0, assigned: 0, removed: 0 },
-        log,
-        live.streams,
-        strategy,
-        { channel: live, channelName: channel.name, byId: streams, providerNames: new Map() },
-      );
+      await runner['reorder'](client, channel.id, entries, counters, log, live.streams, strategy, {
+        channel: live,
+        channelName: channel.name,
+        byId: streams,
+        providerNames: new Map(),
+      });
       expect(log.mock.calls.flat()).not.toEqual(
         expect.arrayContaining([expect.stringContaining('reorder failed')]),
       );
-      return log;
+      return { log, nextEligibleAt: counters.nextEligibleAt };
     };
     try {
       recordSoak(2);
@@ -455,10 +458,11 @@ describe('local content ordering', () => {
           after: { order: [5, 4], content: inspect().decision },
         },
       ]);
-      const dryLog = await run(true);
-      expect(dryLog).toHaveBeenCalledWith(
+      const dryRun = await run(true);
+      expect(dryRun.log).toHaveBeenCalledWith(
         expect.stringMatching(/dry-run.*5,4.*confirmed a video freeze/),
       );
+      expect(dryRun.nextEligibleAt).toBe(BASE + 38 * MINUTE);
       expect(write).not.toHaveBeenCalled();
       const lock = store.tryChannelOrderLock(channel.id)!;
       try {
