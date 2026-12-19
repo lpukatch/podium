@@ -20,6 +20,7 @@ import {
   provisionConnectEvents,
 } from '../lib/connect';
 import { MAX_CONNECT_EVENT_AGE_MS, toLedgerEvents } from '../lib/connect-events';
+import { publishContentStats } from '../lib/content-publication';
 import { DispatcharrClient, type LiveChannel } from '../lib/dispatcharr';
 import { errorText } from '../lib/error-text';
 import { createWebhook, sweepDegraded, type Webhook } from '../lib/notify';
@@ -121,7 +122,13 @@ export function nextWait(
 export function buildRunner(
   config: Config,
   log: Log,
-): { runner: Runner; store: Store; liveConfig: () => Config; webhook: Webhook } {
+): {
+  runner: Runner;
+  store: Store;
+  liveConfig: () => Config;
+  webhook: Webhook;
+  rules: RulesSource;
+} {
   const rules = new RulesSource(config.rulesPath, log);
   const loaded = rules.get();
   if (!loaded.present) {
@@ -150,6 +157,7 @@ export function buildRunner(
     store,
     liveConfig,
     webhook,
+    rules,
     runner: new Runner({ config: liveConfig, store, rules, notify: webhook, log }),
   };
 }
@@ -202,7 +210,7 @@ const LOCK_RETRY_MS = 30_000;
  * window.
  */
 export async function startWorker(config: Config, log: Log): Promise<() => Promise<void>> {
-  const { runner, store, liveConfig, webhook } = buildRunner(config, log);
+  const { runner, store, liveConfig, webhook, rules } = buildRunner(config, log);
 
   const owner = lockOwner();
   let stopping = false;
@@ -233,6 +241,8 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   // catalogue and scores it twice, so two at once would race each other into
   // Teamarr's whole-set replacement.
   let syncing = false;
+  let publishingContent: Promise<void> | null = null;
+  let contentPublishFailed = false;
   // The stability ledger's half of the loop. `tracker` holds the legs still
   // open, so it must outlive any one poll; `polling` keeps a slow poll from
   // being overlapped by the next interval, which would hand the tracker two
@@ -251,6 +261,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   // failure, which is the cheapest way to recover from a token this client
   // cannot refresh.
   let client: DispatcharrClient | null = null;
+  let clientLogin: Promise<void> | null = null;
   let clientSignature = '';
   // Whether the previous pass threw. Run-failed notifications fire on the
   // transition into failing, not per retry: an outage fails every tick, and
@@ -295,23 +306,60 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       live.DISPATCHARR_PASSWORD,
     ]);
     if (!client || signature !== clientSignature) {
-      client = new DispatcharrClient(live.DISPATCHARR_URL, {
+      const next = new DispatcharrClient(live.DISPATCHARR_URL, {
         apiKey: live.DISPATCHARR_API_KEY,
         username: live.DISPATCHARR_USERNAME,
         password: live.DISPATCHARR_PASSWORD,
       });
+      client = next;
       clientSignature = signature;
       // Inside the rebuild, and before the client is handed out: a failed
       // login leaves `client` null so the next poll starts over rather than
       // reusing an unauthenticated one forever.
-      try {
-        await client.login();
-      } catch (error) {
-        client = null;
+      clientLogin = next.login().catch((error) => {
+        if (client === next) client = null;
         throw error;
-      }
+      });
     }
-    return client;
+    const connected = client;
+    await clientLogin;
+    return connected;
+  };
+
+  const checkContentPublication = (): void => {
+    if (publishingContent || !holding || stopping) return;
+    const live = currentConfig();
+    if (!live.hasCredentials || live.PODIUM_DRY_RUN) return;
+    const enabled = live.PODIUM_WRITE_STATS && live.PODIUM_PUBLISH_CONTENT_STATS;
+    const canWrite = () => {
+      if (!holding || stopping) return false;
+      const current = currentConfig();
+      return (
+        current.hasCredentials &&
+        !current.PODIUM_DRY_RUN &&
+        current.DISPATCHARR_URL === live.DISPATCHARR_URL &&
+        (current.PODIUM_WRITE_STATS && current.PODIUM_PUBLISH_CONTENT_STATS) === enabled
+      );
+    };
+    publishingContent = publishContentStats(
+      () => sessionClient(live),
+      store,
+      live.DISPATCHARR_URL,
+      rules.get().eligibility,
+      enabled,
+      canWrite,
+    )
+      .then(
+        (failures) => failures > 0,
+        () => true,
+      )
+      .then((failed) => {
+        if (failed && !contentPublishFailed) log('Advisory content stats sync failed; will retry.');
+        contentPublishFailed = failed;
+      })
+      .finally(() => {
+        publishingContent = null;
+      });
   };
 
   /**
@@ -985,6 +1033,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       checkSoakWake();
       checkSettingsWake();
       checkSync();
+      checkContentPublication();
     }, 30_000);
     beat.unref?.();
 
@@ -1006,6 +1055,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     // undo, and this line is what someone reads to check before walking away.
     if (currentConfig().PODIUM_DRY_RUN) log('DRY RUN: nothing will be written to Dispatcharr');
 
+    checkContentPublication();
     pass = tick();
     log(
       `paced loop started${waited ? ' (lock acquired)' : ''}, considering a pass every ` +
@@ -1028,7 +1078,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     // force-exits 2s after a signal regardless, so a wedged pass cannot hold
     // the process open past that anyway.
     await Promise.race([
-      pass?.catch(() => {}),
+      Promise.allSettled([pass, publishingContent]),
       new Promise<void>((resolve) => setTimeout(resolve, STOP_DRAIN_MS).unref?.()),
     ]);
     try {

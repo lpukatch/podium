@@ -1305,6 +1305,31 @@ export class DispatcharrClient {
     );
   }
 
+  /** Read the current identity and stats before changing only the content fields. */
+  async streamStats(streamId: number): Promise<{
+    streamHash: string;
+    stats: Record<string, unknown>;
+  } | null> {
+    const path = `/api/channels/streams/${streamId}/`;
+    const resp = await this.request('GET', path);
+    if (resp.status === 404) return null;
+    if (!resp.ok) throw new DispatcharrError(`GET ${path} -> ${resp.status}`, resp.status);
+    const row = (await resp.json()) as {
+      stream_hash?: string;
+      is_stale?: boolean;
+      stream_stats?: unknown;
+    };
+    const raw = row.stream_stats;
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (parsed != null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
+      throw new Error('Unexpected stream stats format');
+    }
+    return {
+      streamHash: row.is_stale ? '' : (row.stream_hash ?? ''),
+      stats: (parsed as Record<string, unknown> | null | undefined) ?? {},
+    };
+  }
+
   /**
    * Publish probe results to a stream's `stream_stats`.
    *

@@ -11,6 +11,7 @@
 
 import { publishCatalogueSnapshot } from './catalogue-snapshot';
 import type { Config } from './config';
+import { contentScopes } from './content-stats';
 import { DeferralLog } from './deferral-log';
 import {
   type ActiveSession,
@@ -3666,6 +3667,13 @@ export class Runner {
     if (slots === 0) return none;
 
     const phaseStart = new Date();
+    const contentScope = contentScopes(
+      config.DISPATCHARR_URL,
+      context.channels,
+      context.groupNames,
+      context.eligibility,
+      store.attentionHolds(phaseStart.getTime()),
+    );
     const windowOpen = soakWindowOpen(config.PODIUM_SOAK_WINDOW, phaseStart);
     // A whole-catalogue run someone asked to start *now* gets the same generous
     // per-pass budget a window sweep gets, and is the only thing that overrides
@@ -4233,6 +4241,7 @@ export class Runner {
             const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
             const samplerReserved =
               videoReservedFor !== undefined && videoReservedFor !== job.streamId;
+            const stream = streamById.get(job.streamId);
             const result = await soakStream(job.url, {
               seconds: jobSeconds,
               userAgent: soakUserAgent(config),
@@ -4369,10 +4378,13 @@ export class Runner {
                     result.diagnostics?.videoCoverage?.reason === 'sampler_busy'
                     ? undefined
                     : request,
-                  streamById.get(job.streamId)?.streamHash,
-                  (channelId) => {
-                    const gate = soakGate.channel(channelId);
-                    return !('reason' in gate) && gate.content === (selected?.content ?? null);
+                  stream?.streamHash,
+                  {
+                    contentScope: stream && contentScope(stream),
+                    reportMatches: (channelId) => {
+                      const gate = soakGate.channel(channelId);
+                      return !('reason' in gate) && gate.content === (selected?.content ?? null);
+                    },
                   },
                 );
               }

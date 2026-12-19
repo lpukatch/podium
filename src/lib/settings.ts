@@ -365,6 +365,15 @@ export const FIELDS: FieldSpec[] = [
     group: 'publishing',
   },
   {
+    key: 'PODIUM_PUBLISH_CONTENT_STATS',
+    kind: 'boolean',
+    label: 'Publish advisory content evidence',
+    help: 'Share recent confirmed or clear video evidence with Dispatcharr. This does not change stream order.',
+    requiresAll: [{ key: 'PODIUM_WRITE_STATS', state: 'on' }],
+    section: 'behaviour',
+    group: 'publishing',
+  },
+  {
     key: 'PODIUM_METRICS_CHANNELS',
     kind: 'boolean',
     label: 'Per-channel metrics',
