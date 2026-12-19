@@ -235,7 +235,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         [proposed.demotedId, ...targetOrder.filter((streamId) => streamId !== proposed.demotedId)],
         ranking,
       );
-      if (!decision || decision.kind !== proposed.kind || proposed.expiresAt <= Date.now()) {
+      if (!decision || decision.kind !== proposed.kind) {
         return contentChanged();
       }
       contentDecision = decision;
@@ -247,6 +247,12 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         { status: 409 },
       );
     }
+    if (
+      contentDecision &&
+      body.content &&
+      Math.min(contentDecision.expiresAt, body.content.expiresAt) <= Date.now()
+    )
+      return contentChanged();
     await client.setStreamOrder(id, targetOrder);
     try {
       store.rememberReorder(

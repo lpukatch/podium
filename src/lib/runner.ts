@@ -4976,9 +4976,9 @@ export class Runner {
       if (!orderLock.renew()) throw new Error('channel order lock expired');
       // Keep earned confirmations for a retry if Dispatcharr rejects the write.
       // A policy override is only consumed when the new order actually lands.
-      if (contentDecision && contentDecision.expiresAt <= Date.now()) return;
       if (live && (contentDecision || primary.decision?.reason !== 'policy-changed'))
         savePrimary(primary.state);
+      if (contentDecision && contentDecision.expiresAt <= Date.now()) return;
       await client.setStreamOrder(channelId, writeOrder);
       const primaryChanged = writeOrder[0] !== baseline[0];
       try {
