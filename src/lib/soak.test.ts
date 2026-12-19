@@ -303,6 +303,12 @@ describe('soakStream', () => {
       maxTestedPeriodSeconds: 23,
     });
     expect(sampled.diagnostics?.videoCoverage?.reason).toBeUndefined();
+    if (message.startsWith('[aist')) {
+      expect(sampled.contentObservation?.coverage.longestWindowSeconds).toBe(45);
+    } else {
+      expect(sampled.contentObservation).toBeUndefined();
+    }
+    expect(busy.contentObservation).toBeUndefined();
     expect(busy.diagnostics?.videoCoverage).toMatchObject({
       reason: 'sampler_busy',
       usableFrames: 0,
@@ -328,6 +334,7 @@ describe('soakStream', () => {
       });
       expect(result.legs).toHaveLength(2);
       expect(result.diagnostics?.visual).toBeUndefined();
+      expect(result.contentObservation).toBeUndefined();
       expect(result.diagnostics?.videoCoverage).toEqual({
         sampledSeconds: 12,
         usableFrames: 14,
@@ -362,6 +369,7 @@ describe('soakStream', () => {
         backoffMs: [0],
       });
       expect(result.legs).toHaveLength(2);
+      expect(result.contentObservation?.reconnected).toBe(true);
       expect(result.diagnostics?.videoCoverage).toEqual({
         usableFrames: 14,
         sampledSeconds: 12,

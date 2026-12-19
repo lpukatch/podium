@@ -71,10 +71,10 @@ import { AbortFlag, laneKey, type ProbeJob, runLanes } from './scheduler';
 import { withRulesLock } from './server/state';
 import { describeSoakAudio } from './soak-audio';
 import { describeSoakBlackout } from './soak-blackout';
+import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { describeSoakSamplerFailure } from './soak-diagnostics';
 import {
-  CONFIRMATION_SOAK_REASON,
-  EVENT_SOAK_RETRY_MS,
+  EVENT_SOAK_REASON,
   eventSoakWindow,
   laneQuotas,
   lowBitrateSoakCandidates,
@@ -2052,7 +2052,7 @@ export class Runner {
           const wake = Math.min(
             nextLive === undefined ? Infinity : nextLive + grace,
             event && now < event.end
-              ? Math.max(event.start, Math.min(event.end, now + EVENT_SOAK_RETRY_MS))
+              ? Math.max(event.start, Math.min(event.end, now + SOAK_CONTENT_RETRY_MS))
               : Infinity,
           );
           if (Number.isFinite(wake)) {
@@ -3710,7 +3710,7 @@ export class Runner {
     try {
       const now = phaseStart.getTime();
       const programmes = currentProgrammes(context.epgRows as never[], phaseStart);
-      const eventWindows = new Map<number, { start: number; end: number }>();
+      const eventWindows = new Map<number, ReturnType<typeof eventSoakWindow>>();
       const managed = new Set<number>();
       for (const channel of context.managedChannels) {
         const groupName =
@@ -3741,9 +3741,16 @@ export class Runner {
         const candidates = rows.flatMap((row) => {
           const event = row.slot <= 1 ? eventWindows.get(row.channelId) : undefined;
           const last = previous.get(row.streamId);
-          const reason = targetedSoakReason(last, now, event?.start, windowOpen);
+          const reason = targetedSoakReason(
+            last,
+            now,
+            event?.start,
+            windowOpen,
+            event !== undefined && now < event.screeningEnd,
+          );
           if (!reason) return [];
-          return [{ ...row, reason, end: event?.end ?? Infinity, last }];
+          const end = reason === EVENT_SOAK_REASON ? event?.screeningEnd : event?.end;
+          return [{ ...row, reason, end: end ?? Infinity, last }];
         });
         if (candidates.length && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
           deferVideo('Live event video checks deferred outside the soak window.');
@@ -3765,8 +3772,7 @@ export class Runner {
           };
           candidates.sort(
             (a, b) =>
-              Number(b.reason === CONFIRMATION_SOAK_REASON) -
-                Number(a.reason === CONFIRMATION_SOAK_REASON) ||
+              Number(a.reason === EVENT_SOAK_REASON) - Number(b.reason === EVENT_SOAK_REASON) ||
               a.slot - b.slot ||
               risk(b) - risk(a) ||
               (a.last?.completedAt ?? 0) - (b.last?.completedAt ?? 0) ||

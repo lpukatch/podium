@@ -47,6 +47,12 @@ import { type PlaybackReport, REPORT_REPEAT_MS, TARGETED_SOAK_SECONDS } from './
 import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
 import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
+import {
+  observeSoakContent,
+  type SoakContentEvidence,
+  type SoakContentSummary,
+  summarizeSoakContent,
+} from './soak-content';
 import type { SoakVideoCoverage, SoakVisual } from './soak-visual';
 import type { Leg, StabilityRecord } from './stability';
 import { pickBestVariant, type VariantVerdict, verdictStatus } from './variants';
@@ -819,6 +825,7 @@ export interface StoredSoakRequest extends SoakRequest {
 /** The last fully completed active soak for a stream. */
 export interface StoredSoakResult {
   diagnostics?: SoakDiagnostics;
+  contentHealth?: SoakContentSummary;
   observationId?: string;
   previousVideo?: StoredVideoObservation;
   streamId: number;
@@ -1685,6 +1692,7 @@ export class Store {
         ['soak_results', 'video_identity TEXT'],
         ['soak_results', 'observation_id TEXT'],
         ['soak_results', 'video_evidence TEXT'],
+        ['soak_results', 'content_evidence TEXT'],
         // Rules Podium itself last generated, kept separate from the merged
         // ruleset so stale-rule pruning never treats hand-written rules as its own.
         ['teamarr_rules', "generated TEXT NOT NULL DEFAULT '[]'"],
@@ -4438,18 +4446,35 @@ export class Store {
 
   /** Save the display summary for a soak that was allowed to finish. */
   recordSoakResult(streamId: number, result: SoakResult, streamHash?: string): void {
+    this.db.transaction(() => this.saveSoakResult(streamId, result, streamHash)).immediate();
+  }
+
+  private saveSoakResult(streamId: number, result: SoakResult, streamHash?: string): void {
     const completedAt = Date.now();
     const coverage = result.diagnostics?.videoCoverage;
-    const observationId = coverage ? randomUUID() : null;
+    const observation = result.stopped ? undefined : result.contentObservation;
+    const observationId = observation?.id ?? (coverage ? randomUUID() : null);
     const evidence: StoredVideoObservation | null =
       observationId && coverage?.usableFrames
         ? { observationId, completedAt, coverage, visual: result.diagnostics?.visual }
         : null;
+    let content: SoakContentEvidence | undefined;
+    if (streamHash && observation) {
+      const row = this.sql(
+        'SELECT content_evidence FROM soak_results WHERE stream_id = ? AND video_identity = ?',
+      ).get(streamId, streamHash) as { content_evidence: string | null } | undefined;
+      content = observeSoakContent(
+        row?.content_evidence
+          ? (JSON.parse(row.content_evidence) as SoakContentEvidence)
+          : undefined,
+        observation,
+      );
+    }
     this.sql(
       `INSERT INTO soak_results
          (stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics,
-          video_identity, observation_id, video_evidence)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          video_identity, observation_id, video_evidence, content_evidence)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(stream_id) DO UPDATE SET
          completed_at = excluded.completed_at,
          held_ms = excluded.held_ms,
@@ -4462,6 +4487,10 @@ export class Store {
          video_evidence = CASE
            WHEN excluded.video_evidence IS NOT NULL THEN excluded.video_evidence
            WHEN excluded.video_identity = soak_results.video_identity THEN soak_results.video_evidence
+         END,
+         content_evidence = CASE
+           WHEN excluded.content_evidence IS NOT NULL THEN excluded.content_evidence
+           WHEN excluded.video_identity = soak_results.video_identity THEN soak_results.content_evidence
          END`,
     ).run(
       streamId,
@@ -4474,6 +4503,7 @@ export class Store {
       streamHash || null,
       observationId,
       evidence ? JSON.stringify(evidence) : null,
+      content ? JSON.stringify(content) : null,
     );
   }
 
@@ -4486,7 +4516,7 @@ export class Store {
   ): void {
     this.db
       .transaction(() => {
-        this.recordSoakResult(streamId, result, streamHash);
+        this.saveSoakResult(streamId, result, streamHash);
         if (!request) return;
         const spent = this.sql(
           `DELETE FROM soak_requests
@@ -4509,13 +4539,14 @@ export class Store {
   ): Map<number, StoredSoakResult> {
     const out = new Map<number, StoredSoakResult>();
     if (streamIds.length === 0) return out;
+    const now = Date.now();
     for (let i = 0; i < streamIds.length; i += 400) {
       const chunk = streamIds.slice(i, i + 400);
       const holes = chunk.map(() => '?').join(',');
       const rows = this.db
         .prepare(
           `SELECT stream_id, completed_at, held_ms, drops, failed_dials, unreachable, diagnostics,
-                  observation_id, video_evidence, video_identity
+                  observation_id, video_evidence, video_identity, content_evidence
              FROM soak_results WHERE stream_id IN (${holes})`,
         )
         .all(...chunk) as Array<{
@@ -4529,6 +4560,7 @@ export class Store {
         observation_id: string | null;
         video_evidence: string | null;
         video_identity: string | null;
+        content_evidence: string | null;
       }>;
       for (const row of rows) {
         if (identities && identities.get(row.stream_id)?.streamHash !== row.video_identity) {
@@ -4544,6 +4576,12 @@ export class Store {
           drops: row.drops,
           failedDials: row.failed_dials,
           unreachable: Boolean(row.unreachable),
+          ...(row.content_evidence && {
+            contentHealth: summarizeSoakContent(
+              JSON.parse(row.content_evidence) as SoakContentEvidence,
+              now,
+            ),
+          }),
           ...(row.diagnostics && { diagnostics: JSON.parse(row.diagnostics) as SoakDiagnostics }),
           ...(row.observation_id && { observationId: row.observation_id }),
           ...(evidence &&

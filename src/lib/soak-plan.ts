@@ -41,6 +41,7 @@
 
 import type { Programme } from './eligibility';
 import type { ProbeResult } from './probe';
+import { SOAK_CONTENT_EXPIRY_MS, SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { SOAK_VIDEO_MAX_PERIOD_SECONDS } from './soak-visual';
 import type { StabilityRecord } from './stability';
 import type { StoredSoakResult } from './store';
@@ -140,10 +141,10 @@ export type SoakReason = (typeof SOAK_REASONS)[number];
 export const SCREENING_SOAK_SECONDS = 45;
 const DAY_MS = 86_400_000;
 
-export const EVENT_SOAK_RETRY_MS = 5 * 60_000;
 const EVENT_SOAK_WINDOW_MS = 30 * 60_000;
 export const EVENT_SOAK_REASON = 'Live event video check';
 export const CONFIRMATION_SOAK_REASON = 'Recheck suspected freeze or loop';
+export const RECOVERY_SOAK_REASON = 'Check recovery after confirmed freeze or loop';
 
 /** A bitrate outlier is a reason to look, never a content finding. */
 export function lowBitrateSoakCandidates(video: ReadonlyMap<number, { result: ProbeResult }>) {
@@ -170,7 +171,8 @@ export function lowBitrateSoakCandidates(video: ReadonlyMap<number, { result: Pr
 
 export function eventSoakWindow(programme: Programme, graceMinutes: number) {
   const start = programme.start.getTime() + graceMinutes * 60_000;
-  return { start, end: Math.min(start + EVENT_SOAK_WINDOW_MS, programme.end.getTime()) };
+  const end = programme.end.getTime();
+  return { start, end, screeningEnd: Math.min(start + EVENT_SOAK_WINDOW_MS, end) };
 }
 
 /** Selection only: a recheck is a new observation, never a confirmed fault. */
@@ -179,7 +181,12 @@ export function targetedSoakReason(
   now: number,
   eventStart: number | undefined,
   windowOpen: boolean,
-): typeof EVENT_SOAK_REASON | typeof CONFIRMATION_SOAK_REASON | undefined {
+  screenEvent = eventStart !== undefined,
+):
+  | typeof EVENT_SOAK_REASON
+  | typeof CONFIRMATION_SOAK_REASON
+  | typeof RECOVERY_SOAK_REASON
+  | undefined {
   const coverage = last?.diagnostics?.videoCoverage;
   const visual = coverage?.usableFrames ? last?.diagnostics?.visual : undefined;
   const previous = last?.previousVideo;
@@ -187,14 +194,29 @@ export function targetedSoakReason(
   const reason = last?.diagnostics?.selection?.reason;
   const recheck =
     reason === CONFIRMATION_SOAK_REASON || reason === 'Recheck suspected repeating video';
-  const attempted = reason === EVENT_SOAK_REASON || recheck;
+  const attempted = reason === EVENT_SOAK_REASON || recheck || reason === RECOVERY_SOAK_REASON;
   const complete =
     !coverage?.reason && (coverage?.maxTestedPeriodSeconds ?? 0) >= SOAK_VIDEO_MAX_PERIOD_SECONDS;
   const age = last ? now - last.completedAt : Infinity;
-  if (attempted && age < EVENT_SOAK_RETRY_MS) return undefined;
+  if (attempted && age < SOAK_CONTENT_RETRY_MS) return undefined;
+  const health = last?.contentHealth;
+  if (health) {
+    const findings = [health.loop, health.freeze].filter(
+      (finding) =>
+        finding &&
+        now - finding.observedAt < SOAK_CONTENT_EXPIRY_MS &&
+        (eventStart === undefined ? windowOpen : finding.observedAt >= eventStart),
+    );
+    if (findings.length && now - health.lastObservedAt >= SOAK_CONTENT_RETRY_MS) {
+      return findings.some((finding) => finding?.state === 'suspected')
+        ? CONFIRMATION_SOAK_REASON
+        : RECOVERY_SOAK_REASON;
+    }
+  }
   if (
+    !health &&
     evidence !== undefined &&
-    now - evidence < EVENT_SOAK_WINDOW_MS &&
+    now - evidence < SOAK_CONTENT_EXPIRY_MS &&
     (eventStart === undefined ? windowOpen : evidence >= eventStart) &&
     !(recheck && (visual || complete)) &&
     !(complete && !visual)
@@ -202,6 +224,7 @@ export function targetedSoakReason(
     return CONFIRMATION_SOAK_REASON;
   }
   if (
+    screenEvent &&
     eventStart !== undefined &&
     (!last || last.completedAt < eventStart || (!visual && !complete))
   ) {
