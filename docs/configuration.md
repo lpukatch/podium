@@ -783,8 +783,11 @@ context. These fields do not change technical stats such as `alive`,
 `blank_detected`, `stability_score`, or `quality_score`.
 
 The worker reconciles evidence on its 30-second heartbeat, even if no probe
-is due. Turn off **Publish advisory content evidence** to withdraw the fields'
-values on the next successful sync. Dry run prevents these cleanup writes too.
+is due. It reuses channel and group assignments for up to one minute.
+Turn off **Publish advisory content evidence** to withdraw the fields'
+values on the next successful sync. Disabling **Write stats** or enabling dry
+run pauses all stats writes, including withdrawals. Pending withdrawals resume
+when stats writes are allowed again.
 Dispatcharr receives a fresh stats update timestamp when the values change.
 Teamarr may still have an older copy in its own cache.
 

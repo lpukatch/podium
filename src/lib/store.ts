@@ -311,6 +311,14 @@ CREATE TABLE IF NOT EXISTS channel_order_locks (
   expires_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS stream_stats_locks (
+  source     TEXT    NOT NULL,
+  stream_id  INTEGER NOT NULL,
+  owner      TEXT    NOT NULL,
+  expires_at INTEGER NOT NULL,
+  PRIMARY KEY (source, stream_id)
+);
+
 CREATE TABLE IF NOT EXISTS reorder_history (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   channel_id    INTEGER NOT NULL,
@@ -1137,6 +1145,7 @@ export const REORDER_HISTORY_PER_CHANNEL = 20;
 // Longer than a Dispatcharr channel read (including retries and JWT refresh)
 // plus one write. Renew immediately before the write, in case the read stalled.
 const CHANNEL_ORDER_LOCK_MS = 15 * 60_000;
+const STREAM_STATS_LOCK_MS = 5 * 60_000;
 
 interface ReorderHistoryRow {
   id: number;
@@ -2283,6 +2292,7 @@ export class Store {
       this.sql('DELETE FROM reorder_history WHERE written_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM primary_retention WHERE updated_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
+      this.sql('DELETE FROM stream_stats_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM scoped_content_evidence WHERE observed_at < ?').run(now - 86_400_000);
@@ -4830,6 +4840,34 @@ export class Store {
        UNION SELECT stream_id FROM scoped_content_evidence WHERE observed_at > ?`,
     ).all(source, since) as Array<{ stream_id: number }>;
     return rows.map((row) => row.stream_id);
+  }
+
+  hasContentPublication(source: string, streamId: number): boolean {
+    return !!this.sql(
+      'SELECT 1 FROM published_content_stats WHERE source = ? AND stream_id = ?',
+    ).get(source, streamId);
+  }
+
+  /** Serialize whole-object stats writes across the worker and web processes. */
+  tryStreamStatsLock(source: string, streamId: number): (() => void) | null {
+    const owner = randomUUID();
+    const now = Date.now();
+    const result = this.sql(
+      `INSERT INTO stream_stats_locks (source, stream_id, owner, expires_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(source, stream_id) DO UPDATE
+         SET owner = excluded.owner, expires_at = excluded.expires_at
+         WHERE stream_stats_locks.expires_at <= ?`,
+    ).run(source, streamId, owner, now + STREAM_STATS_LOCK_MS, now);
+    if (result.changes === 0) return null;
+    return () => {
+      try {
+        this.sql(
+          'DELETE FROM stream_stats_locks WHERE source = ? AND stream_id = ? AND owner = ?',
+        ).run(source, streamId, owner);
+      } catch {
+        this.warn(`Could not release the stats lock for stream ${streamId}`);
+      }
+    };
   }
 
   trackContentPublication(source: string, streamId: number, pending: boolean): void {

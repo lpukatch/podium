@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { intentionalLoopKey } from './content-display';
-import { publishContentStats } from './content-publication';
+import { publishContentStats, publishProbeStats } from './content-publication';
 import { contentScopes } from './content-stats';
 import type { Channel } from './dispatcharr';
 import { AFTER_EPG_START, ASSIGNED, DEFAULT_POLICY, Eligibility } from './eligibility';
@@ -108,23 +108,17 @@ describe('global content stats', () => {
       quality_score: 0.9,
     };
     let stats: Record<string, unknown> = technical;
+    const log = vi.fn();
     const client = {
-      channels: async () => channels,
-      groups: async () => [],
-      streamStats: async () => ({ streamHash: hash, stats }),
+      channels: vi.fn(async () => channels),
+      groups: vi.fn(async () => []),
+      streamStats: vi.fn(async () => ({ streamHash: hash, stats })),
       setStreamStats: vi.fn(async (_id: number, next: Record<string, unknown>) => {
         stats = next;
       }),
     };
-    const sync = (enabled = true) =>
-      publishContentStats(
-        async () => client,
-        store,
-        source,
-        eligibility,
-        enabled,
-        () => true,
-      );
+    const sync = (enabled = true, canWrite = () => true) =>
+      publishContentStats(async () => client, store, source, eligibility, enabled, canWrite, log);
     const soak = (minute: number, levels: number[], collectionScope: string | null = scope) => {
       now.mockReturnValue(BASE + minute * MINUTE);
       store.finishSoak(
@@ -158,13 +152,47 @@ describe('global content stats', () => {
         content_expires_at_ms: BASE + 44 * MINUTE,
       });
 
+      now.mockReturnValue(BASE + 14.5 * MINUTE);
+      client.channels.mockClear();
+      client.groups.mockClear();
       // An ordinary probe replaced stream_stats; the next beat restores evidence.
       stats = technical;
       await sync();
       expect(stats.content_fault).toBe(1);
+      expect(client.channels).not.toHaveBeenCalled();
+      expect(client.groups).not.toHaveBeenCalled();
+
+      // Pause the publisher after reading the old row. A manual check using
+      // another SQLite connection must wait instead of writing into that gap.
+      const read = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      stats = technical;
+      client.streamStats.mockImplementationOnce(async () => {
+        const row = { streamHash: hash, stats };
+        read.resolve();
+        await resume.promise;
+        return row;
+      });
+      const publication = sync();
+      await read.promise;
+      const probeStore = new Store(file);
+      const fresh = { ...technical, alive: false, quality_score: 0.2 };
+      const probe = publishProbeStats(client, probeStore, source, stream.id, hash, fresh);
+      expect(stats).toBe(technical);
+      resume.resolve();
+      try {
+        await Promise.all([publication, probe]);
+      } finally {
+        probeStore.close();
+      }
+      expect(stats).toMatchObject({ ...fresh, content_fault: 1 });
+
       soak(20, MOVING);
+      stats = { ...stats, ...technical };
       await sync();
       expect(stats.content_fault).toBeNull();
+      expect(client.channels).toHaveBeenCalledTimes(1);
+      expect(client.groups).toHaveBeenCalledTimes(1);
       soak(26, MOVING);
       await sync();
       expect(stats.content_fault).toBe(0);
@@ -174,6 +202,7 @@ describe('global content stats', () => {
       await sync();
       expect(stats.content_fault).toBe(1);
       channels = [channel, event];
+      now.mockReturnValue(BASE + 39 * MINUTE);
       await sync();
       expect(stats.content_fault).toBeNull();
       channels = [channel];
@@ -197,6 +226,7 @@ describe('global content stats', () => {
       now.mockReturnValue(BASE + 92 * MINUTE);
       client.setStreamStats.mockRejectedValueOnce(new Error('offline'));
       expect(await sync()).toBe(1);
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/stream 4: .*offline/));
       expect(stats.content_fault).toBe(1); // A cached numeric threshold would still match.
       store.close();
       store = new Store(file);
@@ -210,6 +240,10 @@ describe('global content stats', () => {
 
       soak(98, MOVING);
       await sync();
+      expect(stats.content_fault).toBe(0);
+      client.setStreamStats.mockClear();
+      await sync(false, () => false);
+      expect(client.setStreamStats).not.toHaveBeenCalled();
       expect(stats.content_fault).toBe(0);
       await sync(false);
       expect(stats.content_fault).toBeNull();

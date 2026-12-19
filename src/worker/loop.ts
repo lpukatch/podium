@@ -329,16 +329,17 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   const checkContentPublication = (): void => {
     if (publishingContent || !holding || stopping) return;
     const live = currentConfig();
-    if (!live.hasCredentials || live.PODIUM_DRY_RUN) return;
-    const enabled = live.PODIUM_WRITE_STATS && live.PODIUM_PUBLISH_CONTENT_STATS;
+    if (!live.hasCredentials || live.PODIUM_DRY_RUN || !live.PODIUM_WRITE_STATS) return;
+    const enabled = live.PODIUM_PUBLISH_CONTENT_STATS;
     const canWrite = () => {
       if (!holding || stopping) return false;
       const current = currentConfig();
       return (
         current.hasCredentials &&
         !current.PODIUM_DRY_RUN &&
+        current.PODIUM_WRITE_STATS &&
         current.DISPATCHARR_URL === live.DISPATCHARR_URL &&
-        (current.PODIUM_WRITE_STATS && current.PODIUM_PUBLISH_CONTENT_STATS) === enabled
+        current.PODIUM_PUBLISH_CONTENT_STATS === enabled
       );
     };
     publishingContent = publishContentStats(
@@ -348,6 +349,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       rules.get().eligibility,
       enabled,
       canWrite,
+      log,
     )
       .then(
         (failures) => failures > 0,

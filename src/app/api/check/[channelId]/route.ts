@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireCredentials } from '@/lib/config';
 import { type ConsensusReport, checkStreamConsensus, describeConsensus } from '@/lib/consensus';
+import { publishProbeStats } from '@/lib/content-publication';
 import { DispatcharrClient } from '@/lib/dispatcharr';
 import {
   assignmentIsRule,
@@ -96,6 +97,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
   }
 
   let store: Store | null = null;
+  const statsWrites: Promise<void>[] = [];
   try {
     const url = new URL(request.url);
     let force = url.searchParams.get('force') === 'true';
@@ -441,9 +443,16 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       // per-probe publishing would have each login's stats overwrite the last,
       // and leave an arbitrary login's numbers standing.
       if (config.PODIUM_WRITE_STATS && !config.PODIUM_DRY_RUN) {
-        client
-          .setStreamStats(streamId, statsPayload(best, strategy.weights, stability.get(streamId)))
-          .catch(() => {});
+        statsWrites.push(
+          publishProbeStats(
+            client,
+            store,
+            config.DISPATCHARR_URL,
+            streamId,
+            streamById.get(streamId)?.streamHash,
+            statsPayload(best, strategy.weights, stability.get(streamId)),
+          ).catch(() => {}),
+        );
       }
     }
 
@@ -770,6 +779,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
   } catch (error) {
     return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
   } finally {
+    await Promise.all(statsWrites);
     store?.close();
   }
 }

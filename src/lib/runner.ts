@@ -11,6 +11,7 @@
 
 import { publishCatalogueSnapshot } from './catalogue-snapshot';
 import type { Config } from './config';
+import { publishProbeStats } from './content-publication';
 import { contentScopes } from './content-stats';
 import { DeferralLog } from './deferral-log';
 import {
@@ -1561,6 +1562,7 @@ export class Runner {
 
     const pacer = this.pacerFor(config);
     const { store } = this.deps;
+    const statsWrites = new Set<Promise<void>>();
     // Picked up fresh each run; the source only re-parses when the file moved.
     // plan() and reorderCachedOnly() fetch the matcher themselves, so only the
     // eligibility is needed at this level.
@@ -2466,14 +2468,19 @@ export class Runner {
             // Best-effort: publishing stats must never fail a probe. The same
             // ledger view the ranking below scores against, so the published
             // score and the order it explains cannot disagree.
-            client
-              .setStreamStats(
-                streamId,
-                statsPayload(best, strategy.weights, stability.get(streamId)),
-              )
+            const write = publishProbeStats(
+              client,
+              store,
+              config.DISPATCHARR_URL,
+              streamId,
+              source?.streamHash,
+              statsPayload(best, strategy.weights, stability.get(streamId)),
+            )
               .catch((err) => {
                 log(`stats publish failed for stream ${streamId}: ${String(err)}`);
-              });
+              })
+              .finally(() => statsWrites.delete(write));
+            statsWrites.add(write);
           }
         },
       });
@@ -2863,6 +2870,7 @@ export class Runner {
       this.emit({ phase: 'failed', message: PASS_FAILURE_LABELS[failureReason] });
       throw error;
     } finally {
+      await Promise.all(statsWrites);
       this.flushCatalogueOrders(config.cataloguePath);
       this.activeAbort = null;
       this.running = false;

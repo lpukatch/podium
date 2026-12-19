@@ -1319,8 +1319,14 @@ export class DispatcharrClient {
       is_stale?: boolean;
       stream_stats?: unknown;
     };
-    const raw = row.stream_stats;
-    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    let parsed = row.stream_stats;
+    try {
+      // Older writers could leave a double-encoded object in this field.
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+    } catch {
+      throw new Error('Unexpected stream stats format');
+    }
     if (parsed != null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
       throw new Error('Unexpected stream stats format');
     }
@@ -1351,9 +1357,7 @@ export class DispatcharrClient {
       stream_stats_updated_at: new Date().toISOString(),
     });
     if (!resp.ok) {
-      throw new DispatcharrError(
-        `PATCH stream ${streamId} stats -> ${resp.status}: ${(await resp.text()).slice(0, 200)}`,
-      );
+      throw new DispatcharrError(`PATCH stream ${streamId} stats -> ${resp.status}`, resp.status);
     }
   }
 
