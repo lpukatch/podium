@@ -37,6 +37,22 @@ Use normal sampling from the start of the existing connection. This gives ambigu
 
 These fixtures compare decoder work and repeat detection under controlled conditions. They do not measure the cost of a live provider connection, or the false-positive rate on broadcasts.
 
+## Check coverage on a running release
+
+Record the versions from `/api/health` and `/api/health/worker`. With read access to the running release's Podium database, run this command with Node 26:
+
+```sh
+node .ci/scripts/report-soak-coverage.mjs /app/data/podium.db 24
+```
+
+The command checks the content-health schema and reports aggregate sampled duration, coverage reasons, and saved-screen counts. It opens the database read-only and omits stream IDs, programme IDs, and fingerprints. Use a consistent SQLite backup if you cannot run it against the database in place.
+
+Each stream contributes only its latest completed soak. A skip can replace an earlier measured result. `not_recorded` means the result has no video coverage record. A nonzero duration means samples were taken; it does not establish that the feed was clear. `programme` counts completed soaks with a programme context, so it does not tell you how many eligible events went unmeasured.
+
+`retainedContentEvidence` counts stored findings on those streams. It includes older evidence preserved across soaks and does not check expiry, recovery, or the current programme. Use the channel preview for the current verdict.
+
+For the field gate, record eligible events and delivered first slots separately. Record how long targeted requests waited to start and whether the provider had a spare connection. Compare FFmpeg CPU and peak RSS against a copy-only baseline for the same live feed before comparing the results with the fixture table. Verify the artwork with an operator before saving a screen. Record matches, false positives, recovery, and expiry on representative broadcasts before enabling ranking changes.
+
 ## Default limits
 
 Podium uses the normal sampler when resources allow. It keeps one soak media sampler per process and uses one decoder and filter thread for video. The decoder accepts up to 9,437,184 pixels per frame. This allows room for coded-frame padding around 4K video. Podium also defers video sampling if less than 512 MiB of memory is available when it opens a soak connection. This is a headroom threshold, not a hard memory cap.
