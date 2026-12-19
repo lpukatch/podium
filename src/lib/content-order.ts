@@ -14,6 +14,7 @@ import { eventContentContext } from './soak-eligibility';
 import type { Store } from './store';
 
 type Guide = Parameters<typeof currentProgrammes>[0];
+const IDENTITY_READ_CONCURRENCY = 8;
 
 /** Re-read only assigned candidates; evidence for anything else cannot affect the first slot. */
 export async function readContentOrderInputs(
@@ -25,9 +26,9 @@ export async function readContentOrderInputs(
   const identities = new Map<number, Stream>();
   const ids = channel.streams.filter((id) => candidateIds.has(id) && byId.get(id)?.streamHash);
   const guide = channel.tvgId ? client.epgWindow().catch(() => null) : Promise.resolve([]);
-  for (let offset = 0; offset < ids.length; offset += 4) {
+  for (let offset = 0; offset < ids.length; offset += IDENTITY_READ_CONCURRENCY) {
     await Promise.all(
-      ids.slice(offset, offset + 4).map(async (id) => {
+      ids.slice(offset, offset + IDENTITY_READ_CONCURRENCY).map(async (id) => {
         const stream = byId.get(id)!;
         const live = await client.streamStats(id).catch(() => null);
         if (!stream.is_stale && live?.streamHash === stream.streamHash) identities.set(id, stream);

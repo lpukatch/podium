@@ -8,7 +8,7 @@ import { contentOrderPolicy } from './content-order';
 import { publishContentStats, publishProbeStats } from './content-publication';
 import { contentScopes, contentStats, UNKNOWN_CONTENT } from './content-stats';
 import type { Channel, DispatcharrClient, Stream } from './dispatcharr';
-import { AFTER_EPG_START, ASSIGNED, DEFAULT_POLICY, Eligibility } from './eligibility';
+import { AFTER_EPG_START, ALWAYS, ASSIGNED, DEFAULT_POLICY, Eligibility } from './eligibility';
 import type { ProbeResult, SoakResult } from './probe';
 import { simulateRanking } from './ranking-simulator';
 import { reorderChannelKey } from './reorder-history';
@@ -141,7 +141,10 @@ describe('global content stats', () => {
         },
         undefined,
         stream.streamHash,
-        { contentScope: collectionScope ?? undefined },
+        {
+          contentScope: collectionScope ?? undefined,
+          contentSource: reorderChannelKey(source, undefined),
+        },
       );
     };
     const still = Array<number>(40).fill(85);
@@ -279,6 +282,133 @@ describe('global content stats', () => {
     expect(contentStats(summary, at - 1, 'current')).toEqual(UNKNOWN_CONTENT);
     expect(contentStats(summary, at + 30 * MINUTE, 'current')).toEqual(UNKNOWN_CONTENT);
     expect(contentStats(summary, at, 'current').content_observed_at_ms).toBe(at);
+  });
+
+  it('publishes programme-scoped evidence for a live programme on an always-on channel', async () => {
+    const store = new Store(':memory:');
+    const now = vi.spyOn(Date, 'now').mockReturnValue(BASE + 8 * MINUTE);
+    const channelPolicy = new Eligibility(
+      new Map([[1, { ...DEFAULT_POLICY, mode: ALWAYS, measureOnly: true }]]),
+    );
+    const sourceKey = reorderChannelKey(source, undefined);
+    const otherSource = reorderChannelKey('http://different.test', undefined);
+    const context = JSON.stringify([channel.tvgId, BASE]);
+    const scope = contentScopes(
+      source,
+      [channel],
+      new Map(),
+      channelPolicy,
+      new Map(),
+    )(stream, context)!;
+    const sampleScope = (minute: number, contentSource: string, contentScope: string) => {
+      store.finishSoak(
+        stream.id,
+        {
+          heldMs: 40_000,
+          drops: 0,
+          failedDials: 0,
+          unreachable: false,
+          stopped: false,
+          legs: [],
+          contentObservation: sample(Array(40).fill(85), minute),
+        },
+        undefined,
+        stream.streamHash,
+        { contentSource, contentScope },
+      );
+    };
+    const client = {
+      channels: async () => [channel],
+      groups: async () => [],
+      epgWindow: async () => [
+        {
+          tvg_id: channel.tvgId,
+          is_live: true,
+          start_time: new Date(BASE).toISOString(),
+          end_time: new Date(BASE + 20 * MINUTE).toISOString(),
+        },
+      ],
+      streamStats: vi.fn(async () => ({ streamHash: stream.streamHash, stats: {} })),
+      setStreamStats: vi.fn(async () => {}),
+    };
+    try {
+      sampleScope(8, otherSource, 'other-scope');
+      expect(store.contentPublicationIds(sourceKey, BASE, 0, 64)).toEqual([]);
+      expect(store.contentPublicationIds(otherSource, BASE, 0, 64)).toEqual([stream.id]);
+      sampleScope(2, sourceKey, scope);
+      sampleScope(8, sourceKey, 'previous-programme');
+      sampleScope(8, sourceKey, scope);
+      expect(
+        store.scopedContent(
+          sourceKey,
+          stream.id,
+          stream.streamHash,
+          'previous-programme',
+          Date.now(),
+        ),
+      ).toBeUndefined();
+      expect(
+        store.scopedContent(sourceKey, stream.id, stream.streamHash, scope, Date.now())?.state,
+      ).toBe('suspected');
+      // A new independent sample in the same programme makes the evidence publishable.
+      now.mockReturnValue(BASE + 14 * MINUTE);
+      sampleScope(14, sourceKey, scope);
+      await publishContentStats(
+        async () => client,
+        store,
+        source,
+        channelPolicy,
+        true,
+        () => true,
+        vi.fn(),
+      );
+      expect(client.setStreamStats).toHaveBeenCalledWith(
+        stream.id,
+        expect.objectContaining({ content_fault: 1 }),
+      );
+      expect(store.contentPublicationIds(otherSource, BASE, 0, 64)).toEqual([stream.id]);
+    } finally {
+      now.mockRestore();
+      store.close();
+    }
+  });
+
+  it('fills a short tail page from the start without rechecking the same id in a heartbeat', async () => {
+    const store = new Store(':memory:');
+    const sourceKey = reorderChannelKey(source, undefined);
+    const streamStats = vi.fn(async (_id: number) => {
+      throw new Error('offline');
+    });
+    const client = {
+      channels: async () => [],
+      groups: async () => [],
+      epgWindow: async () => [],
+      streamStats,
+      setStreamStats: vi.fn(),
+    };
+    try {
+      for (let id = 1; id <= 65; id++) store.trackContentPublication(sourceKey, id, true);
+      const sync = () =>
+        publishContentStats(
+          async () => client,
+          store,
+          source,
+          eligibility,
+          false,
+          () => true,
+          vi.fn(),
+        );
+      await sync();
+      expect(streamStats).toHaveBeenCalledTimes(64);
+      streamStats.mockClear();
+      await sync();
+      expect(streamStats.mock.calls.map(([id]) => id)).toEqual([
+        65,
+        ...Array.from({ length: 63 }, (_, i) => i + 1),
+      ]);
+    } finally {
+      store.close();
+    }
   });
 });
 
@@ -478,8 +608,12 @@ describe('local content ordering', () => {
       // One clean sample does not undo a verified fault. A second does, even
       // after restart and with primary retention enabled.
       recordSoak(14, 4, MOVING);
+      store.clearPrimaryStates();
       await run(false);
       expect(write).toHaveBeenCalledTimes(1);
+      expect(store.primaryState(channel.id)?.incumbent).toBe(4);
+      expect(store.reorderHistory(channel.id)[0]?.cause).toMatchObject({ kind: 'content' });
+      expect(store.reorderHistory(channel.id)[0]?.cause).not.toHaveProperty('resolved');
       store.close();
       store = new Store(file);
       recordSoak(20, 4, MOVING);

@@ -9,6 +9,7 @@ import { currentProgrammes, type Eligibility, type EpgRow } from './eligibility'
 import { responseErrorText } from './error-text';
 import { reorderChannelKey } from './reorder-history';
 import { SOAK_CONTENT_EXPIRY_MS } from './soak-content';
+import { eventContentContext } from './soak-eligibility';
 import type { Store } from './store';
 
 type ContentClient = Pick<
@@ -94,14 +95,23 @@ export async function publishContentStats(
   const after = cursor?.source === sourceKey ? cursor.after : 0;
   const nextIds = store.contentPublicationIds(sourceKey, since, after, CONTENT_BATCH_SIZE);
   const ids =
-    nextIds.length || !after
-      ? nextIds
-      : store.contentPublicationIds(sourceKey, since, 0, CONTENT_BATCH_SIZE);
+    after && nextIds.length < CONTENT_BATCH_SIZE
+      ? [
+          ...nextIds,
+          ...store.contentPublicationIds(
+            sourceKey,
+            since,
+            0,
+            CONTENT_BATCH_SIZE - nextIds.length,
+            after,
+          ),
+        ]
+      : nextIds;
   if (!ids.length || !canWrite()) return 0;
   const client = await connect();
   if (!enabled) catalogues.delete(client);
   const catalogue = enabled ? await contentCatalogue(client) : undefined;
-  const programmes = currentProgrammes(catalogue?.guide ?? []);
+  const programmes = currentProgrammes(catalogue?.guide ?? [], new Date(Date.now()));
   const scopeFor = catalogue
     ? contentScopes(
         source,
@@ -109,8 +119,11 @@ export async function publishContentStats(
         catalogue.groupNames,
         eligibility,
         store.attentionHolds(Date.now()),
-        (channel) =>
-          !channel.tvgId || (catalogue.guide !== null && !programmes.get(channel.tvgId)?.isLive),
+        (channel) => {
+          if (channel.tvgId && catalogue.guide === null) return undefined;
+          const programme = programmes.get(channel.tvgId);
+          return programme?.isLive ? eventContentContext(programme) : null;
+        },
       )
     : undefined;
 
@@ -126,8 +139,9 @@ export async function publishContentStats(
           const row = await client.streamStats(id);
           if (!canWrite()) return;
           const scope = row && scopeFor?.({ id, streamHash: row.streamHash });
-          if (catalogue) {
+          if (catalogue?.guide != null) {
             store.discardMismatchedContent(
+              sourceKey,
               id,
               row?.streamHash ?? '',
               scope ?? null,
@@ -136,7 +150,9 @@ export async function publishContentStats(
           }
           const at = Date.now();
           const evidence =
-            scope && row ? store.scopedContent(id, row.streamHash, scope, at) : undefined;
+            scope && row
+              ? store.scopedContent(sourceKey, id, row.streamHash, scope, at)
+              : undefined;
           const next = contentStats(evidence, at, row?.streamHash);
           if (next.content_fault !== null) {
             // Record intent before sending: even a lost HTTP response or worker

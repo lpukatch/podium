@@ -801,7 +801,10 @@ Podium collects separate evidence for streams assigned to one eligible video
 channel. It excludes shared streams, `after_epg_start` groups, intentional
 loops, suppressed content findings, and recognized holding-screen samples.
 It does not reuse observations from another stream identity or channel
-context. These fields do not change technical stats such as `alive`,
+context. An eligible always-on channel can publish evidence from a live
+programme, scoped to that programme. Existing advisory evidence without a
+recorded Dispatcharr source must be collected again after upgrading.
+These fields do not change technical stats such as `alive`,
 `blank_detected`, `stability_score`, or `quality_score`.
 
 The worker reconciles evidence in bounded batches on its 30-second heartbeat,

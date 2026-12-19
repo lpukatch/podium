@@ -3685,6 +3685,7 @@ export class Runner {
     if (slots === 0) return none;
 
     const phaseStart = new Date();
+    const contentSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
     const contentScope = contentScopes(
       config.DISPATCHARR_URL,
       context.channels,
@@ -4399,7 +4400,8 @@ export class Runner {
                     : request,
                   stream?.streamHash,
                   {
-                    contentScope: stream && !selected?.content ? contentScope(stream) : undefined,
+                    contentSource,
+                    contentScope: stream && contentScope(stream, selected?.content ?? null),
                     reportMatches: (channelId) => {
                       const gate = soakGate.channel(channelId);
                       return !('reason' in gate) && gate.content === (selected?.content ?? null);
@@ -4839,7 +4841,13 @@ export class Runner {
           const inputs = await readContentOrderInputs(client, live, snapshot.byId, ids);
           // These ranks were built against the pass-start identities. If one
           // changed in flight, wait for the next pass to rank the replacement.
-          if (live.streams.some((id) => ids.has(id) && !inputs.identities.has(id))) return;
+          const unverified = live.streams.filter((id) => ids.has(id) && !inputs.identities.has(id));
+          if (unverified.length) {
+            log(
+              `channel ${channelId}: cannot verify live identity for stream(s) ${unverified.join(', ')}; skipping reorder`,
+            );
+            return;
+          }
           const latest = await client.channel(channelId).catch(() => null);
           if (
             !latest ||
@@ -4916,9 +4924,10 @@ export class Runner {
         const fresh = failover.order;
         deadDropped = freshDropped.dropped;
         if (sameOrder(fresh, live.streams)) {
-          if (!config.PODIUM_DRY_RUN && !contentDecision) {
+          if (!config.PODIUM_DRY_RUN) {
             if (!orderLock.renew()) return;
             if (
+              !contentDecision &&
               content &&
               content.baseline !== live.streams &&
               priorOrder &&
@@ -4968,7 +4977,7 @@ export class Runner {
       // Keep earned confirmations for a retry if Dispatcharr rejects the write.
       // A policy override is only consumed when the new order actually lands.
       if (contentDecision && contentDecision.expiresAt <= Date.now()) return;
-      if (live && !contentDecision && primary.decision?.reason !== 'policy-changed')
+      if (live && (contentDecision || primary.decision?.reason !== 'policy-changed'))
         savePrimary(primary.state);
       await client.setStreamOrder(channelId, writeOrder);
       const primaryChanged = writeOrder[0] !== baseline[0];

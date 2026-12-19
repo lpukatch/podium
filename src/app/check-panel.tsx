@@ -408,6 +408,8 @@ export function CheckPanel({
           force: result.allowed === false,
           allowAssign: true,
           pruned: result.pruned ?? [],
+          content: dropUnclaimed ? result.content?.drop : result.content?.worker,
+          checkedOrder: result.current,
         }),
       });
       const body = await resp.json();

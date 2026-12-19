@@ -1,14 +1,28 @@
 import { NextResponse } from 'next/server';
 import { requireCredentials } from '@/lib/config';
+import type { ContentOrderDecision } from '@/lib/content-display';
+import { contentOrderPolicy, readContentOrderInputs } from '@/lib/content-order';
 import { DispatcharrClient } from '@/lib/dispatcharr';
-import { currentProgrammes, describeVerdict, Eligibility } from '@/lib/eligibility';
+import {
+  assignmentIsRule,
+  currentProgrammes,
+  describeVerdict,
+  Eligibility,
+} from '@/lib/eligibility';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
-import { reorderChannelKey } from '@/lib/reorder-history';
-import { catalogueRows, composeApplyOrder } from '@/lib/runner';
+import { resolveOrdering, withChannelRanking } from '@/lib/ordering';
+import { isReorderOnly, reorderChannelKey } from '@/lib/reorder-history';
+import { channelResolutionCeiling, channelResolutionFloor } from '@/lib/resolution';
+import { catalogueRows, composeApplyOrder, sameOrder } from '@/lib/runner';
+import { explainRanking } from '@/lib/scoring';
 import {
+  channelCeilings,
+  channelFloors,
   groupPatterns,
+  matcher,
   noteStreamOrder,
+  ordering,
   policies,
   config as serverConfig,
   snapshot,
@@ -39,6 +53,8 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       force?: boolean;
       allowAssign?: boolean;
       pruned?: number[];
+      content?: ContentOrderDecision;
+      checkedOrder?: number[];
     }>(request);
     if (!parsed.ok) {
       return NextResponse.json({ error: parsed.message }, { status: parsed.status });
@@ -128,6 +144,103 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       return NextResponse.json({ error: 'composed order is empty' }, { status: 400 });
     }
 
+    let contentDecision: ContentOrderDecision | undefined;
+    const contentChanged = () =>
+      NextResponse.json(
+        { error: 'The content decision is no longer current. Run the channel check again.' },
+        { status: 409 },
+      );
+    if (body.content !== undefined) {
+      const proposed = body.content;
+      const policy = elig.policyFor(channel.groupId, groupName);
+      if (
+        !proposed ||
+        !Number.isSafeInteger(proposed.expiresAt) ||
+        proposed.expiresAt <= Date.now() ||
+        !config.PODIUM_DEMOTE_CONTENT_FAULTS ||
+        (!assignmentIsRule(policy.mode) && !matcher().rules.has(id)) ||
+        !Array.isArray(body.checkedOrder) ||
+        !sameOrder(body.checkedOrder, previous) ||
+        proposed.preferredId !== targetOrder[0] ||
+        proposed.demotedId === proposed.preferredId ||
+        !previous.includes(proposed.demotedId) ||
+        (!sameOrder(previous, targetOrder) && !isReorderOnly(previous, targetOrder))
+      )
+        return contentChanged();
+
+      const streamIds = [proposed.demotedId, proposed.preferredId];
+      const inputs = await readContentOrderInputs(
+        client,
+        channel,
+        new Map(snap.streams.map((stream) => [stream.id, stream])),
+        new Set(streamIds),
+      );
+      const latest = await client.channel(id);
+      if (
+        !latest ||
+        latest.uuid !== channel.uuid ||
+        latest.groupId !== channel.groupId ||
+        latest.tvgId !== channel.tvgId ||
+        latest.isRadio !== channel.isRadio ||
+        latest.hidden_from_output ||
+        !sameOrder(latest.streams, previous) ||
+        inputs.identities.size !== 2
+      )
+        return contentChanged();
+      const liveConfig = serverConfig();
+      const liveEligibility = new Eligibility(policies(), undefined, groupPatterns());
+      const livePolicy = liveEligibility.policyFor(latest.groupId, groupName);
+      const providers = new Map(snap.providers.map((p) => [p.id, p.name]));
+      const strategy = withChannelRanking(
+        resolveOrdering(ordering(), providers, liveConfig.PODIUM_MIN_BITRATE_KBPS),
+        {
+          minResolution: channelResolutionFloor(channelFloors(), id, livePolicy.minResolution),
+          maxResolution: channelResolutionCeiling(channelCeilings(), id, livePolicy.maxResolution),
+          preferredAudioLanguage: livePolicy.preferredAudioLanguage,
+        },
+      );
+      const verdict = store
+        .verdicts([proposed.preferredId], inputs.identities)
+        .get(proposed.preferredId);
+      if (
+        !verdict ||
+        verdict.audioOnly ||
+        liveConfig.PODIUM_DRY_RUN ||
+        liveConfig.DISPATCHARR_URL !== config.DISPATCHARR_URL ||
+        (!assignmentIsRule(livePolicy.mode) && !matcher().rules.has(id))
+      )
+        return contentChanged();
+      const ranking = explainRanking(
+        [
+          {
+            streamId: proposed.preferredId,
+            stepOrder: 0,
+            providerId: inputs.identities.get(proposed.preferredId)!.providerId,
+            result: verdict.result,
+            stability: store.stabilityRecords().get(proposed.preferredId),
+          },
+        ],
+        strategy,
+      );
+      const { decision } = contentOrderPolicy({
+        ...inputs,
+        source: config.DISPATCHARR_URL,
+        channel: latest,
+        eligibility: liveEligibility,
+        groupName,
+        store,
+        enabled: liveConfig.PODIUM_DEMOTE_CONTENT_FAULTS,
+        now: Date.now(),
+      }).apply(
+        [proposed.demotedId, ...targetOrder.filter((streamId) => streamId !== proposed.demotedId)],
+        ranking,
+      );
+      if (!decision || decision.kind !== proposed.kind || proposed.expiresAt <= Date.now()) {
+        return contentChanged();
+      }
+      contentDecision = decision;
+    }
+
     if (!orderLock.renew()) {
       return NextResponse.json(
         { error: 'The order change timed out. Try again.' },
@@ -142,6 +255,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         'apply',
         previous,
         targetOrder,
+        contentDecision ? { kind: 'content', decision: contentDecision } : undefined,
       );
     } catch {
       console.warn(`Could not save reorder history for channel ${id}`);

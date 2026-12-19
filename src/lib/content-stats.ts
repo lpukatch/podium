@@ -71,7 +71,7 @@ export function contentScopes(
   groupNames: Map<number, string>,
   eligibility: Eligibility,
   holds: ReadonlyMap<string, unknown>,
-  linear = (_channel: Channel) => true,
+  contextFor?: (channel: Channel) => string | null | undefined,
 ) {
   const byStream = new Map<number, Channel | null>();
   for (const channel of channels) {
@@ -79,9 +79,12 @@ export function contentScopes(
       byStream.set(id, byStream.has(id) ? null : channel);
     }
   }
-  return (stream: Pick<Stream, 'id' | 'streamHash'>): string | undefined => {
+  return (
+    stream: Pick<Stream, 'id' | 'streamHash'>,
+    sampledContext: string | null = null,
+  ): string | undefined => {
     const channel = byStream.get(stream.id);
-    if (!channel || channel.hidden_from_output || !stream.streamHash || !linear(channel)) return;
+    if (!channel || channel.hidden_from_output || !stream.streamHash) return;
     const policy = eligibility.policyFor(channel.groupId, groupNames.get(channel.groupId ?? -1));
     if (
       policy.mode === NEVER ||
@@ -99,7 +102,9 @@ export function contentScopes(
     ) {
       return;
     }
-    return JSON.stringify([key, channel.groupId, channel.tvgId, policy.mode]);
+    const context = contextFor ? contextFor(channel) : sampledContext;
+    if (context === undefined) return;
+    return JSON.stringify([key, channel.groupId, channel.tvgId, policy.mode, context]);
   };
 }
 
