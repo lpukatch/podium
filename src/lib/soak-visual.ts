@@ -4,11 +4,34 @@ const FRAME_BYTES = WIDTH * HEIGHT;
 const FREEZE_FRAMES = 13;
 const MIN_PERIOD = 4;
 const MAX_PERIOD = 60;
+const MAX_SAMPLE_GAP_SECONDS = 1.5;
+const MAX_PENDING_SAMPLES = 256;
 
 export const SOAK_VISUAL_FILTER = `select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1),scale=${WIDTH}:${HEIGHT}:flags=area,format=gray`;
 
 export type SoakVisual =
   { kind: 'freeze'; seconds: number } | { kind: 'loop'; periodSeconds: number; confidence: number };
+
+export type SoakVideoReason =
+  'sampler_busy' | 'no_known_video' | 'decoder_error' | 'insufficient_coverage';
+
+export interface SoakVideoCoverage {
+  sampledSeconds: number;
+  usableFrames: number;
+  longestWindowSeconds: number;
+  maxTestedPeriodSeconds: number;
+  reason?: SoakVideoReason;
+}
+
+export function emptySoakVideoCoverage(reason: SoakVideoReason): SoakVideoCoverage {
+  return {
+    sampledSeconds: 0,
+    usableFrames: 0,
+    longestWindowSeconds: 0,
+    maxTestedPeriodSeconds: 0,
+    reason,
+  };
+}
 
 interface Signature {
   rows: number[];
@@ -41,56 +64,139 @@ function similar(a: Signature, b: Signature): boolean {
 export class SoakVisualMonitor {
   private frame = new Uint8Array(FRAME_BYTES);
   private offset = 0;
-  private history: Signature[] = [];
+  private history: { signature: Signature; time: number }[] = [];
   private still: Signature | undefined;
-  private stillFrames = 0;
+  private stillSince = 0;
+  private previous = NaN;
+  private windowSeconds = 0;
+  private coverage = emptySoakVideoCoverage('insufficient_coverage');
+  private frames: Signature[] = [];
+  private timestamps: number[] = [];
+  private overflow = false;
   finding: SoakVisual | undefined;
 
+  // Both pipes carry one entry per selected frame, in order. Only pairs
+  // count: a kill can leave metadata that never became a complete raw frame.
+  timestamp(time: number): void {
+    if (this.overflow) return;
+    this.timestamps.push(time);
+    this.drain();
+  }
+
   write(chunk: Uint8Array): void {
-    for (let start = 0; start < chunk.length; ) {
+    for (let start = 0; start < chunk.length && !this.overflow; ) {
       const end = Math.min(chunk.length, start + FRAME_BYTES - this.offset);
       this.frame.set(chunk.subarray(start, end), this.offset);
       this.offset += end - start;
       start = end;
       if (this.offset !== FRAME_BYTES) continue;
-      this.sample(signature(this.frame));
+      this.frames.push(signature(this.frame));
+      this.drain();
       this.offset = 0;
     }
   }
 
-  private sample(current: Signature): void {
-    if (this.still && similar(this.still, current)) this.stillFrames += 1;
-    else {
-      this.still = current;
-      this.stillFrames = 1;
+  private drain(): void {
+    while (this.frames.length && this.timestamps.length) {
+      this.sample(this.frames.shift()!, this.timestamps.shift()!);
     }
-    if (this.stillFrames >= FREEZE_FRAMES) {
-      const seconds = this.stillFrames - 1;
+    if (Math.max(this.frames.length, this.timestamps.length) > MAX_PENDING_SAMPLES) {
+      this.overflow = true;
+      this.frames = [];
+      this.timestamps = [];
+    }
+  }
+
+  result(): SoakVideoCoverage {
+    return {
+      ...this.coverage,
+      reason: this.overflow
+        ? 'insufficient_coverage'
+        : this.coverage.maxTestedPeriodSeconds >= MIN_PERIOD
+          ? undefined
+          : 'insufficient_coverage',
+    };
+  }
+
+  private sample(current: Signature, time: number): void {
+    const gap = time - this.previous;
+    if (gap > 0 && gap <= MAX_SAMPLE_GAP_SECONDS) {
+      this.coverage.sampledSeconds += gap;
+      this.windowSeconds += gap;
+      this.coverage.longestWindowSeconds = Math.max(
+        this.coverage.longestWindowSeconds,
+        this.windowSeconds,
+      );
+    } else {
+      this.history = [];
+      this.still = undefined;
+      this.windowSeconds = 0;
+    }
+    this.previous = time;
+    if (!Number.isFinite(time)) return;
+    this.coverage.usableFrames += 1;
+    if (!this.still || !similar(this.still, current)) {
+      this.still = current;
+      this.stillSince = time;
+    }
+    if (time - this.stillSince >= FREEZE_FRAMES - 1) {
+      const seconds = Math.floor(time - this.stillSince);
       if (this.finding?.kind !== 'freeze' || seconds > this.finding.seconds) {
         this.finding = { kind: 'freeze', seconds };
       }
     }
-    this.history.push(current);
+    this.history.push({ signature: current, time });
     if (this.history.length > MAX_PERIOD * 2) this.history.shift();
+    const tested = Math.floor(this.history.length / 2);
+    if (tested >= MIN_PERIOD) {
+      this.coverage.maxTestedPeriodSeconds = Math.max(this.coverage.maxTestedPeriodSeconds, tested);
+    }
     if (this.finding?.kind === 'freeze') return;
     for (let period = MIN_PERIOD; period * 2 <= this.history.length; period += 1) {
       const first = this.history.length - period * 2;
-      const anchor = this.history[first]!;
+      const anchor = this.history[first]!.signature;
       let matches = 0;
       let changes = 0;
       for (let i = 0; i < period; i += 1) {
-        const older = this.history[first + i]!;
-        if (similar(older, this.history[first + i + period]!)) matches += 1;
+        const older = this.history[first + i]!.signature;
+        if (similar(older, this.history[first + i + period]!.signature)) matches += 1;
         if (!similar(anchor, older)) changes += 1;
       }
       if (changes < 2 || matches / period < 0.9) continue;
       const confidence = Math.round((100 * matches) / period);
       if (!this.finding || confidence > this.finding.confidence) {
-        this.finding = { kind: 'loop', periodSeconds: period, confidence };
+        const periodSeconds = Math.round(
+          this.history[first + period]!.time - this.history[first]!.time,
+        );
+        this.finding = { kind: 'loop', periodSeconds, confidence };
       }
       break;
     }
   }
+}
+
+export function describeSoakVideoCoverage(
+  coverage: SoakVideoCoverage | undefined,
+  visual?: SoakVisual,
+): string {
+  if (!coverage) return 'Video coverage unknown';
+  const { usableFrames, sampledSeconds, longestWindowSeconds, maxTestedPeriodSeconds, reason } =
+    coverage;
+  const detail = `${usableFrames} frames, ${sampledSeconds.toFixed(1)}s of media, longest continuous window ${longestWindowSeconds.toFixed(1)}s`;
+  if (reason) {
+    const labels: Record<SoakVideoReason, string> = {
+      sampler_busy: 'video sampler busy',
+      no_known_video: 'no known video track',
+      decoder_error: 'video decoder or sampler error',
+      insufficient_coverage: 'insufficient continuous video',
+    };
+    return `Video check incomplete: ${labels[reason]} (${detail})`;
+  }
+  const range =
+    maxTestedPeriodSeconds === MIN_PERIOD
+      ? `${MIN_PERIOD}`
+      : `${MIN_PERIOD}–${maxTestedPeriodSeconds}`;
+  return `${visual ? 'Video sampled' : `No repeat observed for periods around ${range}s`} (${detail})`;
 }
 
 export function describeSoakVisual(visual: SoakVisual): string {

@@ -86,7 +86,7 @@ import {
   takePerLane,
 } from './soak-plan';
 import { describeSoakProgress } from './soak-progress';
-import { describeSoakVisual } from './soak-visual';
+import { describeSoakVideoCoverage, describeSoakVisual } from './soak-visual';
 
 // Re-exported: `statsPayload` lived here before the rule check needed it too,
 // and the API route and tests that import it from here still can.
@@ -550,6 +550,11 @@ export function describeSoak(result: SoakResult): string {
   }
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
   if (result.diagnostics?.visual) parts.push(describeSoakVisual(result.diagnostics.visual));
+  if (result.diagnostics?.videoCoverage) {
+    parts.push(
+      describeSoakVideoCoverage(result.diagnostics.videoCoverage, result.diagnostics.visual),
+    );
+  }
   if (result.diagnostics?.audio) parts.push(describeSoakAudio(result.diagnostics.audio));
   if (result.diagnostics?.blackout) {
     parts.push(describeSoakBlackout(result.diagnostics.blackout, result.heldMs));
@@ -1554,6 +1559,7 @@ export class Runner {
     delete this.progress.soaked;
     delete this.progress.soakTotal;
     delete this.progress.soakDrops;
+    delete this.progress.soakVideo;
     this.emit({
       runId,
       phase: 'fetching',
@@ -3826,6 +3832,7 @@ export class Runner {
     const deadline = (windowOpen ? phaseStart.getTime() : Date.now()) + budgetMs;
     let spent = 0;
     let drops = 0;
+    const soakVideo = { checked: 0, suspected: 0, incomplete: 0 };
 
     /**
      * The lane bars, built from the soak jobs rather than the probe run's.
@@ -3879,6 +3886,7 @@ export class Runner {
       soaked: 0,
       soakTotal: jobs.length,
       soakDrops: 0,
+      soakVideo: { ...soakVideo },
       lanes: soakLanes(),
       message: `holding ${jobs.length} stream(s) open${label}`,
     });
@@ -4085,6 +4093,7 @@ export class Runner {
                   },
                 },
                 request,
+                streamById.get(job.streamId)?.streamHash,
               );
             }
           } catch (error) {
@@ -4108,9 +4117,14 @@ export class Runner {
           spent += 1;
           soakDone.set(laneId, (soakDone.get(laneId) ?? 0) + 1);
           const reported: SoakResult = { ...result, drops: recordedDrops };
+          const coverage = result.diagnostics?.videoCoverage;
+          if (result.diagnostics?.visual && coverage?.usableFrames) soakVideo.suspected += 1;
+          else if (coverage && !coverage.reason) soakVideo.checked += 1;
+          else soakVideo.incomplete += 1;
           this.emit({
             soaked: spent,
             soakDrops: drops,
+            soakVideo: { ...soakVideo },
             lanes: soakLanes(),
             // Named rather than only counted: on a run measured in hours, the
             // question somebody actually has is "what is it doing right now".
@@ -4127,7 +4141,9 @@ export class Runner {
     }
 
     if (spent > 0) {
-      log(`soaked ${spent} stream(s), ${drops} drop(s) recorded`);
+      log(
+        `soaked ${spent} stream(s), ${drops} drop(s) recorded; video: ${soakVideo.checked} no repeat observed, ${soakVideo.suspected} suspected, ${soakVideo.incomplete} incomplete or unknown`,
+      );
     }
     return { soaked: spent, drops };
   }

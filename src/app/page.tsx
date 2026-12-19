@@ -24,7 +24,7 @@ import { describeSoakAudio } from '@/lib/soak-audio';
 import { describeSoakBlackout } from '@/lib/soak-blackout';
 import { describeSoakSamplerFailure } from '@/lib/soak-diagnostics';
 import { describeSoakProgress } from '@/lib/soak-progress';
-import { describeSoakVisual } from '@/lib/soak-visual';
+import { describeSoakVideoCoverage, describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
@@ -3647,6 +3647,23 @@ function StreamList({
                           <span className="block">
                             {describeSoakVisual(r.lastSoak.diagnostics.visual)}
                           </span>
+                        )}
+                        <div>
+                          {describeSoakVideoCoverage(
+                            r.lastSoak.diagnostics?.videoCoverage,
+                            r.lastSoak.diagnostics?.visual,
+                          )}
+                        </div>
+                        {r.lastSoak.previousVideo && (
+                          <div>
+                            Earlier video sample ({since(r.lastSoak.previousVideo.completedAt)}):{' '}
+                            {r.lastSoak.previousVideo.visual &&
+                              `${describeSoakVisual(r.lastSoak.previousVideo.visual)} · `}
+                            {describeSoakVideoCoverage(
+                              r.lastSoak.previousVideo.coverage,
+                              r.lastSoak.previousVideo.visual,
+                            )}
+                          </div>
                         )}
                         {r.lastSoak.diagnostics?.audio && (
                           <span className="block">

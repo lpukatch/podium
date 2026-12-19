@@ -21,7 +21,14 @@ import {
 } from './soak-blackout';
 import type { SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
-import { SOAK_VISUAL_FILTER, type SoakVisual, SoakVisualMonitor } from './soak-visual';
+import {
+  emptySoakVideoCoverage,
+  SOAK_VISUAL_FILTER,
+  type SoakVideoCoverage,
+  type SoakVideoReason,
+  type SoakVisual,
+  SoakVisualMonitor,
+} from './soak-visual';
 
 const runningChildren = new Set<ChildProcess>();
 
@@ -917,6 +924,7 @@ export interface SoakDiagnostics {
   blackout?: SoakBlackout;
   progress?: SoakProgress;
   visual?: SoakVisual;
+  videoCoverage?: SoakVideoCoverage;
   samplerFailed?: SoakSamplerFailure;
 }
 
@@ -1076,6 +1084,7 @@ export async function soakStream(
   let unreachable = false;
   let progress: SoakProgress | undefined;
   let visual: SoakVisual | undefined;
+  let videoCoverage: SoakVideoCoverage | undefined;
   let audio: SoakAudio | undefined;
   let blackout: SoakBlackout | undefined;
   let sampleVideo = options.sampleVideo ?? false;
@@ -1083,15 +1092,16 @@ export async function soakStream(
   let samplerFailed: Exclude<SoakSamplerFailure, true> | undefined;
 
   const summarise = (): SoakResult => ({
-    ...((progress || visual || audio || blackout || samplerFailed) && {
-      diagnostics: {
-        progress,
-        visual,
-        audio,
-        blackout,
-        ...(samplerFailed && { samplerFailed }),
-      },
-    }),
+    diagnostics: {
+      progress,
+      visual,
+      videoCoverage:
+        videoCoverage ??
+        emptySoakVideoCoverage(options.sampleVideo ? 'insufficient_coverage' : 'no_known_video'),
+      audio,
+      blackout,
+      ...(samplerFailed && { samplerFailed }),
+    },
     legs,
     heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
     drops: legs.filter((leg) => leg.dropped).length,
@@ -1153,6 +1163,11 @@ export async function soakStream(
       break;
     }
 
+    if (leg.videoCoverage) {
+      videoCoverage = mergeSoakVideoCoverage(videoCoverage, leg.videoCoverage);
+      if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
+    }
+
     if (leg.retryWithout) {
       // A sampler can fail even if the input works. Keep the other sampler
       // on the next leg and wait the normal gap before recording a verdict.
@@ -1173,7 +1188,6 @@ export async function soakStream(
     legs.push({ startedAt, heldMs, dropped, failedDial, error: ranOut ? '' : error });
     if (!failedDial) {
       progress = mergeSoakProgress(progress, leg.progress);
-      if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
       if (leg.blackout) blackout = mergeSoakBlackout(blackout, leg.blackout);
     }
@@ -1199,6 +1213,27 @@ export async function soakStream(
 }
 
 let samplingSoakMedia = false;
+const SOAK_VIDEO_DECODE_ERROR =
+  /error (?:while |during )?decoding|error submitting (?:a )?packet to decoder|(?:error|failed|could not) (?:while )?(?:opening|open|initialize)(?: video)? decoder/i;
+
+function mergeSoakVideoCoverage(
+  previous: SoakVideoCoverage | undefined,
+  leg: SoakVideoCoverage,
+): SoakVideoCoverage {
+  if (!previous) return leg;
+  if (leg.reason === 'sampler_busy') return previous;
+  if (previous.reason === 'sampler_busy') return leg;
+  return {
+    sampledSeconds: previous.sampledSeconds + leg.sampledSeconds,
+    usableFrames: previous.usableFrames + leg.usableFrames,
+    longestWindowSeconds: Math.max(previous.longestWindowSeconds, leg.longestWindowSeconds),
+    maxTestedPeriodSeconds: Math.max(previous.maxTestedPeriodSeconds, leg.maxTestedPeriodSeconds),
+    reason:
+      previous.reason === 'decoder_error' || leg.reason === 'decoder_error'
+        ? 'decoder_error'
+        : previous.reason && leg.reason,
+  };
+}
 
 /** Copy the transport and optionally branch one video track to the sampler. */
 function runSoakLeg(
@@ -1218,12 +1253,14 @@ function runSoakLeg(
   ranOut: boolean;
   progress?: SoakProgress;
   visual?: SoakVisual;
+  videoCoverage?: SoakVideoCoverage;
   audio?: SoakAudio;
   blackout?: SoakBlackout;
   retryWithout?: 'audio' | 'video';
 }> {
   const visual = options.sampleVideo && !samplingSoakMedia ? new SoakVisualMonitor() : undefined;
-  const blackout = visual ? new SoakBlackoutMonitor() : undefined;
+  const videoBusy = options.sampleVideo && !visual;
+  const blackout = visual ? new SoakBlackoutMonitor((time) => visual.timestamp(time)) : undefined;
   const audioTrack = options.audioTrack;
   const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
   const audioMap = `0:a:${audioTrack}`;
@@ -1319,6 +1356,7 @@ function runSoakLeg(
       monitor.sample(mediaMs, performance.now());
     });
     let stderr = '';
+    let decoderError = false;
     let settled = false;
     let stopped = false;
     let ranOut = false;
@@ -1336,11 +1374,15 @@ function runSoakLeg(
       // The transport copy and sampler share an exit code. Only retry for an
       // error specific to sampler setup, before any media was served.
       const audioTrackMissing = stderr.includes(`Stream map '${audioMap}' matches no streams`);
+      const videoTrackMissing = stderr.includes("Stream map '0:V:0' matches no streams");
       const videoSetupFailed =
         visual &&
-        /Error opening output file pipe:3\b|Stream map '0:V:0' matches no streams|Unrecognized option 'fps_mode'|No such filter: '(?:blackframe|metadata)'/i.test(
-          stderr,
-        );
+        (videoTrackMissing ||
+          /Error opening output file pipe:3\b|Unrecognized option 'fps_mode'|No such filter: '(?:blackframe|metadata)'/i.test(
+            stderr,
+          ));
+      const videoDecodeFailed =
+        visual && (videoSetupFailed || decoderError || /^spawn failed:/.test(error));
       const audioSetupFailed =
         audio &&
         (audioTrackMissing ||
@@ -1352,18 +1394,29 @@ function runSoakLeg(
           ));
       const retryWithout =
         failed && !stopped && !ranOut && !servedMedia && !progress
-          ? videoSetupFailed
+          ? videoSetupFailed || decoderError
             ? 'video'
             : audioSetupFailed
               ? 'audio'
               : undefined
           : undefined;
+      const videoCoverage = visual?.result();
+      const videoReason: SoakVideoReason | undefined = videoTrackMissing
+        ? 'no_known_video'
+        : videoDecodeFailed
+          ? 'decoder_error'
+          : videoCoverage?.reason;
       resolve({
         error,
         stopped,
         ranOut,
         progress,
         visual: visual?.finding,
+        videoCoverage: videoCoverage
+          ? { ...videoCoverage, reason: videoReason }
+          : videoBusy
+            ? emptySoakVideoCoverage('sampler_busy')
+            : undefined,
         blackout: blackout?.finish(),
         audio:
           audio && audioTrack !== undefined
@@ -1397,6 +1450,7 @@ function runSoakLeg(
 
     child.stderr?.on('data', (chunk) => {
       stderr += String(chunk);
+      if (visual && !decoderError) decoderError = SOAK_VIDEO_DECODE_ERROR.test(stderr);
       // The tail is what matters: the last thing ffmpeg said before it gave up.
       if (stderr.length > 8192) stderr = stderr.slice(-4096);
     });

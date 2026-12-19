@@ -68,7 +68,7 @@ Podium measures bitrate directly instead of reading container metadata, because 
 
 By default, Podium probes the provider directly for the fastest and cheapest reading. If you turn on "Probe through Dispatcharr" in Settings, Podium probes through Dispatcharr's proxy instead. Each probe then uses the stream's profile and measures what a viewer receives, including the account's user agent, proxy mode, and any transcode. This option is off by default because each probe acts as a Dispatcharr client that holds a provider connection. Read [the trade-offs for probing through Dispatcharr](docs/configuration.md#probing-and-soaking-through-dispatcharr).
 
-Podium does not include loop detection. Catching a video loop requires watching a stream for at least one loop period. That takes around 120 seconds per stream, compared to ~1 second for the other checks.
+During a soak, Podium can sample video for suspected loops and freezes. These findings do not affect ranking. Soak details show how much video was sampled and which loop periods were tested. A skipped sample or a short sample cannot rule out a loop.
 
 ## Who can reach it
 

@@ -1182,9 +1182,17 @@ adding any capacity. Skipping it is the safe reading: a login that reaches the
 same URL as another is the same credentials twice, not a second line, and
 drawing on it would put more connections against that line than it allows.
 
-There is deliberately no loop detection. Catching a loop means watching for at
-least one loop period — around 120s per stream against the ~1s the other checks
-cost — for a failure far rarer than dead, black or throttled.
+During a soak, Podium can sample a known video track for suspected loops and
+freezes. These findings do not affect ranking. The soak details show the number
+of usable frames, the time covered in the video itself, and the longest
+continuous sample. This time can differ from the time the connection was open.
+Gaps and reconnects break the sample. Loop checks compare two cycles, so a
+45-second sample of video cannot test a 60-second loop.
+
+“No repeat observed” applies only to the periods tested. An incomplete check
+shows why it could not finish. Older results without coverage show “Video
+coverage unknown.” If a new soak skips video, the details can still show the
+earlier sample with its own timestamp.
 
 ![Stream ordering settings: mode, preferred providers, and quality weights](images/stream-ordering.png)
 
