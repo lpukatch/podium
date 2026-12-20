@@ -36,8 +36,12 @@ export function confirmedContentKinds(health: SoakContentSummary | undefined, no
   });
 }
 
-function exactNameRule(name: string) {
-  const literal = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+export function literalRegex(name: string) {
+  return name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function exactNameRule(name: string) {
+  const literal = literalRegex(name);
   return {
     type: 'regex',
     // Override Teamarr's case-insensitive default. Unlike $, the end assertion

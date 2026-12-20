@@ -1647,6 +1647,24 @@ more than it sounds: a declined push leaves Teamarr byte-identical, so without
 the record there is no way to tell a scheduled sync that ran and chose not to act
 from one that never ran at all.
 
+### Cleaning up temporary Teamarr rules
+
+The content preview does not install penalties. Podium stores a unique rule
+marker for each penalty it manages. The worker retries cleanup after restarts
+and outages, even when the quality sync schedule is off. Teamarr does not expire
+these rules on its own. An outage can leave a rule in place past its expiry.
+
+If Quality shows an overdue removal or an ownership conflict, find the marker
+under Temporary Teamarr rule status. On the original Teamarr instance, open the
+global stream-ordering rules. If exactly one rule matches the marker, regex,
+and score shown in Quality, remove that rule and save. Leave user rules
+and the live pin and stream limit as they are. If the marker is missing,
+duplicated, or the rule was edited, review the rules before removing anything.
+
+Podium reads the current rules again before it writes. Teamarr does not support
+conditional writes, so an edit made during the write can still race with it.
+Avoid editing Teamarr rules while a Podium sync is in progress.
+
 ### Which dimension gets the credit
 
 The three factors are estimated broadest first — account, then group, then
