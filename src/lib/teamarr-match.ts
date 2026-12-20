@@ -74,6 +74,7 @@ export interface MatchCoverage {
 export interface MatchRead {
   index: MatchIndex;
   coverage: MatchCoverage;
+  managedChannelIds?: ReadonlySet<number>;
 }
 
 export interface ReadOptions {
@@ -187,7 +188,7 @@ export async function readMatches(
   };
 
   await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
-  return { index, coverage };
+  return { index, coverage, managedChannelIds: new Set(byDispatcharr.keys()) };
 }
 
 /** A read that already knows what to do when Teamarr is unreachable. */

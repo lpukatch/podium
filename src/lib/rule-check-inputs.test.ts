@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_POLICY } from './eligibility';
 import type { ProbeResult } from './probe';
-import { checkInputs, confirmedContentFault } from './rule-check-inputs';
+import { checkInputs } from './rule-check-inputs';
 import type { Snapshot } from './server/state';
 import { Store } from './store';
+import { confirmedContentKinds } from './teamarr-penalty-preview';
 
 vi.mock('./server/state', () => ({
   policies: () => new Map([[2, { ...DEFAULT_POLICY, audioOnly: true }]]),
@@ -20,13 +21,13 @@ it('only previews current confirmed evidence and rejects clock skew', () => {
     lastObservationId: 'obs',
     loop: { state: 'confirmed' as const, observedAt: 10, retryAt: 15, expiresAt: 20 },
   };
-  expect(confirmedContentFault(health, 9)).toBe(false);
-  expect(confirmedContentFault(health, 10)).toBe(true);
-  expect(confirmedContentFault(health, 20)).toBe(false);
+  expect(confirmedContentKinds(health, 9)).toEqual([]);
+  expect(confirmedContentKinds(health, 10)).toEqual(['loop']);
+  expect(confirmedContentKinds(health, 20)).toEqual([]);
   for (const state of ['suspected', 'recovering'] as const) {
-    expect(confirmedContentFault({ ...health, state, loop: { ...health.loop, state } }, 12)).toBe(
-      false,
-    );
+    expect(
+      confirmedContentKinds({ ...health, state, loop: { ...health.loop, state } }, 12),
+    ).toEqual([]);
   }
 });
 

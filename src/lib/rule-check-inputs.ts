@@ -9,16 +9,8 @@
  */
 
 import { loadConfig } from './config';
-import { intentionalLoopKey } from './content-display';
-import {
-  AFTER_EPG_START,
-  assignmentIsRule,
-  channelIsAudioOnly,
-  Eligibility,
-  NEVER,
-} from './eligibility';
+import { assignmentIsRule, channelIsAudioOnly, Eligibility } from './eligibility';
 import { resolveOrdering } from './ordering';
-import { reorderChannelKey } from './reorder-history';
 import { channelResolutionCeiling, channelResolutionFloor } from './resolution';
 import type { RankStrategy } from './scoring';
 import {
@@ -30,7 +22,6 @@ import {
   type Snapshot,
 } from './server/state';
 import { resolveEnv } from './settings';
-import { SOAK_CONTENT_EXPIRY_MS, type SoakContentSummary } from './soak-content';
 import type { Store } from './store';
 import { type ChannelInput, factsFor, type StreamFacts } from './teamarr';
 import { type MatchIndex, matchKey } from './teamarr-match';
@@ -38,67 +29,6 @@ import { type MatchIndex, matchKey } from './teamarr-match';
 export interface CheckInputs {
   channels: ChannelInput[];
   strategy: RankStrategy;
-}
-
-export function confirmedContentFault(
-  health: SoakContentSummary | undefined,
-  now: number,
-): boolean {
-  return [health?.loop, health?.freeze].some(
-    (fault) =>
-      fault?.state === 'confirmed' &&
-      fault.observedAt <= now &&
-      fault.expiresAt > now &&
-      fault.expiresAt <= fault.observedAt + SOAK_CONTENT_EXPIRY_MS,
-  );
-}
-
-/** Manual comparison only. A global stat cannot represent conflicting channel policies. */
-export function attachContentPreview(
-  snap: Snapshot,
-  channels: ChannelInput[],
-  store: Store,
-  source: string,
-) {
-  const now = Date.now();
-  const byId = new Map(snap.streams.map((s) => [s.id, s]));
-  const catalogue = new Map(snap.channels.map((c) => [c.id, c]));
-  const groups = new Map(snap.groups.map((g) => [g.id, g.name]));
-  const eligibility = new Eligibility(policies(), undefined, groupPatterns());
-  const uses = new Map<number, number>();
-  for (const channel of snap.channels) {
-    for (const id of channel.streams) uses.set(id, (uses.get(id) ?? 0) + 1);
-  }
-  const managed = channels.filter((c) => c.managed && !c.audioOnly);
-  const ids = new Set(managed.flatMap((c) => c.streams.map((s) => s.facts.streamId)));
-  const soaks = store.soakResults([...ids], byId);
-  const holds = store.attentionHolds(now);
-  for (const input of managed) {
-    const channel = catalogue.get(input.channelId);
-    if (!channel || channel.streams[0] === undefined) continue;
-    const faults = new Set<number>();
-    input.preview = { catalogueFirst: channel.streams[0], catalogueAt: snap.fetchedAt, faults };
-    const policy = eligibility.policyFor(channel.groupId, groups.get(channel.groupId ?? -1));
-    if (policy.mode === NEVER || policy.mode === AFTER_EPG_START) continue;
-    const key = reorderChannelKey(source, channel.uuid || `id:${channel.id}`);
-    if (holds.has(`${key}:loop`) || holds.has(`${key}:freeze`)) continue;
-    for (const {
-      facts: { streamId },
-    } of input.streams) {
-      const stream = byId.get(streamId);
-      if (
-        !stream?.streamHash ||
-        stream.is_stale ||
-        uses.get(streamId) !== 1 ||
-        holds.has(`${key}:${intentionalLoopKey(stream)}`)
-      )
-        continue;
-      const soak = soaks.get(streamId);
-      if (!soak?.diagnostics?.contentContext && confirmedContentFault(soak?.contentHealth, now)) {
-        faults.add(streamId);
-      }
-    }
-  }
 }
 
 /**

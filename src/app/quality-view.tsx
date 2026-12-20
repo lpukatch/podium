@@ -26,7 +26,10 @@ import { QUALITY_FIT_DEFAULTS } from '@/lib/quality-fit-defaults';
 import type { StoredRuleCheckRow, StoredRuleMiss } from '@/lib/store';
 import type { RuleCheck } from '@/lib/teamarr';
 import type { MatchCoverage } from '@/lib/teamarr-match';
+import type { TeamarrPenaltyPreview } from '@/lib/teamarr-penalty-preview';
 import { SummaryBar } from './summary-bar';
+
+type ManualRuleCheck = RuleCheck & { penaltyPreview?: TeamarrPenaltyPreview };
 
 /** What `/api/quality-profile` returns: the profile, with the miner's findings. */
 type Profile = QualityProfile & {
@@ -242,6 +245,87 @@ function until(at: number): string {
   return `in ${Math.round(hours / 24)}d`;
 }
 
+function PenaltyPreview({ preview }: { preview: TeamarrPenaltyPreview }) {
+  return (
+    <details className="mt-3 text-sm">
+      <summary>
+        Temporary Teamarr penalty preview · {preview.candidates.filter(({ rule }) => rule).length}{' '}
+        proposed
+      </summary>
+      <p className={muted}>
+        {preview.points} points once per confirmed stream. This preview sends no rules to Teamarr
+        and does not change playback. Rankings show estimated score order from cached measurements;
+        priority bands, scoped rules, pins and Teamarr&apos;s tie-breaks can change the actual
+        order.
+      </p>
+      <p className={muted}>
+        Dispatcharr snapshot at {new Date(preview.catalogueAt).toLocaleString()}.
+      </p>
+      {preview.managementEstimated && (
+        <p className={muted}>Channel ownership estimated from Podium&apos;s group policies.</p>
+      )}
+      {preview.candidates.length === 0 && <p>No current confirmed loops or freezes found.</p>}
+      <ul className="mt-2 space-y-2">
+        {preview.candidates.map(({ stream, faults, rule, issues, duplicates, channels }) => (
+          <li key={stream.id}>
+            <strong>{stream.name}</strong> · {stream.provider} #{stream.id} · {faults.join(', ')}
+            {rule ? (
+              <p className="break-all">
+                Regex: <code>{rule.value}</code>
+              </p>
+            ) : (
+              <p>Penalty skipped. {issues.join(' ')}</p>
+            )}
+            {duplicates.length > 0 && (
+              <p>
+                Other streams with this name:{' '}
+                {duplicates
+                  .map(({ id, name, provider }) => `${name} (${provider} #${id})`)
+                  .join(', ')}
+                .
+              </p>
+            )}
+            <ul className="ml-4 list-disc">
+              {channels.map(({ id, name, programme, issues }) => (
+                <li key={id}>
+                  {name} #{id}
+                  {programme && ` · ${programme}`}
+                  {issues.length > 0 && ` · ${issues.join(' ')}`}
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
+      </ul>
+      {preview.ranking.length > 0 && (
+        <>
+          <h4 className="mt-3 font-medium">Estimated rankings</h4>
+          <ul className="mt-2 space-y-2">
+            {preview.ranking.map(({ channelId, name, catalogueFirst, before, after, note }) => (
+              <li key={channelId}>
+                <strong>{name}</strong> · Dispatcharr had #{catalogueFirst} first.
+                {note && <p>{note}</p>}
+                {before.length > 0 && (
+                  <>
+                    <p>
+                      Before:{' '}
+                      {before.map((row) => `${row.name} #${row.id} (${row.points})`).join(' → ')}
+                    </p>
+                    <p>
+                      After:{' '}
+                      {after.map((row) => `${row.name} #${row.id} (${row.points})`).join(' → ')}
+                    </p>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </details>
+  );
+}
+
 /**
  * What Podium has learned about stream quality by provenance, and the export
  * that hands it to Teamarr.
@@ -266,7 +350,7 @@ export function QualityView() {
   const [confirmingSync, setConfirmingSync] = useState(false);
   const [sync, setSync] = useState<SyncStatus | null>(null);
   const [checking, setChecking] = useState(false);
-  const [check, setCheck] = useState<RuleCheck | null>(null);
+  const [check, setCheck] = useState<ManualRuleCheck | null>(null);
   const [history, setHistory] = useState<CheckHistory | null>(null);
 
   // The fit numbers arrive with the profile rather than being typed here. They
@@ -435,7 +519,7 @@ export function QualityView() {
         return;
       }
       setError('');
-      setCheck(body as RuleCheck);
+      setCheck(body as ManualRuleCheck);
       void loadHistory();
     } catch (e) {
       setError(String(e));
@@ -879,37 +963,7 @@ export function QualityView() {
           )}
         </div>
 
-        {check?.channels.some((row) => row.contentPreview) && (
-          <details className="mt-3 text-sm">
-            <summary>Catalogue order and content penalty preview</summary>
-            <p className={muted}>
-              Among measured streams only. A live pin can keep a different stream first; a mismatch
-              alone does not prove a pin. This trial subtracts 150 points once per confirmed faulted
-              stream. It does not change rules or playback.
-            </p>
-            <ul className="mt-2 space-y-2">
-              {check.channels.map((row) => {
-                const trial = row.contentPreview;
-                if (!trial) return null;
-                return (
-                  <li key={row.channelId}>
-                    <strong>{row.channelName}</strong> · Dispatcharr snapshot at{' '}
-                    {new Date(trial.catalogueAt).toLocaleString()}: #{trial.catalogueFirst} first.{' '}
-                    Rules: {row.teamarr.name} #{row.teamarr.streamId} (
-                    {trial.beforeMargin ? `lead ${trial.beforeMargin}` : 'tie'}).
-                    {trial.faults.length > 0 && (
-                      <>
-                        {' '}
-                        Trial after demoting #{trial.faults.join(', #')}: {trial.name} #
-                        {trial.winner} ({trial.margin ? `lead ${trial.margin}` : 'tie'}).
-                      </>
-                    )}
-                  </li>
-                );
-              })}
-            </ul>
-          </details>
-        )}
+        {check?.penaltyPreview && <PenaltyPreview preview={check.penaltyPreview} />}
 
         {check && check.summary.managedGapKbps > 0 && (
           <p className={`mt-3 max-w-[75ch] text-sm ${muted}`}>
