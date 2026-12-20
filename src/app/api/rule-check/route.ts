@@ -1,19 +1,17 @@
 import { NextResponse } from 'next/server';
 import { loadConfig } from '@/lib/config';
+import { Eligibility } from '@/lib/eligibility';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
-import {
-  applyMatches,
-  attachContentPreview,
-  checkInputs,
-  scoredChannelIds,
-} from '@/lib/rule-check-inputs';
-import { snapshot } from '@/lib/server/state';
+import { applyMatches, checkInputs, scoredChannelIds } from '@/lib/rule-check-inputs';
+import { readProgrammeGuide } from '@/lib/server/programme-guide';
+import { groupPatterns, policies, snapshot } from '@/lib/server/state';
 import { resolveEnv } from '@/lib/settings';
 import { Store } from '@/lib/store';
 import { checkRules, type RuleInput } from '@/lib/teamarr';
 import { TeamarrClient } from '@/lib/teamarr-client';
 import { describeSkew, tryReadMatches } from '@/lib/teamarr-match';
+import { previewTeamarrPenalties } from '@/lib/teamarr-penalty-preview';
 
 export const dynamic = 'force-dynamic';
 
@@ -51,10 +49,8 @@ export function GET() {
  * and get back, per channel, the stream those rules put first and the stream
  * the measurements say should be first.
  *
- * Read-only and probe-free: every verdict it reads is already cached, so this
- * costs a Dispatcharr snapshot and nothing else. That matters for how it is
- * meant to be used -- edit a rule, run it again, see whether the disagreements
- * went down -- which nobody does if each run costs a probing pass.
+ * Probe-free: every verdict it reads is already cached. The submitted baseline
+ * is saved for scheduled checks; the proposed penalties are response-only.
  */
 export async function POST(request: Request) {
   let store: Store | null = null;
@@ -97,26 +93,32 @@ export async function POST(request: Request) {
     // posted here is often somebody else's, so this is also the case where the
     // two rule types are most likely to turn up.
     const url = config.PODIUM_TEAMARR_URL.trim();
-    const match = url
-      ? await tryReadMatches(new TeamarrClient(url), scoredChannelIds(channels))
-      : null;
+    const [match, guide] = await Promise.all([
+      url ? tryReadMatches(new TeamarrClient(url), scoredChannelIds(channels)) : null,
+      readProgrammeGuide(config, { allowStale: false }),
+    ]);
     if (match?.known) applyMatches(channels, match.index);
 
-    // Kept, so every later pass re-runs this without anybody being present. A
-    // check that only runs when somebody is at the keyboard cannot see a
-    // Saturday fixture at all.
-    store.saveTeamarrRules(rules);
-
-    if (
-      !rules.some(
-        (rule) => rule.type === 'stats_metric' && String(rule.value).includes('content_fault'),
-      )
-    ) {
-      attachContentPreview(snap, channels, store, config.DISPATCHARR_URL);
-    }
+    const previewStore = store;
+    const penaltyPreview = store.withReadSnapshot(() =>
+      previewTeamarrPenalties({
+        snap,
+        store: previewStore,
+        source: config.DISPATCHARR_URL,
+        eligibility: new Eligibility(policies(), undefined, groupPatterns()),
+        guide,
+        channels,
+        rules,
+        match,
+        now: Date.now(),
+      }),
+    );
     const check = checkRules(channels, rules, strategy, { matchKnown: Boolean(match?.known) });
+    // Scheduled checks use the supplied baseline, never the proposed penalties.
+    store.saveTeamarrRules(rules);
     return NextResponse.json({
       ...check,
+      penaltyPreview,
       coverage: match?.known ? match.coverage : undefined,
       skew: match?.known ? (describeSkew(match.coverage) ?? undefined) : undefined,
     });

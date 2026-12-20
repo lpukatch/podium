@@ -7,8 +7,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
+import { ASSIGNED, DEFAULT_POLICY, Eligibility } from './eligibility';
 import type { ProbeResult } from './probe';
+import { reorderChannelKey } from './reorder-history';
 import { DEFAULT_STRATEGY } from './scoring';
+import type { Snapshot } from './server/state';
 import { MAX_MISSES_PER_CHECK, Store } from './store';
 import {
   checkRules,
@@ -18,6 +21,8 @@ import {
   scoreStream,
   toJsRegExp,
 } from './teamarr';
+import { noMatches } from './teamarr-match';
+import { previewTeamarrPenalties } from './teamarr-penalty-preview';
 
 const LIVE_RULES: RuleInput[] = [
   { type: 'stream_type', value: 'team', priority: 99, mode: 'score', points: -50 },
@@ -85,34 +90,185 @@ const facts = (
     DEFAULT_STRATEGY,
   );
 
-describe('manual content trial', () => {
-  it.each([
-    [20, 2, 130],
-    [150, 1, 0],
-    [170, 1, 20],
-  ])('keeps a %i-point rule result separate from the trial', (points, winner, margin) => {
-    const channel = {
-      channelId: 42,
-      channelName: 'Fixture',
-      managed: true,
-      streams: [
-        { facts: facts(1, { providerName: 'Provider B' }), stepOrder: 0 },
-        { facts: facts(2), stepOrder: 1 },
+describe('temporary Teamarr penalty simulation', () => {
+  const name = 'ESPN [HD]+ (East)?';
+  const source = 'http://dispatcharr';
+  const fault = { state: 'confirmed' as const, observedAt: 400, expiresAt: 800, retryAt: 600 };
+  const snap = {
+    fetchedAt: 500,
+    groups: [{ id: 1, name: 'Events' }],
+    channels: [{ id: 42, name: 'Fixture', tvgId: '', groupId: 1, streams: [1, 2], isRadio: false }],
+    providers: [
+      { id: 1, name: 'Provider B', maxStreams: 1, accountType: 'STD', profiles: [] },
+      { id: 2, name: 'Provider C', maxStreams: 1, accountType: 'STD', profiles: [] },
+    ],
+    streams: [name, 'Backup'].map((name, i) => ({
+      id: i + 1,
+      name,
+      providerId: i + 1,
+      streamHash: `hash${i}`,
+      url: '',
+      groupId: 1,
+      currentViewers: 0,
+    })),
+  } satisfies Snapshot;
+  const channel = {
+    channelId: 42,
+    channelName: 'Fixture',
+    managed: true,
+    streams: [
+      { facts: facts(1, { name, providerName: 'Provider B' }), stepOrder: 0 },
+      { facts: facts(2, { name: 'Backup' }), stepOrder: 1 },
+    ],
+  };
+  const rules = [{ type: 'm3u', value: 'Provider B', mode: 'score', points: 20 }];
+  const store = {
+    attentionHolds: (): ReturnType<Store['attentionHolds']> => new Map(),
+    soakResults: (): ReturnType<Store['soakResults']> =>
+      new Map([
+        [
+          1,
+          {
+            streamId: 1,
+            completedAt: 400,
+            heldMs: 60,
+            drops: 0,
+            failedDials: 0,
+            unreachable: false,
+            contentHealth: {
+              state: 'confirmed',
+              lastObservedAt: 400,
+              lastObservationId: 'obs',
+              loop: fault,
+              freeze: fault,
+            },
+          },
+        ],
+      ]),
+  };
+  const inputs = {
+    snap,
+    source,
+    store,
+    rules,
+    channels: [channel],
+    guide: [],
+    match: null,
+    now: 500,
+    eligibility: new Eligibility(new Map([[1, { ...DEFAULT_POLICY, mode: ASSIGNED }]])),
+  };
+
+  it('adds one exact-name score rule and compares complete rankings without changing the baseline', () => {
+    const before = checkRules([channel], rules, DEFAULT_STRATEGY).channels[0]?.teamarr;
+    const preview = previewTeamarrPenalties(inputs);
+    const candidate = preview.candidates[0]!;
+    expect(candidate.faults).toEqual(['loop', 'freeze']);
+    expect(candidate.rule).toMatchObject({ type: 'regex', mode: 'score', points: -9999 });
+    const pattern = toJsRegExp(candidate.rule!.value, 'i');
+    expect(pattern.test(name)).toBe(true);
+    for (const other of [name.toLowerCase(), `${name}\n`, `${name} 2`, `US ${name}`]) {
+      expect(pattern.test(other)).toBe(false);
+    }
+    expect(preview.ranking[0]).toMatchObject({
+      before: [
+        { id: 1, points: 20 },
+        { id: 2, points: 0 },
       ],
-    };
-    const rules = [{ type: 'm3u', value: 'Provider B', mode: 'score', points }];
-    const normal = checkRules([channel], rules, DEFAULT_STRATEGY);
-    const trial = checkRules(
-      [{ ...channel, preview: { catalogueFirst: 3, catalogueAt: 100, faults: new Set([1]) } }],
-      rules,
-      DEFAULT_STRATEGY,
-    );
-    expect(trial.summary).toEqual(normal.summary);
-    expect(normal.channels[0]?.contentPreview).toBeUndefined();
-    expect(trial.channels[0]).toMatchObject({
-      teamarr: { streamId: 1, points },
-      contentPreview: { catalogueFirst: 3, faults: [1], winner, margin, beforeMargin: points },
+      after: [
+        { id: 2, points: 0 },
+        { id: 1, points: -9979 },
+      ],
     });
+    expect(checkRules([channel], rules, DEFAULT_STRATEGY).channels[0]?.teamarr).toEqual(before);
+  });
+
+  it('blocks duplicate names across providers even when the other stream is unassigned', () => {
+    const preview = previewTeamarrPenalties({
+      ...inputs,
+      snap: {
+        ...snap,
+        streams: [...snap.streams, { ...snap.streams[1]!, id: 3, name: name.toLowerCase() }],
+      },
+    });
+    expect(preview.candidates[0]).toMatchObject({
+      rule: null,
+      duplicates: [{ id: 3, provider: 'Provider C' }],
+    });
+    expect(preview.ranking).toEqual([]);
+  });
+
+  it('blocks a shared stream on an exempt channel or an event outside its confirmed context', () => {
+    const preview = previewTeamarrPenalties({
+      ...inputs,
+      snap: {
+        ...snap,
+        channels: [...snap.channels, { ...snap.channels[0]!, id: 43, tvgId: 'live' }],
+      },
+      guide: [
+        {
+          tvg_id: 'live',
+          start_time: new Date(100).toISOString(),
+          end_time: new Date(900).toISOString(),
+          is_live: true,
+          title: 'Another fixture',
+        },
+      ],
+      store: {
+        ...store,
+        attentionHolds: () =>
+          new Map([[`${reorderChannelKey(source, 'id:42')}:loop`, { until: 900 }]]),
+      },
+    });
+    expect(preview.candidates[0]).toMatchObject({
+      rule: null,
+      channels: [
+        { id: 42, issues: [expect.stringContaining('exempt')] },
+        { id: 43, programme: 'Another fixture', issues: [expect.stringContaining('context')] },
+      ],
+    });
+  });
+
+  it('allows multiple Teamarr channels in the same confirmed current event', () => {
+    const scoped = {
+      ...inputs,
+      store: {
+        ...store,
+        soakResults: () => {
+          const soaks = store.soakResults();
+          soaks.get(1)!.diagnostics = { contentContext: JSON.stringify(['live', 100]) };
+          return soaks;
+        },
+      },
+      snap: {
+        ...snap,
+        channels: [
+          { ...snap.channels[0]!, tvgId: 'live' },
+          { ...snap.channels[0]!, id: 43, tvgId: 'live' },
+          { ...snap.channels[0]!, id: 44 },
+        ],
+      },
+      eligibility: new Eligibility(new Map()),
+      guide: [
+        {
+          tvg_id: 'live',
+          start_time: new Date(100).toISOString(),
+          end_time: new Date(900).toISOString(),
+          is_live: true,
+          title: 'Current fixture',
+        },
+      ],
+      match: { ...noMatches(), managedChannelIds: new Set([42, 43]), known: true },
+    };
+    const preview = previewTeamarrPenalties(scoped);
+    expect(preview.managementEstimated).toBe(false);
+    expect(preview.candidates[0]).toMatchObject({
+      rule: { points: -9999 },
+      channels: [
+        { id: 42, issues: [] },
+        { id: 43, issues: [] },
+      ],
+    });
+    expect(previewTeamarrPenalties({ ...scoped, guide: null }).candidates[0]?.rule).toBeNull();
   });
 });
 
