@@ -130,6 +130,7 @@ import {
   ttlFor,
 } from './store';
 import { type ChannelInput, checkRules, factsFor, type RuleInput } from './teamarr';
+import { isMarkedTeamarrPenalty } from './teamarr-penalties';
 import {
   buildVariants,
   drawVariant,
@@ -1222,6 +1223,7 @@ export function makeStreamSettler(jobs: ProbeJob[], deps: StreamSettlerDeps): St
 
 export interface RunSummary {
   runId: string;
+  contentObserved?: boolean;
   elapsedMs: number;
   channels: number;
   probed: number;
@@ -2741,6 +2743,7 @@ export class Runner {
       // After the probing, on whatever capacity it left, and never when a
       // viewer aborted the pass. Best-effort: a soak is extra information, and
       // a failure to gather it must not fail a pass that already did its job.
+      let contentObserved = false;
       try {
         const { videoObserved } = await this.soakPhase(
           {
@@ -2762,6 +2765,7 @@ export class Runner {
           },
           config,
         );
+        contentObserved = videoObserved;
         if (config.PODIUM_DEMOTE_CONTENT_FAULTS && videoObserved) {
           // Ordering ran before these samples completed. Revisit the result
           // before an idle sleep can carry us past confirmation or recovery.
@@ -2862,7 +2866,7 @@ export class Runner {
         rules: this.deps.rules.get(),
         fetchedAt: Date.now(),
       };
-      return this.finish(
+      const summary = this.finish(
         runId,
         started,
         counters,
@@ -2872,6 +2876,7 @@ export class Runner {
         false,
         soakBacklog,
       );
+      return contentObserved ? { ...summary, contentObserved } : summary;
     } catch (error) {
       this.catalogueContext = null;
       if (!runRecorded) store.startRun(runId);
@@ -3580,7 +3585,8 @@ export class Runner {
     }
     if (inputs.length === 0) return;
 
-    const check = checkRules(inputs, stored.rules as RuleInput[], strategy);
+    const baseline = (stored.rules as RuleInput[]).filter((rule) => !isMarkedTeamarrPenalty(rule));
+    const check = checkRules(inputs, baseline, strategy);
     store.recordRuleCheck({
       checkedAt: Date.now(),
       runId,

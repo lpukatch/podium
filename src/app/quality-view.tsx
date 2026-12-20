@@ -86,6 +86,16 @@ interface SyncStatus {
   lastAttemptAt?: number | null;
   /** When the schedule fires next, or null when nothing is scheduled. */
   nextAt?: number | null;
+  penalties?: Array<{
+    marker: string;
+    rule: { value: string; points?: number };
+    streamName: string;
+    state: string;
+    detail?: string;
+    expiresAt: number;
+    overdue: boolean;
+    targetConfigured: boolean;
+  }>;
   last?: SyncOutcome | null;
 }
 
@@ -824,6 +834,27 @@ export function QualityView() {
           </p>
         )}
 
+        {!!sync?.penalties?.length && (
+          <details className="mt-2 text-sm">
+            <summary>Temporary Teamarr rule status</summary>
+            <ul className="mt-2 space-y-2">
+              {sync.penalties.map((row) => (
+                <li key={row.marker}>
+                  <strong>{row.streamName}</strong> · {row.overdue ? 'Removal overdue' : row.state}{' '}
+                  · expires {new Date(row.expiresAt).toLocaleString()}
+                  {!row.targetConfigured && ' · Original Teamarr target is not configured'}
+                  {row.detail && <p>{row.detail}</p>}
+                  <p className={muted}>
+                    Rule marker: <code>{row.marker}</code>
+                  </p>
+                  <p className={`break-all ${muted}`}>
+                    Expected regex: <code>{row.rule.value}</code> · {row.rule.points} points
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
         {sync?.configured ? (
           <>
             <p className={`mt-1 max-w-[70ch] text-sm ${muted}`}>
@@ -833,7 +864,7 @@ export function QualityView() {
               fewer Agreed <em>and</em> more Bitrate lost.
               {sync.scheduled
                 ? ` Also runs on its own every ${Math.round((sync.everyMs ?? 0) / 3_600_000)}h.`
-                : ' The schedule is off, so this button is the only thing that writes.'}
+                : ' Scheduled quality sync is off.'}
             </p>
             <div className={`mt-2 text-xs ${muted}`}>
               {sync.lastAttemptAt ? `Last sync ${ago(sync.lastAttemptAt)}` : 'No push has run yet'}

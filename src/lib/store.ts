@@ -68,6 +68,7 @@ import {
 } from './soak-content';
 import type { SoakVideoCoverage, SoakVisual } from './soak-visual';
 import type { Leg, StabilityRecord } from './stability';
+import type { TeamarrPenalty } from './teamarr-penalties';
 import { pickBestVariant, type VariantVerdict, verdictStatus } from './variants';
 
 /**
@@ -470,6 +471,19 @@ CREATE TABLE IF NOT EXISTS teamarr_rules (
     rules        TEXT    NOT NULL,
     generated    TEXT    NOT NULL DEFAULT '[]',
     uploaded_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS teamarr_rule_locks (
+  target TEXT PRIMARY KEY,
+  owner TEXT NOT NULL,
+  expires_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS teamarr_penalties (
+  target TEXT NOT NULL,
+  stream_id INTEGER NOT NULL,
+  record TEXT NOT NULL,
+  PRIMARY KEY (target, stream_id)
 );
 
 -- What the last push to Teamarr did, including the ones that declined to write.
@@ -3582,6 +3596,62 @@ export class Store {
    * current answer to "what is it running". History lives in the checks, which
    * carry the date of the rules they used.
    */
+  /** Covers the bounded HTTP read/replace/verify cycle, not catalogue reads or fitting. */
+  tryTeamarrRuleLock(target: string) {
+    const owner = randomUUID();
+    const now = Date.now();
+    const expiresAt = now + 120_000;
+    const result = this.sql(
+      `INSERT INTO teamarr_rule_locks (target, owner, expires_at) VALUES (?, ?, ?)
+       ON CONFLICT(target) DO UPDATE SET owner = excluded.owner, expires_at = excluded.expires_at
+       WHERE teamarr_rule_locks.expires_at <= ?`,
+    ).run(target, owner, expiresAt, now);
+    if (!result.changes) return null;
+    return {
+      current: () => Date.now() < expiresAt,
+      release: () => {
+        this.sql('DELETE FROM teamarr_rule_locks WHERE target = ? AND owner = ?').run(
+          target,
+          owner,
+        );
+      },
+    };
+  }
+
+  teamarrPenalties(target?: string): TeamarrPenalty[] {
+    const rows = (
+      target === undefined
+        ? this.sql('SELECT record FROM teamarr_penalties').all()
+        : this.sql('SELECT record FROM teamarr_penalties WHERE target = ?').all(target)
+    ) as {
+      record: string;
+    }[];
+    return rows.map(({ record }) => JSON.parse(record) as TeamarrPenalty);
+  }
+
+  queueTeamarrPenalty(penalty: TeamarrPenalty): boolean {
+    return (
+      this.sql(
+        `INSERT INTO teamarr_penalties (target, stream_id, record) VALUES (?, ?, ?)
+       ON CONFLICT(target, stream_id) DO UPDATE SET record = excluded.record
+       WHERE json_extract(teamarr_penalties.record, '$.state') = 'removed'
+         AND json_extract(teamarr_penalties.record, '$.evidence.observationId') != ?`,
+      ).run(
+        penalty.target,
+        penalty.stream.id,
+        JSON.stringify(penalty),
+        penalty.evidence.observationId,
+      ).changes > 0
+    );
+  }
+
+  saveTeamarrPenalty(penalty: TeamarrPenalty): void {
+    this.sql(
+      `UPDATE teamarr_penalties SET record = ? WHERE target = ? AND stream_id = ?
+       AND json_extract(record, '$.marker') = ?`,
+    ).run(JSON.stringify(penalty), penalty.target, penalty.stream.id, penalty.marker);
+  }
+
   saveTeamarrRules(rules: unknown, generated?: unknown): void {
     this.sql(
       `INSERT INTO teamarr_rules (id, rules, generated, uploaded_at) VALUES (1, ?, ?, ?)

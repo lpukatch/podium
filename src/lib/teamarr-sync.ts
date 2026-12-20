@@ -17,6 +17,7 @@
  * a scheduled hazard.
  */
 
+import { normaliseBaseUrl } from './base-url';
 import type { Config } from './config';
 import { mineNames } from './miner';
 import {
@@ -33,6 +34,8 @@ import type { Store } from './store';
 import { checkRules, type RuleInput } from './teamarr';
 import { TeamarrClient, type TeamarrRuleRow } from './teamarr-client';
 import { describeSkew, type MatchCoverage, tryReadMatches } from './teamarr-match';
+import { isMarkedTeamarrPenalty } from './teamarr-penalties';
+import { replaceTeamarrRules } from './teamarr-rule-write';
 
 /** How a rule set scored, in the terms worth comparing two of them on. */
 export interface SyncScore {
@@ -423,10 +426,22 @@ export async function syncToTeamarr(
   const match = await tryReadMatches(client, scoredChannelIds(channels));
   if (match.known) applyMatches(channels, match.index);
 
-  const before = checkRules(channels, existing as RuleInput[], strategy, {
-    matchKnown: match.known,
-  });
-  const after = checkRules(channels, merged as RuleInput[], strategy, { matchKnown: match.known });
+  // Judge the fitted rules without counting an expiring content penalty as a
+  // change in technical quality. Keep every live penalty in the actual merge.
+  const before = checkRules(
+    channels,
+    existing.filter((rule) => !isMarkedTeamarrPenalty(rule)) as RuleInput[],
+    strategy,
+    {
+      matchKnown: match.known,
+    },
+  );
+  const after = checkRules(
+    channels,
+    merged.filter((rule) => !isMarkedTeamarrPenalty(rule)) as RuleInput[],
+    strategy,
+    { matchKnown: match.known },
+  );
   const approximate = before.summary.approximate || after.summary.approximate;
 
   const outcome: SyncOutcome = {
@@ -465,14 +480,29 @@ export async function syncToTeamarr(
     return fail('the worker no longer holds the lock; nothing was pushed');
   }
 
+  const lock = store.tryTeamarrRuleLock(normaliseBaseUrl(config.PODIUM_TEAMARR_URL, 'Teamarr'));
+  if (!lock)
+    return { ...outcome, deferred: true, reason: 'another Teamarr rule write is in progress' };
   try {
-    await client.putRules(merged);
+    const result = await replaceTeamarrRules(client, existing, merged, {
+      canWrite: () => lock.current() && !options.shouldAbort?.(),
+    });
+    if (result === 'stale') {
+      return {
+        ...outcome,
+        deferred: true,
+        reason: 'Teamarr rules changed during the preview; nothing was pushed',
+      };
+    }
+    if (result === 'aborted')
+      return fail('the worker no longer holds the lock; nothing was pushed');
+    if (result === 'unverified' || !lock.current())
+      return { ...outcome, error: 'Teamarr rule write could not be verified' };
+    store.saveTeamarrRules(merged, generated.rules);
+    return { ...outcome, pushed: true };
   } catch (error) {
     return { ...outcome, error: String(error).slice(0, 300) };
+  } finally {
+    lock.release();
   }
-
-  // Recorded only after the write lands, so the stored set is what Teamarr is
-  // actually running -- which is what every later pass scores against.
-  store.saveTeamarrRules(merged, generated.rules);
-  return { ...outcome, pushed: true };
 }

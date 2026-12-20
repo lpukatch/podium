@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { normaliseBaseUrl } from '@/lib/base-url';
 import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
 import { resolveEnv } from '@/lib/settings';
@@ -41,6 +42,23 @@ export function GET() {
     const waitMs = deferred
       ? Math.min(DEFER_RETRY_MS, config.PODIUM_TEAMARR_SYNC_MS)
       : config.PODIUM_TEAMARR_SYNC_MS;
+    const target = config.PODIUM_TEAMARR_URL.trim()
+      ? normaliseBaseUrl(config.PODIUM_TEAMARR_URL, 'Teamarr')
+      : null;
+    const now = Date.now();
+    const penalties = store
+      .teamarrPenalties()
+      .filter(({ state }) => state !== 'removed')
+      .map((penalty) => ({
+        marker: penalty.marker,
+        rule: penalty.rule,
+        streamName: penalty.stream.name,
+        state: penalty.state,
+        detail: penalty.detail,
+        expiresAt: penalty.expiresAt,
+        overdue: penalty.state !== 'queued' && penalty.expiresAt <= now,
+        targetConfigured: target === penalty.target,
+      }));
     return NextResponse.json({
       configured: Boolean(config.PODIUM_TEAMARR_URL.trim()),
       scheduled: config.PODIUM_TEAMARR_SYNC,
@@ -55,6 +73,7 @@ export function GET() {
       // than no date. A schedule that has never run is due immediately.
       nextAt: config.PODIUM_TEAMARR_SYNC ? (lastAttemptAt ?? Date.now() - waitMs) + waitMs : null,
       last: last?.outcome ?? null,
+      penalties,
     });
   } catch (error) {
     return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });

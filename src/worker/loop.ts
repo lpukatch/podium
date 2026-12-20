@@ -13,6 +13,7 @@
 
 import { randomUUID } from 'crypto';
 import { hostname } from 'os';
+import { normaliseBaseUrl } from '../lib/base-url';
 import { type Config, loadConfig } from '../lib/config';
 import {
   deprovisionConnectEvents,
@@ -27,10 +28,12 @@ import { createWebhook, sweepDegraded, type Webhook } from '../lib/notify';
 import { activityOptions } from '../lib/probe-routing';
 import { RulesSource } from '../lib/rules-source';
 import { Runner, type RunSummary } from '../lib/runner';
+import { cachedCatalogue } from '../lib/server/state';
 import { resolveEnv } from '../lib/settings';
 import { parseSoakWindow } from '../lib/soak-plan';
 import { type Leg, makeStabilityTracker, type SessionSample } from '../lib/stability';
 import { Store } from '../lib/store';
+import { reconcileTeamarrPenalties } from '../lib/teamarr-penalties';
 import { DEFER_RETRY_MS, syncToTeamarr } from '../lib/teamarr-sync';
 import { viewerDiagnosticTargets } from '../lib/viewer-diagnostics';
 
@@ -506,6 +509,38 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     }
   };
 
+  let reconcilingPenalties: Promise<void> | undefined;
+  const checkPenalties = () => {
+    if (stopping || !holding || reconcilingPenalties) return;
+    const live = currentConfig();
+    if (!live.PODIUM_TEAMARR_URL.trim()) return;
+    // Cleanup must run even when the normal Teamarr sync schedule is off.
+    reconcilingPenalties = (async () => {
+      const target = normaliseBaseUrl(live.PODIUM_TEAMARR_URL, 'Teamarr');
+      const pending = store
+        .teamarrPenalties(target)
+        .filter(({ state }) => state !== 'removed' && state !== 'conflict');
+      if (!pending.length) return;
+      const catalogue = pending.some(
+        ({ state, expiresAt }) =>
+          (state === 'active' || state === 'adding') && expiresAt > Date.now(),
+      )
+        ? cachedCatalogue(live.cataloguePath)
+        : null;
+      await reconcileTeamarrPenalties(store, {
+        target,
+        source: live.DISPATCHARR_URL,
+        catalogue,
+        shouldAbort: () =>
+          !holding || stopping || currentConfig().PODIUM_TEAMARR_URL !== live.PODIUM_TEAMARR_URL,
+      });
+    })()
+      .catch(() => log('Could not reconcile Teamarr penalties; will retry.'))
+      .finally(() => {
+        reconcilingPenalties = undefined;
+      });
+  };
+
   const tick = async (): Promise<void> => {
     // `holding` as well as `stopping`: a pass that was in flight when the lock
     // was lost still runs to the end, and must not book a successor.
@@ -567,6 +602,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     // `checkWake` cannot see a pass that has finished but not yet booked its
     // successor and start a second one on top of it.
     running = false;
+    if (summary?.contentObserved) checkPenalties();
     if (!stopping && holding) {
       const live = currentConfig();
       // The pass reports this, not the cache: it is the only place that knows
@@ -1033,6 +1069,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       checkWake();
       checkSoakWake();
       checkSettingsWake();
+      checkPenalties();
       checkSync();
       checkContentPublication();
     }, 30_000);
@@ -1057,6 +1094,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     if (currentConfig().PODIUM_DRY_RUN) log('DRY RUN: nothing will be written to Dispatcharr');
 
     checkContentPublication();
+    checkPenalties();
     pass = tick();
     log(
       `paced loop started${waited ? ' (lock acquired)' : ''}, considering a pass every ` +
@@ -1079,7 +1117,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     // force-exits 2s after a signal regardless, so a wedged pass cannot hold
     // the process open past that anyway.
     await Promise.race([
-      Promise.allSettled([pass, publishingContent]),
+      Promise.allSettled([pass, publishingContent, reconcilingPenalties]),
       new Promise<void>((resolve) => setTimeout(resolve, STOP_DRAIN_MS).unref?.()),
     ]);
     try {

@@ -329,6 +329,13 @@ describe('the population gate — asked before the pipeline, not after it', () =
       mode: 'score',
       points: 5,
     };
+    const penalty = {
+      type: 'regex',
+      value: '(?P<podium_penalty_01234567890123456789012345678901>)(?-i:^Fault(?![\\s\\S]))',
+      mode: 'score',
+      priority: 99,
+      points: -9999,
+    };
     const saveTeamarrRules = vi.fn();
     const store = {
       settings: () => [],
@@ -343,6 +350,7 @@ describe('the population gate — asked before the pipeline, not after it', () =
         uploadedAt: Date.now(),
       }),
       teamarrGeneratedRules: () => [staleGeneratedGroup],
+      tryTeamarrRuleLock: () => ({ current: () => true, release: () => {} }),
       saveTeamarrRules,
     } as unknown as Store;
     const config = loadConfig({
@@ -358,9 +366,14 @@ describe('the population gate — asked before the pipeline, not after it', () =
         url.endsWith('/api/v1/settings/stream-ordering') &&
         (!init?.method || init.method === 'GET')
       ) {
-        return new Response(JSON.stringify({ rules: [handWrittenM3u, staleGeneratedGroup] }), {
-          status: 200,
-        });
+        return new Response(
+          JSON.stringify({
+            rules: pushed.length ? pushed : [handWrittenM3u, penalty, staleGeneratedGroup],
+          }),
+          {
+            status: 200,
+          },
+        );
       }
       if (url.endsWith('/api/v1/settings/stream-ordering') && init?.method === 'PUT') {
         const body = JSON.parse(String(init.body)) as {
@@ -385,6 +398,7 @@ describe('the population gate — asked before the pipeline, not after it', () =
         false,
       );
       expect(outcome.rules?.total).toBe(pushed.length);
+      expect(pushed).toContainEqual(penalty);
       expect(saveTeamarrRules).toHaveBeenCalledTimes(1);
       const [savedMerged, savedGenerated] = saveTeamarrRules.mock.calls[0] as [
         Array<{ value: string }>,

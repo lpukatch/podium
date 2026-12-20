@@ -32,6 +32,7 @@ export interface TeamarrRuleRow {
   priority?: number;
   mode?: string;
   points?: number;
+  condition?: string;
 }
 
 /** One channel Teamarr manages, in the two ids it takes to find it twice. */
@@ -254,12 +255,16 @@ export class TeamarrClient {
     if (!Array.isArray(rules)) {
       throw new Error(`${this.base} answered with JSON, but no rules array — is this Teamarr?`);
     }
-    return rules.filter(
-      (rule): rule is TeamarrRuleRow =>
-        Boolean(rule) &&
-        typeof (rule as { type?: unknown }).type === 'string' &&
-        typeof (rule as { value?: unknown }).value === 'string',
-    );
+    if (
+      !rules.every(
+        (rule) => rule && typeof rule.type === 'string' && typeof rule.value === 'string',
+      )
+    ) {
+      throw new Error(
+        'Teamarr returned a malformed rule; refusing to replace an incomplete ruleset',
+      );
+    }
+    return rules as TeamarrRuleRow[];
   }
 
   /**
