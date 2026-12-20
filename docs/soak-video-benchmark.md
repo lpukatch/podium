@@ -49,7 +49,7 @@ The command checks the content-health schema and reports aggregate sampled durat
 
 Each stream contributes only its latest completed soak. A skip can replace an earlier measured result. `not_recorded` means the result has no video coverage record. A nonzero duration means samples were taken; it does not establish that the feed was clear. `programme` counts completed soaks with a programme context, so it does not tell you how many eligible events went unmeasured.
 
-`retainedContentEvidence` counts stored findings on those streams. It includes older evidence preserved across soaks and does not check expiry, recovery, or the current programme. Use the channel preview for the current verdict.
+`retainedContentEvidence` counts stored findings on those streams. `recovering` means a confirmed fault had one clean follow-up and still needs another. If any confirmed fault on the stream still has no clean follow-up, the stream counts as `confirmed`. These counts include older evidence preserved across soaks and do not account for expiry or the current programme. Use the channel preview for the current verdict.
 
 For the field gate, record eligible events and delivered first slots separately. Record how long targeted requests waited to start and whether the provider had a spare connection. Compare FFmpeg CPU and peak RSS against a copy-only baseline for the same live feed before comparing the results with the fixture table. Verify the artwork with an operator before saving a screen. Record matches, false positives, recovery, and expiry on representative broadcasts before enabling ranking changes.
 

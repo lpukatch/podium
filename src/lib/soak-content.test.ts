@@ -1,6 +1,8 @@
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config';
 import { intentionalLoopKey } from './content-display';
@@ -64,6 +66,62 @@ function sample(levels: number[], minute: number, step = 1): SoakContentObservat
 function record(observations: SoakContentObservation[]) {
   return observations.reduce<SoakContentEvidence | undefined>(observeSoakContent, undefined)!;
 }
+
+it('reports pending recovery separately from confirmed faults and verified clear samples', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-soak-coverage-'));
+  const file = join(dir, 'test.db');
+  const store = new Store(file);
+  const offset = Date.now() - BASE - 30 * MINUTE;
+  const now = vi.spyOn(Date, 'now');
+  const recordSample = (streamId: number, levels: number[], minute: number) => {
+    const observation = sample(levels, minute);
+    observation.startedAt += offset;
+    observation.endedAt += offset;
+    now.mockReturnValue(observation.endedAt);
+    store.recordSoakResult(
+      streamId,
+      {
+        heldMs: observation.endedAt - observation.startedAt,
+        drops: 0,
+        failedDials: 0,
+        unreachable: false,
+        stopped: false,
+        legs: [],
+        contentObservation: observation,
+      },
+      `stream-${streamId}`,
+    );
+  };
+  try {
+    for (const minute of [2, 8]) {
+      recordSample(1, repeat(ANIMATION, 8), minute);
+      recordSample(2, Array<number>(40).fill(85), minute);
+      recordSample(3, Array<number>(40).fill(85), minute);
+    }
+    recordSample(1, MOVING, 14);
+    recordSample(2, MOVING, 14);
+    recordSample(3, MOVING, 14);
+    recordSample(3, MOVING, 20);
+    recordSample(4, Array<number>(40).fill(85), 20);
+    recordSample(5, Array<number>(40).fill(85), 2);
+    recordSample(5, Array<number>(40).fill(85), 8);
+
+    const script = fileURLToPath(
+      new URL('../../.ci/scripts/report-soak-coverage.mjs', import.meta.url),
+    );
+    const output = execFileSync(process.execPath, [script, file, '1'], { encoding: 'utf8' });
+    expect(JSON.parse(output).retainedContentEvidence).toEqual([
+      { state: 'clear', results: 1 },
+      { state: 'confirmed', results: 1 },
+      { state: 'recovering', results: 2 },
+      { state: 'suspected', results: 1 },
+    ]);
+  } finally {
+    now.mockRestore();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 describe('global content stats', () => {
   const source = 'http://dispatcharr.test';
