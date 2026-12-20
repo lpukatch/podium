@@ -69,8 +69,13 @@ try {
     const retainedContentEvidence = db
       .prepare(`
         SELECT CASE
+                 WHEN (json_extract(content_evidence, '$.loop.confirmed') = 1
+                       AND COALESCE(json_extract(content_evidence, '$.loop.cleanChecks'), 0) = 0)
+                   OR (json_extract(content_evidence, '$.freeze.confirmed') = 1
+                       AND COALESCE(json_extract(content_evidence, '$.freeze.cleanChecks'), 0) = 0)
+                   THEN 'confirmed'
                  WHEN json_extract(content_evidence, '$.loop.confirmed') = 1
-                   OR json_extract(content_evidence, '$.freeze.confirmed') = 1 THEN 'confirmed'
+                   OR json_extract(content_evidence, '$.freeze.confirmed') = 1 THEN 'recovering'
                  WHEN json_type(content_evidence, '$.loop') = 'object'
                    OR json_type(content_evidence, '$.freeze') = 'object' THEN 'suspected'
                  WHEN json_type(content_evidence, '$.clear') = 'object' THEN 'clear'
