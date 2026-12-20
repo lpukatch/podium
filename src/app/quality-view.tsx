@@ -28,6 +28,7 @@ import type { RuleCheck } from '@/lib/teamarr';
 import type { MatchCoverage } from '@/lib/teamarr-match';
 import type { TeamarrPenaltyPreview } from '@/lib/teamarr-penalty-preview';
 import { SummaryBar } from './summary-bar';
+import { type PenaltyStatus, TeamarrPenaltyStatus } from './teamarr-penalty-status';
 
 type ManualRuleCheck = RuleCheck & { penaltyPreview?: TeamarrPenaltyPreview };
 
@@ -86,16 +87,9 @@ interface SyncStatus {
   lastAttemptAt?: number | null;
   /** When the schedule fires next, or null when nothing is scheduled. */
   nextAt?: number | null;
-  penalties?: Array<{
-    marker: string;
-    rule: { value: string; points?: number };
-    streamName: string;
-    state: string;
-    detail?: string;
-    expiresAt: number;
-    overdue: boolean;
-    targetConfigured: boolean;
-  }>;
+  penalties?: PenaltyStatus[];
+  penaltiesEnabled?: boolean;
+  penaltyAudit?: { checkedAt: number; status: string };
   last?: SyncOutcome | null;
 }
 
@@ -432,6 +426,12 @@ export function QualityView() {
   useEffect(() => {
     void loadSync();
   }, [loadSync]);
+  const watchPenalties = Boolean(sync?.penaltiesEnabled || sync?.penalties?.length);
+  useEffect(() => {
+    if (!watchPenalties) return;
+    const timer = setInterval(() => void loadSync(), 15_000);
+    return () => clearInterval(timer);
+  }, [loadSync, watchPenalties]);
 
   /**
    * Push straight to Teamarr, or preview what a push would do.
@@ -834,26 +834,14 @@ export function QualityView() {
           </p>
         )}
 
-        {!!sync?.penalties?.length && (
-          <details className="mt-2 text-sm">
-            <summary>Temporary Teamarr rule status</summary>
-            <ul className="mt-2 space-y-2">
-              {sync.penalties.map((row) => (
-                <li key={row.marker}>
-                  <strong>{row.streamName}</strong> · {row.overdue ? 'Removal overdue' : row.state}{' '}
-                  · expires {new Date(row.expiresAt).toLocaleString()}
-                  {!row.targetConfigured && ' · Original Teamarr target is not configured'}
-                  {row.detail && <p>{row.detail}</p>}
-                  <p className={muted}>
-                    Rule marker: <code>{row.marker}</code>
-                  </p>
-                  <p className={`break-all ${muted}`}>
-                    Expected regex: <code>{row.rule.value}</code> · {row.rule.points} points
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </details>
+        {sync && (sync.configured || !!sync.penalties?.length) && (
+          <TeamarrPenaltyStatus
+            enabled={Boolean(sync.penaltiesEnabled)}
+            penalties={sync.penalties ?? []}
+            audit={sync.penaltyAudit}
+            onChanged={() => void loadSync()}
+            buttonClass={btn}
+          />
         )}
         {sync?.configured ? (
           <>

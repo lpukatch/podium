@@ -292,6 +292,10 @@ export const configSchema = z.object({
    */
   PODIUM_TEAMARR_URL: z.string().default(''),
   PODIUM_TEAMARR_SYNC: bool(false),
+  PODIUM_TEAMARR_CONTENT_PENALTIES: bool(false),
+  PODIUM_TEAMARR_LOOP_PENALTY: num(-9999),
+  PODIUM_TEAMARR_FREEZE_PENALTY: num(-9999),
+  PODIUM_TEAMARR_PENALTY_MINUTES: num(30),
   /**
    * How often the scheduled push runs. Daily by default.
    *

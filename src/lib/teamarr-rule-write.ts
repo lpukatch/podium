@@ -26,10 +26,19 @@ export async function replaceTeamarrRules(
   client: TeamarrRuleClient,
   before: TeamarrRuleRow[],
   after: TeamarrRuleRow[],
-  { canWrite, beforePut }: { canWrite: () => boolean; beforePut?: () => void },
+  {
+    canWrite,
+    beforePut,
+    readBefore = () => client.rules(),
+  }: {
+    canWrite: () => boolean;
+    beforePut?: () => void;
+    readBefore?: () => Promise<TeamarrRuleRow[] | null>;
+  },
 ): Promise<'stale' | 'aborted' | 'verified' | 'unverified'> {
   if (!canWrite()) return 'aborted';
-  if (!sameRuleSet(await client.rules(), before)) return 'stale';
+  const live = await readBefore();
+  if (!live || !sameRuleSet(live, before)) return 'stale';
   if (!canWrite()) return 'aborted';
   beforePut?.();
   try {

@@ -30,10 +30,17 @@ import { RulesSource } from '../lib/rules-source';
 import { Runner, type RunSummary } from '../lib/runner';
 import { cachedCatalogue } from '../lib/server/state';
 import { resolveEnv } from '../lib/settings';
+import { SOAK_CONTENT_RETRY_MS } from '../lib/soak-content';
 import { parseSoakWindow } from '../lib/soak-plan';
 import { type Leg, makeStabilityTracker, type SessionSample } from '../lib/stability';
 import { Store } from '../lib/store';
 import { reconcileTeamarrPenalties } from '../lib/teamarr-penalties';
+import {
+  requestPenaltyRecheck,
+  runTeamarrPenaltyAutomation,
+  teamarrPenaltiesEnabled,
+  teamarrPenaltyRecovered,
+} from '../lib/teamarr-penalty-automation';
 import { DEFER_RETRY_MS, syncToTeamarr } from '../lib/teamarr-sync';
 import { viewerDiagnosticTargets } from '../lib/viewer-diagnostics';
 
@@ -510,29 +517,56 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   };
 
   let reconcilingPenalties: Promise<void> | undefined;
-  const checkPenalties = () => {
+  let penaltyAuditAt = -Infinity;
+  let penaltyEvidencePending = false;
+  const checkPenalties = (newEvidence = false) => {
+    penaltyEvidencePending ||= newEvidence;
     if (stopping || !holding || reconcilingPenalties) return;
     const live = currentConfig();
     if (!live.PODIUM_TEAMARR_URL.trim()) return;
     // Cleanup must run even when the normal Teamarr sync schedule is off.
     reconcilingPenalties = (async () => {
       const target = normaliseBaseUrl(live.PODIUM_TEAMARR_URL, 'Teamarr');
+      const shouldAbort = () =>
+        !holding ||
+        stopping ||
+        currentConfig().PODIUM_TEAMARR_URL !== live.PODIUM_TEAMARR_URL ||
+        currentConfig().DISPATCHARR_URL !== live.DISPATCHARR_URL;
+      const enabledNow = () => teamarrPenaltiesEnabled(currentConfig());
+      const now = Date.now();
       const pending = store
         .teamarrPenalties(target)
         .filter(({ state }) => state !== 'removed' && state !== 'conflict');
-      if (!pending.length) return;
       const catalogue = pending.some(
         ({ state, expiresAt }) =>
           (state === 'active' || state === 'adding') && expiresAt > Date.now(),
       )
         ? cachedCatalogue(live.cataloguePath)
         : null;
+      if (enabledNow()) {
+        for (const row of pending) {
+          if (
+            row.nextCheckAt !== undefined &&
+            row.nextCheckAt <= now &&
+            requestPenaltyRecheck(store, row, catalogue, now)
+          ) {
+            store.saveTeamarrPenalty({ ...row, nextCheckAt: now + SOAK_CONTENT_RETRY_MS });
+          }
+        }
+        if (now - penaltyAuditAt >= (penaltyEvidencePending ? 30_000 : SOAK_CONTENT_RETRY_MS)) {
+          penaltyAuditAt = now;
+          penaltyEvidencePending = false;
+          await runTeamarrPenaltyAutomation(store, live, shouldAbort, enabledNow);
+          return;
+        }
+      }
+      if (!pending.length) return;
       await reconcileTeamarrPenalties(store, {
         target,
         source: live.DISPATCHARR_URL,
         catalogue,
-        shouldAbort: () =>
-          !holding || stopping || currentConfig().PODIUM_TEAMARR_URL !== live.PODIUM_TEAMARR_URL,
+        shouldAbort,
+        shouldRemove: (row) => !enabledNow() || teamarrPenaltyRecovered(store, row),
       });
     })()
       .catch(() => log('Could not reconcile Teamarr penalties; will retry.'))
@@ -602,7 +636,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     // `checkWake` cannot see a pass that has finished but not yet booked its
     // successor and start a second one on top of it.
     running = false;
-    if (summary?.contentObserved) checkPenalties();
+    if (summary?.contentObserved) checkPenalties(true);
     if (!stopping && holding) {
       const live = currentConfig();
       // The pass reports this, not the cache: it is the only place that knows

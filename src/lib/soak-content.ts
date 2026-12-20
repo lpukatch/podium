@@ -40,6 +40,7 @@ export interface SoakContentEvidence {
   loop?: Finding;
   freeze?: Finding;
   clear?: { observedAt: number; maxTestedPeriodSeconds: number };
+  recoveredAt?: Partial<Record<'loop' | 'freeze', number>>;
 }
 
 interface FaultSummary {
@@ -58,6 +59,7 @@ export interface SoakContentSummary {
   loop?: FaultSummary;
   freeze?: FaultSummary;
   clear?: SoakContentEvidence['clear'];
+  recoveredAt?: SoakContentEvidence['recoveredAt'];
   lastObservedAt: number;
   lastObservationId: string;
 }
@@ -158,13 +160,15 @@ export function observeSoakContent(
   ) {
     return previous;
   }
+  const priorFreeze = current(previous?.freeze, endedAt);
+  const priorLoop = current(previous?.loop, endedAt);
   const freeze = updateFinding(
-    current(previous?.freeze, endedAt),
+    priorFreeze,
     candidates.freeze && { kind: 'freeze', ...candidates.freeze },
     observation,
   );
   const loop = updateFinding(
-    current(previous?.loop, endedAt),
+    priorLoop,
     candidates.loop && { kind: 'loop', ...candidates.loop },
     observation,
   );
@@ -174,7 +178,17 @@ export function observeSoakContent(
       : !reconnected && coverage.longestWindowSeconds >= SOAK_CONTENT_MIN_WINDOW_SECONDS
         ? { observedAt: endedAt, maxTestedPeriodSeconds: coverage.maxTestedPeriodSeconds }
         : current(previous?.clear, endedAt);
-  return { id, endedAt, loop, freeze, clear };
+  const recoveredAt = { ...previous?.recoveredAt };
+  if (priorFreeze?.confirmed && !freeze) recoveredAt.freeze = endedAt;
+  if (priorLoop?.confirmed && !loop) recoveredAt.loop = endedAt;
+  return {
+    id,
+    endedAt,
+    loop,
+    freeze,
+    clear,
+    ...(Object.keys(recoveredAt).length ? { recoveredAt } : {}),
+  };
 }
 
 export function summarizeSoakContent(
@@ -226,5 +240,6 @@ export function summarizeSoakContent(
     loop,
     freeze,
     clear,
+    ...(evidence.recoveredAt && { recoveredAt: evidence.recoveredAt }),
   };
 }

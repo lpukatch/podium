@@ -4,6 +4,7 @@ import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
 import { resolveEnv } from '@/lib/settings';
 import { Store } from '@/lib/store';
+import { teamarrPenaltiesEnabled } from '@/lib/teamarr-penalty-automation';
 import { DEFER_RETRY_MS, syncToTeamarr } from '@/lib/teamarr-sync';
 
 export const dynamic = 'force-dynamic';
@@ -46,19 +47,31 @@ export function GET() {
       ? normaliseBaseUrl(config.PODIUM_TEAMARR_URL, 'Teamarr')
       : null;
     const now = Date.now();
-    const penalties = store
-      .teamarrPenalties()
-      .filter(({ state }) => state !== 'removed')
-      .map((penalty) => ({
-        marker: penalty.marker,
-        rule: penalty.rule,
-        streamName: penalty.stream.name,
-        state: penalty.state,
-        detail: penalty.detail,
-        expiresAt: penalty.expiresAt,
-        overdue: penalty.state !== 'queued' && penalty.expiresAt <= now,
-        targetConfigured: target === penalty.target,
-      }));
+    const penaltyStore = store;
+    const penalties = store.teamarrPenalties().flatMap((penalty) => {
+      const control = penaltyStore.teamarrPenaltyControl(penalty);
+      if (penalty.state === 'removed' && !control?.exempt && now - penalty.updatedAt > 30 * 60_000)
+        return [];
+      return [
+        {
+          marker: penalty.marker,
+          rule: penalty.rule,
+          streamName: penalty.stream.name,
+          state: penalty.state,
+          detail: penalty.detail,
+          expiresAt: penalty.expiresAt,
+          overdue: !['queued', 'removed'].includes(penalty.state) && penalty.expiresAt <= now,
+          targetConfigured: target === penalty.target,
+          evidence: { kind: penalty.evidence.kind, observedAt: penalty.evidence.observedAt },
+          expected: penalty.expected,
+          nextCheckAt: penalty.nextCheckAt,
+          teamarrRescoredAt: penalty.teamarrRescoredAt,
+          orderVerifiedAt: penalty.orderVerifiedAt,
+          exempt: Boolean(control?.exempt),
+          suppressed: Boolean(control && control.suppressedAt >= penalty.evidence.observedAt),
+        },
+      ];
+    });
     return NextResponse.json({
       configured: Boolean(config.PODIUM_TEAMARR_URL.trim()),
       scheduled: config.PODIUM_TEAMARR_SYNC,
@@ -74,6 +87,8 @@ export function GET() {
       nextAt: config.PODIUM_TEAMARR_SYNC ? (lastAttemptAt ?? Date.now() - waitMs) + waitMs : null,
       last: last?.outcome ?? null,
       penalties,
+      penaltiesEnabled: Boolean(target && teamarrPenaltiesEnabled(config)),
+      penaltyAudit: target ? store.teamarrPenaltyAudit(target) : undefined,
     });
   } catch (error) {
     return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
