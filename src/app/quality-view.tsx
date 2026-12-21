@@ -258,7 +258,7 @@ function PenaltyPreview({ preview }: { preview: TeamarrPenaltyPreview }) {
     <details className="mt-3 text-sm">
       <summary>
         Temporary Teamarr penalty preview · {preview.candidates.filter(({ rule }) => rule).length}{' '}
-        proposed
+        simulated
       </summary>
       <p className={muted}>
         {preview.points} points once per confirmed stream. This preview sends no rules to Teamarr
@@ -272,38 +272,58 @@ function PenaltyPreview({ preview }: { preview: TeamarrPenaltyPreview }) {
       {preview.managementEstimated && (
         <p className={muted}>Channel ownership estimated from Podium&apos;s group policies.</p>
       )}
+      <p className={muted}>{preview.inventoryNote}</p>
+      {preview.restrictions === null ? (
+        <p>Live Teamarr ordering restrictions could not be verified.</p>
+      ) : (
+        preview.restrictions.length > 0 && <p>{preview.restrictions.join(' ')}</p>
+      )}
       {preview.candidates.length === 0 && <p>No current confirmed loops or freezes found.</p>}
       <ul className="mt-2 space-y-2">
-        {preview.candidates.map(({ stream, faults, rule, issues, duplicates, channels }) => (
-          <li key={stream.id}>
-            <strong>{stream.name}</strong> · {stream.provider} #{stream.id} · {faults.join(', ')}
-            {rule ? (
-              <p className="break-all">
-                Regex: <code>{rule.value}</code>
-              </p>
-            ) : (
-              <p>Penalty skipped. {issues.join(' ')}</p>
-            )}
-            {duplicates.length > 0 && (
-              <p>
-                Other streams with this name:{' '}
-                {duplicates
-                  .map(({ id, name, provider }) => `${name} (${provider} #${id})`)
-                  .join(', ')}
-                .
-              </p>
-            )}
-            <ul className="ml-4 list-disc">
-              {channels.map(({ id, name, programme, issues }) => (
-                <li key={id}>
-                  {name} #{id}
-                  {programme && ` · ${programme}`}
-                  {issues.length > 0 && ` · ${issues.join(' ')}`}
-                </li>
-              ))}
-            </ul>
-          </li>
-        ))}
+        {preview.candidates.map(
+          ({ stream, faults, rule, issues, duplicates, assignments, automationIssues }) => (
+            <li key={stream.id}>
+              <strong>{stream.name}</strong> · {stream.provider} #{stream.id} · {faults.join(', ')}
+              {rule ? (
+                <p className="break-all">
+                  Simulated regex: <code>{rule.value}</code>
+                </p>
+              ) : (
+                <p>Penalty not simulated. {issues.join(' ')}</p>
+              )}
+              {automationIssues.length > 0 && <p>{automationIssues.join(' ')}</p>}
+              {duplicates.length > 0 && (
+                <p>
+                  Other streams with this name:{' '}
+                  {duplicates
+                    .map(({ id, name, provider }) => `${name} (${provider} #${id})`)
+                    .join(', ')}
+                  .
+                </p>
+              )}
+              <ul className="ml-4 list-disc">
+                {assignments.map(
+                  ({ id, name, programme, issues, owner, nextLiveAt, usesStream, blocks }) => (
+                    <li key={id}>
+                      {name} #{id} ·{' '}
+                      {owner === 'teamarr'
+                        ? 'Teamarr-owned'
+                        : owner === 'outside-teamarr'
+                          ? 'Outside Teamarr'
+                          : 'Ownership unverified'}
+                      {!usesStream && ' · same-name feed'}
+                      {programme && ` · ${programme}`}
+                      {nextLiveAt !== undefined &&
+                        ` · Next live event: ${new Date(nextLiveAt).toLocaleString()}`}
+                      {issues.length > 0 && ` · ${issues.join(' ')}`}
+                      {blocks.length > 0 && <p>{blocks.join(' ')}</p>}
+                    </li>
+                  ),
+                )}
+              </ul>
+            </li>
+          ),
+        )}
       </ul>
       {preview.ranking.length > 0 && (
         <>

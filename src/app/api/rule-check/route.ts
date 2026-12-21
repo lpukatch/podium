@@ -11,7 +11,7 @@ import { Store } from '@/lib/store';
 import { checkRules, type RuleInput } from '@/lib/teamarr';
 import { TeamarrClient } from '@/lib/teamarr-client';
 import { describeSkew, tryReadMatches } from '@/lib/teamarr-match';
-import { previewTeamarrPenalties } from '@/lib/teamarr-penalty-preview';
+import { previewTeamarrPenalties, teamarrPenaltyRestrictions } from '@/lib/teamarr-penalty-preview';
 
 export const dynamic = 'force-dynamic';
 
@@ -93,9 +93,17 @@ export async function POST(request: Request) {
     // posted here is often somebody else's, so this is also the case where the
     // two rule types are most likely to turn up.
     const url = config.PODIUM_TEAMARR_URL.trim();
-    const [match, guide] = await Promise.all([
-      url ? tryReadMatches(new TeamarrClient(url), scoredChannelIds(channels)) : null,
+    const client = url ? new TeamarrClient(url) : null;
+    const [match, guide, restrictions] = await Promise.all([
+      client ? tryReadMatches(client, scoredChannelIds(channels)) : null,
       readProgrammeGuide(config, { allowStale: false }),
+      client
+        ? Promise.all([client.orderingSettings(), client.hasNoScopedRules()])
+            .then(([settings, noScopedRules]) =>
+              teamarrPenaltyRestrictions(settings, noScopedRules),
+            )
+            .catch(() => null)
+        : null,
     ]);
     if (match?.known) applyMatches(channels, match.index);
 
@@ -110,6 +118,7 @@ export async function POST(request: Request) {
         channels,
         rules,
         match,
+        restrictions,
         now: Date.now(),
       }),
     );

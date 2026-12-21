@@ -1,6 +1,7 @@
 import { intentionalLoopKey } from './content-display';
 import type { Channel, Stream } from './dispatcharr';
 import {
+  AFTER_EPG_START,
   assignmentIsRule,
   channelIsAudioOnly,
   type Eligibility,
@@ -19,7 +20,7 @@ import {
   type RuleInput,
   scoreStream,
 } from './teamarr';
-import type { TeamarrRuleRow } from './teamarr-client';
+import type { TeamarrClient, TeamarrRuleRow } from './teamarr-client';
 import { type AttemptedRead, matchKey } from './teamarr-match';
 
 const PENALTY_POINTS = -9999;
@@ -55,6 +56,25 @@ export function exactNameRule(name: string) {
 
 export type TeamarrPenaltyPreview = ReturnType<typeof previewTeamarrPenalties>;
 
+export function teamarrPenaltyRestrictions(
+  settings: Awaited<ReturnType<TeamarrClient['orderingSettings']>>,
+  noScopedRules: boolean,
+): string[] {
+  const issues: string[] = [];
+  if (settings.livePin !== false) issues.push('The live pin is on or could not be verified.');
+  if (settings.streamCap !== 0) issues.push('A stream cap is set or could not be verified.');
+  if (!noScopedRules) issues.push('Teamarr has scoped rules.');
+  if (settings.rules.some((rule) => rule.mode !== 'score' && rule.type !== 'catch_all'))
+    issues.push('Teamarr has priority bands or other non-score rules.');
+  if (
+    settings.rules.some(
+      (rule) => rule.type === 'stats_metric' && rule.value.includes('content_fault'),
+    )
+  )
+    issues.push('Teamarr already scores content faults.');
+  return issues;
+}
+
 export function previewTeamarrPenalties({
   snap,
   store,
@@ -65,6 +85,7 @@ export function previewTeamarrPenalties({
   rules,
   match,
   now,
+  restrictions = null,
 }: {
   snap: Snapshot;
   store: Pick<Store, 'soakResults' | 'attentionHolds'>;
@@ -75,6 +96,7 @@ export function previewTeamarrPenalties({
   rules: RuleInput[];
   match: AttemptedRead | null;
   now: number;
+  restrictions?: string[] | null;
 }) {
   const groupNames = new Map(snap.groups.map(({ id, name }) => [id, name]));
   const providerNames = new Map(snap.providers.map(({ id, name }) => [id, name]));
@@ -87,16 +109,18 @@ export function previewTeamarrPenalties({
     names.push(stream);
     byName.set(key, names);
   }
-  const owners = match?.managedChannelIds;
+  const owners = match?.known ? match.managedChannelIds : undefined;
   const attachments = new Map<number, Channel[]>();
+  const ownership = new Map<number, 'teamarr' | 'outside-teamarr' | 'unverified'>();
   for (const channel of snap.channels) {
-    const policy = eligibility.policyFor(channel.groupId, groupNames.get(channel.groupId ?? -1));
-    if (owners?.has(channel.id) ?? (policy.measureOnly || assignmentIsRule(policy.mode))) {
-      for (const id of new Set(channel.streams)) {
-        const uses = attachments.get(id) ?? [];
-        uses.push(channel);
-        attachments.set(id, uses);
-      }
+    ownership.set(
+      channel.id,
+      !owners ? 'unverified' : owners.has(channel.id) ? 'teamarr' : 'outside-teamarr',
+    );
+    for (const id of new Set(channel.streams)) {
+      const uses = attachments.get(id) ?? [];
+      uses.push(channel);
+      attachments.set(id, uses);
     }
   }
   const contexts = soakEligibility(
@@ -107,7 +131,8 @@ export function previewTeamarrPenalties({
     new Date(now),
     null,
   );
-  const soaks = store.soakResults([...attachments.keys()], identities, { now });
+  const soaks = store.soakResults([...identities.keys()], identities, { now });
+  const inputs = new Map(channels.map((channel) => [channel.channelId, channel]));
   const holds = store.attentionHolds(now);
   const describeStream = (stream: Stream) => ({
     id: stream.id,
@@ -119,6 +144,9 @@ export function previewTeamarrPenalties({
     const faults = confirmedContentKinds(soak.contentHealth, now);
     if (!stream?.streamHash || stream.is_stale || !faults.length) return [];
 
+    const evidenceUntil = Math.max(
+      ...faults.map((kind) => soak.contentHealth?.[kind]?.expiresAt ?? 0),
+    );
     const names = byName.get(stream.name.toLowerCase()) ?? [];
     const duplicates = names.filter((other) => other.id !== id).map(describeStream);
     const affected = new Set((attachments.get(id) ?? []).map((channel) => channel.id));
@@ -127,6 +155,18 @@ export function previewTeamarrPenalties({
     }
     const proposed = exactNameRule(stream.name);
     const issues: string[] = [];
+    const automationIssues: string[] = [];
+    const assigned = attachments.get(id) ?? [];
+    if (!assigned.length) automationIssues.push('This stream is unassigned in Dispatcharr.');
+    if (assigned.length && !owners)
+      automationIssues.push('Teamarr ownership could not be verified.');
+    if (owners && assigned.length && !assigned.some(({ id }) => owners.has(id)))
+      automationIssues.push('None of this stream’s assignments are owned by Teamarr.');
+    if (assigned.length > 1)
+      automationIssues.push('The stream is shared across channels. An exact-name rule is global.');
+    if (soak.holdingScreenMatch)
+      automationIssues.push('The sample matched a saved holding screen.');
+    if (stream.currentViewers > 0) automationIssues.push('This stream has active viewers.');
     if (!stream.name.trim()) issues.push('The stream has no usable name.');
     if (duplicates.length) issues.push('The stream name is shared by other catalogue entries.');
     if (
@@ -140,13 +180,17 @@ export function previewTeamarrPenalties({
     ) {
       issues.push('The checked rules already contain this penalty.');
     }
-    const affectedChannels = [...affected].map((channelId) => {
+    const assignments = [...affected].map((channelId) => {
       const channel = channelsById.get(channelId)!;
       const key = reorderChannelKey(source, channel.uuid || `id:${channel.id}`);
       const policy = eligibility.policyFor(channel.groupId, groupNames.get(channel.groupId ?? -1));
       const context = contexts.channel(channel.id);
       const programme = contexts.programmes.get(channel.tvgId)?.title;
+      const nextLiveAt = contexts.upcoming.nextLive.get(channel.tvgId);
+      const usesStream = channel.streams.includes(id);
+      const owner = ownership.get(channelId)!;
       const channelIssues: string[] = [];
+      const blocks: string[] = [];
       if (
         channel.hidden_from_output ||
         policy.mode === NEVER ||
@@ -170,17 +214,80 @@ export function previewTeamarrPenalties({
           );
         }
       }
-      return { id: channelId, name: channel.name, programme, issues: channelIssues };
+      if (usesStream && owner !== 'outside-teamarr') {
+        if (policy.mode === AFTER_EPG_START || ('content' in context && context.content !== null))
+          blocks.push('Event-scoped evidence cannot authorize a global penalty.');
+        if (nextLiveAt !== undefined && nextLiveAt < evidenceUntil)
+          blocks.push('The next live event starts before the current evidence expires.');
+        if (channel.streams[0] !== id) blocks.push('This stream is not first in Dispatcharr.');
+        const input = inputs.get(channelId);
+        if (
+          !input ||
+          !channel.streams.every((streamId) =>
+            input.streams.some(({ facts }) => facts.streamId === streamId),
+          )
+        ) {
+          blocks.push('A complete measured lineup is unavailable.');
+        } else {
+          const options = {
+            matchKnown: input.streams.every(({ facts }) =>
+              Boolean(match?.index.has(matchKey(channelId, facts.streamId))),
+            ),
+            regexIgnoreCase: true,
+          };
+          const { compiled, skipped } = compileRules(rules, options);
+          const trial = compileRules([proposed], options).compiled;
+          const [first, second] = input.streams
+            .map(({ facts }) => ({
+              facts,
+              points: scoreStream(facts, compiled).points + scoreStream(facts, trial).points,
+            }))
+            .sort((a, b) => b.points - a.points);
+          if (skipped.length) blocks.push('Some baseline rules could not be scored.');
+          if (first && second && first.points === second.points)
+            blocks.push('The estimated first slot is tied.');
+          const backup = first?.facts;
+          const backupSoak = backup && soaks.get(backup.streamId);
+          if (
+            !backup ||
+            backup.streamId === id ||
+            !backup.result.alive ||
+            backup.result.black ||
+            !(backup.result.height > 0) ||
+            backupSoak?.holdingScreenMatch ||
+            backupSoak?.contentHealth?.loop ||
+            backupSoak?.contentHealth?.freeze
+          )
+            blocks.push('The estimated winner is not a measured, playable alternative.');
+        }
+      }
+      const estimated = policy.measureOnly || assignmentIsRule(policy.mode);
+      return {
+        id: channelId,
+        name: channel.name,
+        programme,
+        nextLiveAt,
+        owner,
+        usesStream,
+        issues: channelIssues,
+        blocks,
+        inSimulation: owners ? owner === 'teamarr' : estimated,
+      };
     });
+    const affectedChannels = assignments.filter((channel) => channel.inSimulation);
     return [
       {
         stream: describeStream(stream),
         faults,
         duplicates,
         issues,
+        automationIssues,
+        assignments,
         channels: affectedChannels,
         rule:
-          issues.length || affectedChannels.some((channel) => channel.issues.length)
+          issues.length ||
+          !affectedChannels.length ||
+          affectedChannels.some((channel) => channel.issues.length)
             ? null
             : proposed,
       },
@@ -196,7 +303,6 @@ export function previewTeamarrPenalties({
       proposedByChannel.set(id, proposed);
     }
   }
-  const inputs = new Map(channels.map((channel) => [channel.channelId, channel]));
   const ranking = snap.channels.flatMap((channel) => {
     const proposed = proposedByChannel.get(channel.id);
     if (!proposed) return [];
@@ -245,6 +351,9 @@ export function previewTeamarrPenalties({
     points: PENALTY_POINTS,
     catalogueAt: snap.fetchedAt,
     managementEstimated: !owners,
+    inventoryNote:
+      'Preview only: verified ownership does not prove every Teamarr lineup or a future attachment.',
+    restrictions,
     candidates,
     ranking,
   };

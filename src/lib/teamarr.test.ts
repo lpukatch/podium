@@ -263,12 +263,74 @@ describe('temporary Teamarr penalty simulation', () => {
     expect(preview.managementEstimated).toBe(false);
     expect(preview.candidates[0]).toMatchObject({
       rule: { points: -9999 },
+      automationIssues: [expect.stringContaining('shared across channels')],
+      assignments: [
+        { id: 42, owner: 'teamarr', blocks: [expect.stringContaining('Event-scoped')] },
+        {
+          id: 43,
+          owner: 'teamarr',
+          blocks: [expect.stringContaining('Event-scoped'), expect.any(String)],
+        },
+        { id: 44, owner: 'outside-teamarr', usesStream: true, blocks: [] },
+      ],
       channels: [
         { id: 42, issues: [] },
         { id: 43, issues: [] },
       ],
     });
     expect(previewTeamarrPenalties({ ...scoped, guide: null }).candidates[0]?.rule).toBeNull();
+  });
+
+  it('reports unassigned evidence and verified non-Teamarr ownership without proposing a rule', () => {
+    const match = { ...noMatches(), managedChannelIds: new Set<number>(), known: true };
+    const unassigned = previewTeamarrPenalties({
+      ...inputs,
+      snap: { ...snap, channels: [] },
+      match,
+    });
+    expect(unassigned.candidates[0]).toMatchObject({
+      rule: null,
+      automationIssues: [expect.stringContaining('unassigned')],
+      assignments: [],
+    });
+    const outside = previewTeamarrPenalties({ ...inputs, match });
+    expect(outside.candidates[0]).toMatchObject({
+      rule: null,
+      automationIssues: [expect.stringContaining('owned by Teamarr')],
+      assignments: [{ id: 42, owner: 'outside-teamarr' }],
+    });
+  });
+
+  it('shows upcoming events and reports a faulted replacement and an estimated tie', () => {
+    const nextLiveAt = 700;
+    const preview = previewTeamarrPenalties({
+      ...inputs,
+      snap: { ...snap, channels: [{ ...snap.channels[0]!, tvgId: 'future' }] },
+      guide: [{ tvg_id: 'future', start_time: new Date(nextLiveAt).toISOString(), is_live: true }],
+      rules: [],
+      store: {
+        ...store,
+        soakResults: () => {
+          const soaks = store.soakResults();
+          soaks.set(2, { ...soaks.get(1)!, streamId: 2 });
+          return soaks;
+        },
+      },
+    });
+    expect(preview.candidates[0]?.assignments[0]).toMatchObject({
+      nextLiveAt,
+      blocks: [
+        expect.stringContaining('before the current evidence expires'),
+        expect.stringContaining('not a measured, playable alternative'),
+      ],
+    });
+    const tied = previewTeamarrPenalties({
+      ...inputs,
+      rules: [{ type: 'm3u', value: 'Provider C', mode: 'score', points: -9999 }],
+    });
+    expect(tied.candidates[0]?.assignments[0]?.blocks).toContain(
+      'The estimated first slot is tied.',
+    );
   });
 });
 
