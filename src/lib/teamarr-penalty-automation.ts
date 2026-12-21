@@ -18,7 +18,7 @@ import {
   reconcileTeamarrPenalties,
   type TeamarrPenalty,
 } from './teamarr-penalties';
-import { confirmedContentKinds } from './teamarr-penalty-preview';
+import { confirmedContentKinds, teamarrPenaltyRestrictions } from './teamarr-penalty-preview';
 
 export function teamarrPenaltiesEnabled(config: Config): boolean {
   return config.PODIUM_TEAMARR_CONTENT_PENALTIES && !config.PODIUM_DRY_RUN;
@@ -423,16 +423,7 @@ export async function runTeamarrPenaltyAutomation(
           readAuditInput('Teamarr scoped rules', client.hasNoScopedRules()),
         ]);
         catalogue = snap;
-        if (
-          settings.livePin !== false ||
-          settings.streamCap !== 0 ||
-          !noScopedRules ||
-          settings.rules.some(
-            (rule) =>
-              (rule.mode !== 'score' && rule.type !== 'catch_all') ||
-              (rule.type === 'stats_metric' && rule.value.includes('content_fault')),
-          )
-        ) {
+        if (teamarrPenaltyRestrictions(settings, noScopedRules).length > 0) {
           options = { shouldRemove: () => true };
           status =
             'Teamarr uses a live pin, a stream limit, scoped rules, priority bands, or another content penalty.';
