@@ -38,7 +38,10 @@ it('logs invalid primary retention when reloading the rules and falls back to of
   }
 });
 
-it('ranks the best variant with its own fresh measurement even if a weaker variant lands last', async () => {
+it.each([
+  { title: 'ranks the best variant with its own measurement', pauseOwner: false, rankedId: 1 },
+  { title: 'ranks the active claimant when the probe owner pauses', pauseOwner: true, rankedId: 2 },
+])('$title', async ({ pauseOwner, rankedId }) => {
   const dir = mkdtempSync(join(tmpdir(), 'podium-primary-variant-'));
   const rulesPath = join(dir, 'rules.json');
   const store = new Store(join(dir, 'podium.db'));
@@ -47,7 +50,10 @@ it('ranks the best variant with its own fresh measurement even if a weaker varia
       rulesPath,
       JSON.stringify({
         schema: 2,
-        channels: [{ channel_id: 1, aliases: ['ESPN'] }],
+        channels: [
+          { channel_id: 1, aliases: ['ESPN'] },
+          ...(pauseOwner ? [{ channel_id: 2, aliases: ['ESPN'] }] : []),
+        ],
         ordering: { primary_retention: { enabled: true } },
       }),
     );
@@ -59,7 +65,10 @@ it('ranks the best variant with its own fresh measurement even if a weaker varia
         vod: { vod_connections: [] },
         catchup: { timeshift_sessions: [] },
       },
-      '/api/channels/channels/': page([{ id: 1, name: 'ESPN', streams: [10] }]),
+      '/api/channels/channels/': page([
+        { id: 1, name: 'ESPN', streams: [10] },
+        ...(pauseOwner ? [{ id: 2, name: 'ESPN backup', streams: [10] }] : []),
+      ]),
       '/api/channels/streams/': page([
         {
           id: 10,
@@ -89,6 +98,8 @@ it('ranks the best variant with its own fresh measurement even if a weaker varia
       async (jobs, { probe, onChannelComplete }) => {
         expect(jobs).toHaveLength(1);
         const best = jobs[0]!;
+        expect(best.channelId).toBe(1);
+        if (pauseOwner) store.setChannelPause(1, Date.now() + 60_000);
         const last = {
           ...best,
           profileId: best.profileId + 1,
@@ -98,7 +109,8 @@ it('ranks the best variant with its own fresh measurement even if a weaker varia
           [best, await probe(best)],
           [last, await probe(last)],
         ];
-        await onChannelComplete(best.channelId, results);
+        expect(best.channelId).toBe(1);
+        await onChannelComplete(1, results);
         return { lanes: new Map(), channelsTotal: 1, channelsDone: 1, skipped: 0, elapsedMs: 0 };
       },
     );
@@ -124,6 +136,10 @@ it('ranks the best variant with its own fresh measurement even if a weaker varia
       )
       .mockResolvedValue(undefined);
     await runner.runOnce();
+    expect(
+      reorder.mock.calls.map((call) => call[1]),
+      logs.join('\n'),
+    ).toEqual([rankedId]);
     expect(reorder.mock.calls[0]?.[2], logs.join('\n')).toMatchObject([
       {
         streamId: 10,

@@ -2063,9 +2063,7 @@ export class Runner {
           event: ReturnType<typeof eventSoakWindow>;
           content: string;
         }> = [];
-        const paused = store.channelPauses();
         for (const channel of managedChannels) {
-          if (paused.has(channel.id)) continue;
           const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
           const policy = eligibility.policyFor(channel.groupId, groupName);
           if (channelIsAudioOnly(policy, channel)) continue;
@@ -2541,20 +2539,26 @@ export class Runner {
       const watcher = this.watchForViewers(client, abort, log, uuidMap, guard);
       const freshMeasurements = new WeakMap<ProbeResult, number>();
       let claimants: Map<number, number[]> | undefined;
+      const landed = new Map<number, Array<[ProbeJob, ProbeResult]>>();
+      const recheck = new Set<number>();
+      const completed = new Set<number>();
+      const reassigned = new Set<ProbeJob>();
       let stats: Awaited<ReturnType<typeof runLanes<ProbeResult>>>;
       try {
-        stats = await runLanes<ProbeResult>(selected, {
+        const options: Parameters<typeof runLanes<ProbeResult>>[1] = {
           limits,
           abort,
           maxConcurrent: config.PODIUM_MAX_CONCURRENT_PROBES,
           staggerMs: config.PODIUM_LANE_STAGGER_MS,
           log,
-          probe: async (job) => {
-            if (store.channelPausedUntil(job.channelId) !== null) {
+          probe: async (queued) => {
+            let job = queued;
+            if (store.channelPausedUntil(queued.channelId) !== null) {
               if (!claimants) {
                 claimants = new Map();
                 for (const entry of planned) {
                   for (const [id] of entry.hits) {
+                    if (entry.settled.has(id)) continue;
                     const owners = claimants.get(id);
                     if (owners) owners.push(entry.channel.id);
                     else claimants.set(id, [entry.channel.id]);
@@ -2562,11 +2566,18 @@ export class Runner {
                 }
               }
               const paused = store.channelPauses();
-              const neededElsewhere = claimants.get(job.streamId)?.some((id) => !paused.has(id));
-              if (!neededElsewhere) {
+              const owners = claimants.get(job.streamId)?.filter((id) => !paused.has(id));
+              const owner = owners?.[0];
+              if (owner === undefined) {
                 settler.landed(job, null);
                 return null;
               }
+              // The scheduler counts the original jobs before any probe starts.
+              // Keep that job intact and rank the active claimants after the lanes drain.
+              job = { ...queued, channelId: owner, audioOnly: plannedById.get(owner)?.audioOnly };
+              reassigned.add(queued);
+              jobChannel.set(job.streamId, owner);
+              for (const id of owners ?? []) recheck.add(id);
             }
             const key = laneKey(job.providerId, job.profileId);
             let inflight = laneCurrent.get(key);
@@ -2656,6 +2667,9 @@ export class Runner {
                 `probe ok: ${name} (${prov}) ${result.width}x${result.height}@${result.fps}fps ${result.bitrateKbps}kbps${blackInfo} (${(result.elapsedMs / 1000).toFixed(1)}s)`,
               );
             }
+            const prior = landed.get(job.streamId);
+            if (prior) prior.push([job, result]);
+            else landed.set(job.streamId, [[job, result]]);
             settler.landed(job, result);
             this.emit({
               probed: counters.probed,
@@ -2675,7 +2689,8 @@ export class Runner {
             // was already known about them, was settled in `plan`. A channel
             // absent from it was never eligible and has nothing to write.
             const entry = plannedById.get(channelId);
-            if (!entry || store.channelPausedUntil(channelId) !== null) return;
+            if (!entry || completed.has(channelId) || store.channelPausedUntil(channelId) !== null)
+              return;
 
             // Per stream: the variants this pass just probed, plus those that
             // were fresh when the pass planned and were not re-probed. A
@@ -2684,7 +2699,7 @@ export class Runner {
             const probedByStream = new Map<number, VariantVerdict[]>();
             const probedVariants = new Map<number, Set<number>>();
             for (const [job, result] of results) {
-              if (result === null) continue;
+              if (result === null || reassigned.has(job)) continue;
               const list = probedByStream.get(job.streamId) ?? [];
               list.push({ variantId: job.profileId, result });
               probedByStream.set(job.streamId, list);
@@ -2730,12 +2745,14 @@ export class Runner {
             // the quality sample are already recorded by the time this runs,
             // which is the entire reason the channel was probed.
             if (complete && entry.measureOnly) {
+              completed.add(channelId);
               counters.measured += 1;
               log(`${entry.channel.name}: measured, not written (measure-only group)`);
               return;
             }
 
             if (complete && entries.length > 0) {
+              completed.add(channelId);
               await this.reorder(
                 client,
                 channelId,
@@ -2757,7 +2774,23 @@ export class Runner {
               );
             }
           },
-        });
+        };
+        stats = await runLanes<ProbeResult>(selected, options);
+        for (const id of recheck) {
+          const entry = plannedById.get(id);
+          if (entry && !completed.has(id)) {
+            const results = entry.hits.flatMap(([streamId]) =>
+              (landed.get(streamId) ?? []).filter(
+                ([job]) => Boolean(job.audioOnly) === Boolean(entry.audioOnly),
+              ),
+            );
+            try {
+              await options.onChannelComplete(id, results);
+            } catch (error) {
+              log(`channel completion failed: channel=${id}: ${errorText(error)}`);
+            }
+          }
+        }
       } finally {
         clearInterval(watcher);
         // Streams the abort left half-probed settle on what did land, so a
@@ -3822,10 +3855,25 @@ export class Runner {
         ) + cooldownMs;
     }
 
+    const pauseNotices = new Set<number | 'shared'>();
+    const noteSoakPause = (channelId: number | null) => {
+      const key = channelId ?? 'shared';
+      if (pauseNotices.has(key)) return;
+      pauseNotices.add(key);
+      const message =
+        channelId === null
+          ? 'Soak checks deferred for streams on paused channels.'
+          : `Soak checks deferred for paused channel #${channelId}.`;
+      log(message);
+      this.emit({ soakDeferred: message });
+    };
     const contexts = new Map<number, { content: string | null; end: number }>();
     const due = requested.filter((row) => {
       const gate = soakGate.request(row);
-      if ('reason' in gate) return false;
+      if ('reason' in gate) {
+        if (gate.reason === 'channel paused') noteSoakPause(row.channelId);
+        return false;
+      }
       contexts.set(row.streamId, gate);
       return true;
     });
@@ -4384,7 +4432,10 @@ export class Runner {
             const channelId =
               target?.channelId ?? request?.channelId ?? plannedSoakChannels.get(job.streamId);
             if (channelId != null) {
-              if (store.channelPausedUntil(channelId) !== null) return skipped;
+              if (store.channelPausedUntil(channelId) !== null) {
+                noteSoakPause(channelId);
+                return skipped;
+              }
             } else {
               const pauses = store.channelPauses();
               if (pauses.size > 0) {
@@ -4392,6 +4443,7 @@ export class Runner {
                   c.streams.includes(job.streamId),
                 );
                 if (attachments.length > 0 && attachments.every((c) => pauses.has(c.id))) {
+                  noteSoakPause(null);
                   return skipped;
                 }
               }

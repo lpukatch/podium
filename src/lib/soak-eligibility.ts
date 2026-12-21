@@ -42,13 +42,10 @@ export function soakEligibility(
   for (const channel of channels) {
     const groupName = groupNames.get(channel.groupId ?? -1);
     const policy = eligibility.policyFor(channel.groupId, groupName);
-    const pausedUntil = pauses?.get(channel.id);
-    if (
-      pausedUntil === undefined &&
-      (policy.mode === NEVER || (channel.hidden_from_output && policy.mode !== AFTER_EPG_START))
-    )
+    if (policy.mode === NEVER || (channel.hidden_from_output && policy.mode !== AFTER_EPG_START))
       continue;
 
+    const pausedUntil = pauses?.get(channel.id);
     const programme = programmes.get(channel.tvgId);
     let context: SoakContext | SoakHold = programme?.isLive
       ? { content: eventContentContext(programme), end: programme.end.getTime() }
