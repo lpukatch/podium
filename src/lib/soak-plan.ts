@@ -199,16 +199,20 @@ export function holdingScreenFollowUp(last: StoredSoakResult | undefined, eventS
 }
 
 /** Selection only: a recheck is a new observation, never a confirmed fault. */
-export function targetedSoakReason(
+export function targetedSoakCheck(
   last: StoredSoakResult | undefined,
   now: number,
   eventStart: number | undefined,
   windowOpen: boolean,
   screenEvent = eventStart !== undefined,
 ):
-  | typeof EVENT_SOAK_REASON
-  | typeof CONFIRMATION_SOAK_REASON
-  | typeof RECOVERY_SOAK_REASON
+  | {
+      reason:
+        | typeof EVENT_SOAK_REASON
+        | typeof CONFIRMATION_SOAK_REASON
+        | typeof RECOVERY_SOAK_REASON;
+      dueAt: number;
+    }
   | undefined {
   const coverage = last?.diagnostics?.videoCoverage;
   const visual = coverage?.usableFrames ? last?.diagnostics?.visual : undefined;
@@ -221,20 +225,26 @@ export function targetedSoakReason(
   const attempted = reason === EVENT_SOAK_REASON || recheck || reason === RECOVERY_SOAK_REASON;
   const complete =
     !coverage?.reason && (coverage?.maxTestedPeriodSeconds ?? 0) >= SOAK_VIDEO_MAX_PERIOD_SECONDS;
-  const age = last ? now - last.completedAt : Infinity;
-  if (attempted && age < SOAK_CONTENT_RETRY_MS) return undefined;
+  const retryAfter = attempted && last ? last.completedAt + SOAK_CONTENT_RETRY_MS : -Infinity;
+  if (now < retryAfter) return undefined;
   const health = last?.contentHealth;
   const findings =
     windowOpen || eventStart !== undefined ? contentFollowUps(last, now, eventStart) : [];
   const due = findings.filter((finding) => now >= finding.retryAt);
   if (due.length) {
-    return due.some((finding) => finding.state === 'suspected')
-      ? CONFIRMATION_SOAK_REASON
-      : RECOVERY_SOAK_REASON;
+    const suspected = due.filter((finding) => finding.state === 'suspected');
+    const confirmation = suspected.length > 0;
+    return {
+      reason: confirmation ? CONFIRMATION_SOAK_REASON : RECOVERY_SOAK_REASON,
+      dueAt: Math.max(
+        retryAfter,
+        Math.min(...(confirmation ? suspected : due).map((f) => f.retryAt)),
+      ),
+    };
   }
   const holding = eventStart === undefined ? undefined : holdingScreenFollowUp(last, eventStart);
   if (holding && now >= holding.retryAt && now < holding.expiresAt) {
-    return CONFIRMATION_SOAK_REASON;
+    return { reason: CONFIRMATION_SOAK_REASON, dueAt: Math.max(retryAfter, holding.retryAt) };
   }
   if (
     evidence !== undefined &&
@@ -244,7 +254,7 @@ export function targetedSoakReason(
     !(recheck && (visual || complete)) &&
     !(complete && !visual)
   ) {
-    return CONFIRMATION_SOAK_REASON;
+    return { reason: CONFIRMATION_SOAK_REASON, dueAt: Math.max(retryAfter, evidence) };
   }
   if (
     screenEvent &&
@@ -252,7 +262,7 @@ export function targetedSoakReason(
     findings.length === 0 &&
     (!last || last.completedAt < eventStart || (!visual && !complete))
   ) {
-    return EVENT_SOAK_REASON;
+    return { reason: EVENT_SOAK_REASON, dueAt: Math.max(retryAfter, eventStart) };
   }
 }
 

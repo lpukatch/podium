@@ -96,6 +96,16 @@ export function renderMetrics(store: Store, options: MetricsOptions): string {
   const out = new Exposition();
 
   out.add('podium_up', 'Always 1; presence of this series means the API answered.', 'gauge', 1);
+  for (const { measure, value } of store.soakBaseline(now)) {
+    const [work, stat] = measure.split(':');
+    out.add(
+      'podium_soak_baseline',
+      'Hourly soak aggregates for the most recent seven days; delay buckets are exclusive.',
+      'gauge',
+      value,
+      { work: work!, measure: stat! },
+    );
+  }
 
   // The label is the point, not the value: `count by (version)
   // (podium_build_info)` answers "which builds are actually running", the

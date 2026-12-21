@@ -78,6 +78,7 @@ import type { Rules, RulesSource } from './rules-source';
 import { AbortFlag, laneKey, type ProbeJob, runLanes } from './scheduler';
 import { withRulesLock } from './server/state';
 import { describeSoakAudio } from './soak-audio';
+import { SoakBaseline, soakWork } from './soak-baseline';
 import { describeSoakBlackout } from './soak-blackout';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { describeSoakSamplerFailure } from './soak-diagnostics';
@@ -100,8 +101,8 @@ import {
   type SoakReason,
   soakLimits,
   soakWindowOpen,
+  targetedSoakCheck,
   targetedSoakPriority,
-  targetedSoakReason,
 } from './soak-plan';
 import { describeSoakProgress } from './soak-progress';
 import {
@@ -3754,10 +3755,25 @@ export class Runner {
     // `runLanes` enforces the real per-lane limit regardless, so this only ever
     // decides how much work to queue.
     const slots = [...limits.values()].reduce((sum, free) => sum + Math.max(0, free), 0);
-    if (slots === 0) return none;
 
     const phaseStart = new Date();
     const contentSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
+    const baseline = new SoakBaseline();
+    const saveBaseline = () => {
+      try {
+        store.recordSoakBaseline(phaseStart.getTime(), baseline, contentSource);
+      } catch (error) {
+        log(`could not save soak baseline: ${errorText(error)}`);
+      }
+    };
+    baseline.add('routine', 'passes');
+    baseline.add('routine', 'free_slots', slots);
+    baseline.add('routine', 'available_memory_bytes', process.availableMemory());
+    if (slots === 0) {
+      baseline.add('routine', 'passes_no_capacity');
+      saveBaseline();
+      return none;
+    }
     const holds = store.attentionHolds(phaseStart.getTime());
     const contentScope = contentScopes(
       config.DISPATCHARR_URL,
@@ -3799,6 +3815,11 @@ export class Runner {
     // this rather than on `limits`, so a soak never holds an account at its
     // exact limit for minutes. See `soakLimits`.
     const gentle = soakLimits(limits, config.PODIUM_SOAK_SPARE_SLOTS);
+    baseline.add(
+      'routine',
+      'usable_slots',
+      [...gentle.values()].reduce((sum, n) => sum + n, 0),
+    );
     const cooldownMs = Math.max(0, config.PODIUM_SOAK_COOLDOWN_MS);
     const kicks = makeKickDetector();
     const warned = new Set<number>();
@@ -3827,7 +3848,11 @@ export class Runner {
       : 1;
     const quotas = laneQuotas(gentle, rounds);
     const capacity = [...quotas.values()].reduce((sum, n) => sum + n, 0);
-    if (capacity <= 0) return none;
+    if (capacity <= 0) {
+      baseline.add('routine', 'passes_no_capacity');
+      saveBaseline();
+      return none;
+    }
 
     let requested: StoredSoakRequest[];
     try {
@@ -3843,6 +3868,7 @@ export class Runner {
       requested = store.pendingSoaks(SOAK_QUEUE_SCAN, { excludeSweep: !windowOpen });
     } catch (error) {
       log(`could not read the soak queue: ${errorText(error)}`);
+      saveBaseline();
       return none;
     }
 
@@ -3887,7 +3913,13 @@ export class Runner {
     const plannedReasons = new Map<number, SoakReason>();
     const plannedSoakChannels = new Map<number, number>();
     const screening = new Set<number>();
-    type Target = { channelId: number; reason: string; end: number; content: string | null };
+    type Target = {
+      channelId: number;
+      reason: string;
+      end: number;
+      content: string | null;
+      dueAt: number;
+    };
     const targeted = new Map<number, Target>();
     const recoveryWakes = new Map<number, number>();
     const publishRecoveryWakes = () => {
@@ -3974,6 +4006,7 @@ export class Runner {
           const stream = streamById.get(row.streamId);
           const verdict = recoveryVideo.get(row.streamId);
           let recoveryEnd = Infinity;
+          let recoveryDueAt = Infinity;
           if (
             demotion?.streamId === row.streamId &&
             last &&
@@ -3997,44 +4030,55 @@ export class Runner {
               ) {
                 continue;
               }
-              const wake = Math.max(
-                now,
+              const dueAt = Math.max(
                 fault.retryAt,
                 last.diagnostics?.selection?.reason === RECOVERY_SOAK_REASON
                   ? last.completedAt + SOAK_CONTENT_RETRY_MS
                   : 0,
               );
+              const wake = Math.max(now, dueAt);
               const end = Math.min(gate.end, fault.expiresAt);
-              if (wake + TARGETED_SOAK_SECONDS * 1_000 + cooldownMs > end) continue;
+              if (wake + TARGETED_SOAK_SECONDS * 1_000 + cooldownMs > end) {
+                if (dueAt <= now) {
+                  baseline.add('recovery', 'eligible');
+                  baseline.blocked('recovery', 'deadline');
+                }
+                continue;
+              }
               recoveryWakes.set(
                 row.streamId,
                 Math.min(recoveryWakes.get(row.streamId) ?? Infinity, wake),
               );
-              if (wake === now) recoveryEnd = Math.min(recoveryEnd, end);
+              if (wake === now) {
+                recoveryEnd = Math.min(recoveryEnd, end);
+                recoveryDueAt = Math.min(recoveryDueAt, dueAt);
+              }
             }
           }
           const recovery = Number.isFinite(recoveryEnd);
           if (!recovery && !windowOpen && !event) return [];
-          const reason = recovery
-            ? RECOVERY_SOAK_REASON
-            : targetedSoakReason(
+          const check = recovery
+            ? { reason: RECOVERY_SOAK_REASON, dueAt: recoveryDueAt }
+            : targetedSoakCheck(
                 last,
                 now,
                 event?.start,
                 windowOpen,
                 event !== undefined && now < event.screeningEnd,
               );
-          if (!reason) return [];
+          if (!check) return [];
+          const { reason, dueAt } = check;
           if (!recovery && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
             eventChecksDeferred = true;
             return [];
           }
+          if (reason === EVENT_SOAK_REASON && content) baseline.programme(content, 'eligible');
           const end = recovery
             ? recoveryEnd
             : reason === EVENT_SOAK_REASON
               ? event?.screeningEnd
               : event?.end;
-          return [{ ...row, reason, end: end ?? gate.end, content, last, recovery }];
+          return [{ ...row, reason, end: end ?? gate.end, content, last, recovery, dueAt }];
         });
         if (eventChecksDeferred) {
           deferVideo('Automatic live event video checks are disabled outside the soak window.');
@@ -4067,8 +4111,13 @@ export class Runner {
           );
           for (const candidate of candidates) {
             const verdict = video.get(candidate.streamId);
-            if (!verdict?.alive || verdict.audioOnly || !verdict.result.height) continue;
             if (targeted.has(candidate.streamId)) continue;
+            if (!verdict?.alive || verdict.audioOnly || !verdict.result.height) {
+              const work = soakWork(candidate.reason);
+              baseline.add(work, 'eligible');
+              baseline.blocked(work, 'no_known_video');
+              continue;
+            }
             targeted.set(candidate.streamId, candidate);
           }
         }
@@ -4160,6 +4209,7 @@ export class Runner {
     }
     if (wanted.length === 0 && targeted.size === 0) {
       publishRecoveryWakes();
+      saveBaseline();
       return none;
     }
 
@@ -4207,20 +4257,37 @@ export class Runner {
     const jobs: ProbeJob[] = [];
     for (const { streamId, target } of schedule) {
       if (seen.has(streamId)) continue;
+      const request = requestFor.get(streamId);
+      const work = soakWork(target?.reason ?? '', request?.reportedLoop);
+      baseline.add(work, 'eligible');
+      if (jobs.length === capacity) {
+        baseline.blocked(work, 'capacity');
+        continue;
+      }
       const stream = streamById.get(streamId);
       const logins = stream ? loginsByProvider.get(stream.providerId) : undefined;
       if (!stream || !logins) {
+        baseline.blocked(work, 'provider');
         if (canJudge && asked.has(streamId)) orphaned.push(streamId);
         continue;
       }
-      const reportedLoop = requestFor.get(streamId)?.reportedLoop;
-      if (reportedLoop && reservedVideo !== undefined) continue;
+      const reportedLoop = request?.reportedLoop;
+      if (reportedLoop && reservedVideo !== undefined) {
+        baseline.blocked(work, 'sampler_reserved');
+        continue;
+      }
       const duration =
         (target ? TARGETED_SOAK_SECONDS : (secondsFor.get(streamId) ?? soakSeconds)) * 1_000 +
         cooldownMs;
       const contextEnd = target?.end ?? contexts.get(streamId)?.end ?? Infinity;
-      if (duration > budgetMs || Date.now() + duration > contextEnd) continue;
-      if (target && reservedVideo !== undefined) continue;
+      if (duration > budgetMs || Date.now() + duration > contextEnd) {
+        baseline.blocked(work, 'deadline');
+        continue;
+      }
+      if (target && reservedVideo !== undefined) {
+        baseline.blocked(work, 'sampler_reserved');
+        continue;
+      }
       const menu =
         logins.length > 0
           ? buildVariants(stream.url, logins)
@@ -4230,7 +4297,10 @@ export class Runner {
       const variant = drawVariant(menu, stream.providerId, gentle, seq);
       const lane = laneKey(stream.providerId, variant.profileId);
       const remaining = quotas.get(lane) ?? 0;
-      if (!remaining) continue;
+      if (!remaining) {
+        baseline.blocked(work, 'provider');
+        continue;
+      }
       quotas.set(lane, remaining - 1);
       seen.add(streamId);
       if (target) {
@@ -4248,7 +4318,6 @@ export class Runner {
         profileId: variant.profileId,
         stepOrder: 0,
       });
-      if (jobs.length === capacity) break;
     }
     if (targeted.size > activeTargets.size) {
       deferVideo(
@@ -4269,6 +4338,7 @@ export class Runner {
     }
     if (jobs.length === 0) {
       publishRecoveryWakes();
+      saveBaseline();
       return none;
     }
 
@@ -4370,6 +4440,7 @@ export class Runner {
       context.uuidMap,
       context.guard,
     );
+    const pending = new Set(jobs.map((job) => job.streamId));
     try {
       await runLanes<SoakResult>(jobs, {
         limits: gentle,
@@ -4378,6 +4449,7 @@ export class Runner {
         staggerMs: config.PODIUM_LANE_STAGGER_MS,
         log,
         probe: async (job) => {
+          pending.delete(job.streamId);
           try {
             const skipped: SoakResult = {
               legs: [],
@@ -4389,7 +4461,14 @@ export class Runner {
             };
             // An account that has been closing soaks as fast as Podium opens
             // them gets no more this pass. The request stays queued.
-            if (kicks.tripped(job.providerId)) return skipped;
+            const work = soakWork(
+              activeTargets.get(job.streamId)?.reason ?? '',
+              requestFor.get(job.streamId)?.reportedLoop,
+            );
+            if (kicks.tripped(job.providerId)) {
+              baseline.blocked(work, 'provider');
+              return skipped;
+            }
 
             // Re-checked per job rather than only up front: the queue was sized
             // against an estimate, and a soak that would cross the deadline is
@@ -4412,7 +4491,10 @@ export class Runner {
                       ? 'Operator request'
                       : (plannedReasons.get(job.streamId) ?? 'Routine coverage'));
             const left = jobDeadline - Date.now();
-            if (left < jobSeconds * 1_000 + cooldownMs) return skipped;
+            if (left < jobSeconds * 1_000 + cooldownMs) {
+              baseline.blocked(work, 'deadline');
+              return skipped;
+            }
 
             // Rest before connecting. The slot this job holds was, moments ago,
             // either a probe or another soak, and a provider still counting that
@@ -4422,13 +4504,19 @@ export class Runner {
             if (cooldownMs > 0) {
               const until = Date.now() + cooldownMs;
               while (Date.now() < until) {
-                if (abort.aborted || kicks.tripped(job.providerId)) return skipped;
+                if (abort.aborted || kicks.tripped(job.providerId)) {
+                  baseline.blocked(work, abort.aborted ? 'viewer_or_stop' : 'provider');
+                  return skipped;
+                }
                 await new Promise((resolve) =>
                   setTimeout(resolve, Math.min(500, until - Date.now())),
                 );
               }
             }
-            if (abort.aborted || Date.now() + jobSeconds * 1_000 > jobDeadline) return skipped;
+            if (abort.aborted || Date.now() + jobSeconds * 1_000 > jobDeadline) {
+              baseline.blocked(work, abort.aborted ? 'viewer_or_stop' : 'deadline');
+              return skipped;
+            }
             const channelId =
               target?.channelId ?? request?.channelId ?? plannedSoakChannels.get(job.streamId);
             if (channelId != null) {
@@ -4471,6 +4559,7 @@ export class Runner {
             const samplerReserved =
               videoReservedFor !== undefined && videoReservedFor !== job.streamId;
             const stream = streamById.get(job.streamId);
+            let opened = false;
             const result = await soakStream(job.url, {
               seconds: jobSeconds,
               userAgent: soakUserAgent(config),
@@ -4484,7 +4573,23 @@ export class Runner {
                 log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);
               },
               minGapMs: cooldownMs,
-              onConnect: (at) => kicks.opened(job.providerId, job.streamId, at),
+              onConnect: (at) => {
+                kicks.opened(job.providerId, job.streamId, at);
+                baseline.add(work, 'opens');
+                if (opened) {
+                  baseline.add(work, 'reopens');
+                } else {
+                  opened = true;
+                  baseline.add(work, 'attempted');
+                  if (work === 'event' && target?.content)
+                    baseline.programme(target.content, 'attempted');
+                  baseline.delay(
+                    work,
+                    at - (target?.dueAt ?? request?.queuedAt ?? phaseStart.getTime()),
+                  );
+                }
+              },
+              onDisconnect: (heldMs) => baseline.add(work, 'connection_ms', heldMs),
               // Killed mid-connection rather than left to finish. runLanes stops
               // *dispatching* on an abort, which is right for a ten-second probe
               // and wrong for a three-minute soak: without this, a viewer
@@ -4565,6 +4670,7 @@ export class Runner {
             // trip before doing this spent the first few such soaks with nothing
             // recorded -- marked done, unmeasured.
             if (suspect > 0 || kicks.tripped(job.providerId)) {
+              baseline.blocked(work, 'provider');
               this.emit({
                 lanes: soakLanes(),
                 message: `${name}: cut off by its account, left in the queue`,
@@ -4572,6 +4678,9 @@ export class Runner {
               return { ...result, stopped: true };
             }
 
+            const adequate = baseline.result(work, result);
+            if (adequate && work === 'event' && target?.content)
+              baseline.programme(target.content, 'adequate');
             drops += recordedDrops;
             // Written the moment this soak lands, not at the end of the phase.
             // A phase can run for half an hour, and batching the writes meant a
@@ -4669,6 +4778,13 @@ export class Runner {
       });
     } finally {
       clearInterval(watcher);
+      for (const id of pending) {
+        baseline.blocked(
+          soakWork(activeTargets.get(id)?.reason ?? '', requestFor.get(id)?.reportedLoop),
+          'viewer_or_stop',
+        );
+      }
+      saveBaseline();
       publishRecoveryWakes();
     }
 

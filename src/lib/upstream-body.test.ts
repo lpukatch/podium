@@ -1,4 +1,3 @@
-import { createServer } from 'node:http';
 import { describe, expect, it, vi } from 'vitest';
 import { DispatcharrClient } from './dispatcharr';
 import { TeamarrClient } from './teamarr-client';
@@ -55,26 +54,44 @@ describe('bounded upstream responses', () => {
   });
 
   it('keeps the Dispatcharr timeout active after headers arrive', async () => {
-    let started = false;
-    const server = createServer((_request, response) => {
-      started = true;
-      response.writeHead(200, { 'content-type': 'application/json' });
-      response.write('[');
-    });
-    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-    try {
-      const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('no server port');
-      const client = new DispatcharrClient(
-        `http://127.0.0.1:${address.port}`,
-        { apiKey: 'test' },
-        200,
+    vi.useFakeTimers();
+    const readingBody = vi.fn();
+    const aborted = vi.fn();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const signal = init?.signal;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          start(controller) {
+            signal?.addEventListener('abort', () => {
+              aborted();
+              controller.error(signal.reason);
+            });
+          },
+          pull() {
+            readingBody();
+            // Leave the read pending until the request deadline aborts it.
+          },
+        },
+        { highWaterMark: 0 },
       );
-      await expect(client.providers()).rejects.toThrow();
-      expect(started).toBe(true);
+      return new Response(body, { headers: { 'content-type': 'application/json' } });
+    });
+    try {
+      const client = new DispatcharrClient('http://dispatcharr.test', { apiKey: 'test' }, 200);
+      const result = client.providers().catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(readingBody).toHaveBeenCalledOnce();
+      expect(aborted).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(200);
+      expect(aborted).toHaveBeenCalledOnce();
+      expect(await result).toMatchObject({
+        name: 'TimeoutError',
+        message: 'Dispatcharr request timed out',
+      });
     } finally {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fetch.mockRestore();
+      vi.useRealTimers();
     }
   });
 

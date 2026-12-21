@@ -1046,6 +1046,8 @@ export async function soakStream(
     minGapMs?: number;
     /** Called as each connection is opened, with the soak's clock. */
     onConnect?: (at: number) => void;
+    /** Wall time of every open attempt, including aborted or sampler-failed legs. */
+    onDisconnect?: (heldMs: number) => void;
     /**
      * Polled to decide whether to stop early -- a viewer arriving, or the
      * worker shutting down.
@@ -1071,6 +1073,7 @@ export async function soakStream(
     backoffMs = SOAK_BACKOFF_MS,
     minGapMs = 0,
     onConnect,
+    onDisconnect,
     stop,
     now = Date.now,
   } = options;
@@ -1165,6 +1168,7 @@ export async function soakStream(
     });
     const { error, stopped, ranOut } = leg;
     const heldMs = now() - startedAt;
+    onDisconnect?.(heldMs);
     if (stopped) {
       // Killed on the way out, not dropped by the far end. Recording it as a
       // leg at all would charge the stream for a connection this process cut,

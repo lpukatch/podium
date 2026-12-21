@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config';
@@ -17,18 +18,20 @@ import { reorderChannelKey } from './reorder-history';
 import { RulesSource } from './rules-source';
 import { Runner } from './runner';
 import { DEFAULT_STRATEGY, explainRanking, type RankEntry, type RankStrategy } from './scoring';
+import { SOAK_BASELINE_HOUR_MS, SoakBaseline } from './soak-baseline';
 import {
   observeSoakContent,
   type SoakContentEvidence,
   type SoakContentObservation,
   summarizeSoakContent,
 } from './soak-content';
+import { LOOP_HISTORY_LIMIT, LOOP_HISTORY_TTL_MS } from './soak-loop-history';
 import {
   CONFIRMATION_SOAK_REASON,
   EVENT_SOAK_REASON,
   RECOVERY_SOAK_REASON,
+  targetedSoakCheck,
   targetedSoakPriority,
-  targetedSoakReason,
 } from './soak-plan';
 import { SoakVisualMonitor } from './soak-visual';
 import { Store } from './store';
@@ -67,11 +70,125 @@ function record(observations: SoakContentObservation[]) {
   return observations.reduce<SoakContentEvidence | undefined>(observeSoakContent, undefined)!;
 }
 
+it('keeps a matching USA repeat across expiry and restart without confirming it from history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-loop-history-'));
+  const file = join(dir, 'test.db');
+  let store = new Store(file);
+  const source = reorderChannelKey('http://dispatcharr:9191', undefined);
+  const streamId = 217330;
+  const save = (observation: SoakContentObservation, programme: string | null = null) => {
+    store.finishSoak(
+      streamId,
+      {
+        heldMs: 40_000,
+        drops: 0,
+        failedDials: 0,
+        unreachable: false,
+        stopped: false,
+        legs: [],
+        diagnostics: { contentContext: programme, videoCoverage: observation.coverage },
+        contentObservation: observation,
+      },
+      undefined,
+      'usa',
+      { contentSource: source },
+    );
+  };
+  const history = (minute: number) =>
+    store.soakLoopHistory(source, streamId, 'usa', null, BASE + minute * MINUTE);
+  try {
+    save(sample(repeat(ANIMATION, 8), 2));
+    save(sample(repeat(ANIMATION, 8), 8));
+    expect(history(8)).toMatchObject({ streak: 2, recurrences: 0 });
+    store.close();
+    store = new Store(file);
+
+    const differentClip = [38, 83, 128, 178, 228];
+    save(sample(repeat(differentClip, 8), 40));
+    expect(history(40)?.recurrences).toBe(0);
+    const shifted = [110, 160, 210, 20, 65];
+    const repeatAfterExpiry = sample(repeat(shifted, 8), 46);
+    save(repeatAfterExpiry);
+    save(repeatAfterExpiry);
+    save(sample(repeat(shifted, 8), 48));
+    expect(history(48)).toMatchObject({
+      observationId: repeatAfterExpiry.id,
+      recurrences: 1,
+      streak: 1,
+      nextDueAt: BASE + 51 * MINUTE,
+    });
+    expect(
+      store.soakResults([streamId], undefined, { now: BASE + 48 * MINUTE }).get(streamId)
+        ?.contentHealth?.state,
+    ).toBe('suspected');
+
+    save(sample(MOVING, 54));
+    save(sample(MOVING, 60));
+    expect(history(60)).toMatchObject({ cleanChecks: 2, streak: 0, nextDueAt: null });
+    expect(
+      store.soakLoopHistory(source, streamId, 'replacement', null, BASE + 60 * MINUTE),
+    ).toBeUndefined();
+    expect(
+      store.soakLoopHistory(source, streamId, 'usa', 'kickoff', BASE + 60 * MINUTE),
+    ).toBeUndefined();
+    expect(
+      store.soakLoopHistory(
+        source,
+        streamId,
+        'usa',
+        null,
+        BASE + 60 * MINUTE + LOOP_HISTORY_TTL_MS,
+      ),
+    ).toBeUndefined();
+    save(sample(MOVING, 66), 'kickoff');
+    expect(history(66)).toBeUndefined();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('evicts the oldest loop history across sources at the size limit', () => {
+  const store = new Store(':memory:');
+  const first = sample(repeat(ANIMATION, 8), 2);
+  const second = sample(repeat(ANIMATION, 8), 8);
+  try {
+    for (let streamId = 1; streamId <= LOOP_HISTORY_LIMIT + 1; streamId += 1) {
+      for (const observation of [first, second]) {
+        store.finishSoak(
+          streamId,
+          {
+            heldMs: 40_000,
+            drops: 0,
+            failedDials: 0,
+            unreachable: false,
+            stopped: false,
+            legs: [],
+            contentObservation: observation,
+          },
+          undefined,
+          'stream-hash',
+          { contentSource: streamId === 1 ? 'old-source' : 'current-source' },
+        );
+      }
+    }
+    expect(
+      store.soakLoopHistory('old-source', 1, 'stream-hash', null, second.endedAt),
+    ).toBeUndefined();
+    expect(
+      store.soakLoopHistory('current-source', 2, 'stream-hash', null, second.endedAt),
+    ).toMatchObject({ streak: 2 });
+  } finally {
+    store.close();
+  }
+});
+
 it('reports pending recovery separately from confirmed faults and verified clear samples', () => {
   const dir = mkdtempSync(join(tmpdir(), 'podium-soak-coverage-'));
   const file = join(dir, 'test.db');
   const store = new Store(file);
-  const offset = Date.now() - BASE - 30 * MINUTE;
+  const reportAt = Date.now();
+  const offset = reportAt - BASE - 30 * MINUTE;
   const now = vi.spyOn(Date, 'now');
   const recordSample = (streamId: number, levels: number[], minute: number) => {
     const observation = sample(levels, minute);
@@ -109,13 +226,60 @@ it('reports pending recovery separately from confirmed faults and verified clear
     const script = fileURLToPath(
       new URL('../../.ci/scripts/report-soak-coverage.mjs', import.meta.url),
     );
-    const output = execFileSync(process.execPath, [script, file, '1'], { encoding: 'utf8' });
-    expect(JSON.parse(output).retainedContentEvidence).toEqual([
+    const report = () =>
+      JSON.parse(execFileSync(process.execPath, [script, file, '2'], { encoding: 'utf8' }));
+    const oldBaseline = new SoakBaseline();
+    oldBaseline.programme('past programme', 'adequate');
+    oldBaseline.add('routine', 'connection_ms', 5000);
+    store.recordSoakBaseline(reportAt - 2 * SOAK_BASELINE_HOUR_MS, oldBaseline, 'source');
+
+    const baseline = new SoakBaseline();
+    baseline.programme('current programme', 'attempted');
+    for (const delay of [5000, 60_000, 60_000, 60_000, 3_700_000]) baseline.delay('routine', delay);
+    baseline.add('routine', 'connection_ms', 5000);
+    baseline.add('routine', 'passes', 2);
+    baseline.add('routine', 'available_memory_bytes', 3000);
+    store.recordSoakBaseline(reportAt, baseline, 'source');
+
+    const output = report();
+    expect(output.retainedContentEvidence).toEqual([
       { state: 'clear', results: 1 },
       { state: 'confirmed', results: 1 },
       { state: 'recovering', results: 2 },
       { state: 'suspected', results: 1 },
     ]);
+    const through = Date.parse(output.through);
+    expect(output.baselineWindow).toEqual({
+      from: new Date(
+        (Math.floor(through / SOAK_BASELINE_HOUR_MS) - 1) * SOAK_BASELINE_HOUR_MS,
+      ).toISOString(),
+      through: output.through,
+    });
+    expect(output.baseline.routine).toEqual({
+      delay_le_5: 1,
+      delay_le_60: 3,
+      delay_overflow: 1,
+      connection_ms: 5000,
+      passes: 2,
+      mean_available_memory_bytes: 1500,
+      queueDelayMedianUpperSeconds: 60,
+      queueDelayP95UpperSeconds: '>3600',
+      connectionSeconds: 5,
+    });
+    expect(output.baseline.event).toMatchObject({
+      eligible_programmes: 1,
+      attempted_programmes: 1,
+      adequate_programmes: 0,
+      queueDelayP95UpperSeconds: null,
+    });
+
+    const db = new DatabaseSync(file);
+    try {
+      db.exec('DROP TABLE soak_baseline; DROP TABLE soak_baseline_programmes');
+    } finally {
+      db.close();
+    }
+    expect(report()).toMatchObject({ baseline: null, baselineWindow: null });
   } finally {
     now.mockRestore();
     store.close();
@@ -809,10 +973,10 @@ describe('independent soak content observations', () => {
       unreachable: false,
       contentHealth: summarizeSoakContent(confirmed, confirmed.endedAt),
     };
-    expect(targetedSoakReason(last, BASE + 19 * MINUTE, BASE, false, false)).toBeUndefined();
-    const recovery = targetedSoakReason(last, BASE + 24 * MINUTE, BASE, false, false);
+    expect(targetedSoakCheck(last, BASE + 19 * MINUTE, BASE, false, false)).toBeUndefined();
+    const recovery = targetedSoakCheck(last, BASE + 24 * MINUTE, BASE, false, false)?.reason;
     expect(recovery).toBe(RECOVERY_SOAK_REASON);
-    const screening = targetedSoakReason(undefined, BASE + 24 * MINUTE, BASE, false);
+    const screening = targetedSoakCheck(undefined, BASE + 24 * MINUTE, BASE, false)?.reason;
     expect(
       [recovery!, screening!].sort((a, b) => targetedSoakPriority(a) - targetedSoakPriority(b)),
     ).toEqual([EVENT_SOAK_REASON, RECOVERY_SOAK_REASON]);
@@ -856,16 +1020,11 @@ describe('independent soak content observations', () => {
       contentHealth: summarizeSoakContent(record([observation]), BASE + 33 * MINUTE),
     };
     expect(
-      targetedSoakReason(
-        { ...last, observationId: 'fresh' },
-        BASE + 33 * MINUTE,
-        BASE,
-        false,
-        false,
-      ),
+      targetedSoakCheck({ ...last, observationId: 'fresh' }, BASE + 33 * MINUTE, BASE, false, false)
+        ?.reason,
     ).toBe(CONFIRMATION_SOAK_REASON);
     expect(
-      targetedSoakReason(
+      targetedSoakCheck(
         { ...last, observationId: observation.id },
         BASE + 33 * MINUTE,
         BASE,
@@ -903,8 +1062,8 @@ describe('independent soak content observations', () => {
     try {
       const freeze = (minute: number) => sample(Array(40).fill(81), minute);
       save(freeze(2), 'old', 2);
-      expect(targetedSoakReason(last(), BASE + 6 * MINUTE, undefined, true)).toBeUndefined();
-      expect(targetedSoakReason(last(), BASE + 7 * MINUTE, undefined, true)).toBe(
+      expect(targetedSoakCheck(last(), BASE + 6 * MINUTE, undefined, true)).toBeUndefined();
+      expect(targetedSoakCheck(last(), BASE + 7 * MINUTE, undefined, true)?.reason).toBe(
         CONFIRMATION_SOAK_REASON,
       );
       store.close();
@@ -912,11 +1071,11 @@ describe('independent soak content observations', () => {
       save(freeze(8), 'old', 8);
       expect(last()?.contentHealth?.state).toBe('confirmed');
       expect(JSON.stringify(last())).not.toContain('signature');
-      expect(targetedSoakReason(last(), BASE + 13 * MINUTE, BASE, false, false)).toBe(
+      expect(targetedSoakCheck(last(), BASE + 13 * MINUTE, BASE, false, false)?.reason).toBe(
         RECOVERY_SOAK_REASON,
       );
       expect(
-        targetedSoakReason(last(), BASE + 13 * MINUTE, BASE + 9 * MINUTE, false, false),
+        targetedSoakCheck(last(), BASE + 13 * MINUTE, BASE + 9 * MINUTE, false, false),
       ).toBeUndefined();
       identity.set(1, { streamHash: 'new' });
       expect(last()).toBeUndefined();
