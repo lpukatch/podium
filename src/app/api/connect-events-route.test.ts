@@ -13,6 +13,7 @@ import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/connect/events/[event]/route';
 import { GET } from '@/app/api/connect/status/route';
+import { parseStatusPayload } from '@/lib/dispatcharr';
 import { Store } from '@/lib/store';
 
 const TOKEN = 'a'.repeat(48);
@@ -147,6 +148,34 @@ describe('the connect event receiver', () => {
     expect(text).not.toContain(TOKEN);
     expect(text).not.toContain('private-payload');
     expect(resp.headers.get('cache-control')).toBe('no-store');
+  });
+
+  it('reports stale playback telemetry even with Connect turned off', async () => {
+    const source = 'http://dispatcharr:9191';
+    const store = new Store(join(dir, 'podium.db'));
+    store.setSettings({
+      DISPATCHARR_URL: source,
+      PODIUM_STABILITY: 'true',
+      PODIUM_STABILITY_POLL_MS: '10000',
+      PODIUM_CONNECT_EVENTS: 'false',
+    });
+    const { channels } = parseStatusPayload({
+      channels: [{ channel_id: 'demo', client_count: 1, cushion_remaining: 0, url: 'private-url' }],
+    });
+    const sampledAt = Date.now() - 31_000;
+    store.recordLivePlayback(source, sampledAt, channels);
+    store.close();
+
+    const body = await GET().json();
+    expect(body.state).toBe('disabled');
+    expect(body.livePlayback).toEqual({
+      state: 'stale',
+      sampledAt,
+      channels: [
+        { key: 'demo', channelName: null, streamId: null, bufferBudgetSeconds: 0, speed: null },
+      ],
+    });
+    expect(JSON.stringify(body)).not.toContain('private-url');
   });
 
   it('counts malformed and unauthorized deliveries separately from accepted events', async () => {

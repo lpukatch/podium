@@ -15,12 +15,21 @@ export function GET() {
     const activity = store.connectActivity();
     const state = connectStatus(config, activity.summary);
     const lastMatchedAt = store.lastViewerDiagnosticAt();
+    const pollEnabled = config.PODIUM_STABILITY && Boolean(config.DISPATCHARR_URL.trim());
+    const snapshot = pollEnabled ? store.livePlayback(config.DISPATCHARR_URL) : null;
+    const staleAfterMs = 3 * Math.max(config.PODIUM_STABILITY_POLL_MS, 1_000);
     const body: ConnectStatusResponse = {
       ...activity,
       state,
       enabled: config.PODIUM_CONNECT_EVENTS,
       stabilityEnabled: config.PODIUM_STABILITY,
       callbackUrl: config.PODIUM_CONNECT_URL,
+      livePlayback: snapshot
+        ? {
+            ...snapshot,
+            state: Date.now() - snapshot.sampledAt >= staleAfterMs ? 'stale' : 'current',
+          }
+        : { state: pollEnabled ? 'waiting' : 'disabled' },
       viewerDiagnostics: {
         state:
           state !== 'listening'
