@@ -11,7 +11,11 @@
 
 import { publishCatalogueSnapshot } from './catalogue-snapshot';
 import type { Config } from './config';
-import { type ContentOrderDecision, describeContentOrder } from './content-display';
+import {
+  type ContentOrderDecision,
+  describeContentOrder,
+  intentionalLoopKey,
+} from './content-display';
 import { contentOrderPolicy, readContentOrderInputs } from './content-order';
 import { publishProbeStats } from './content-publication';
 import { contentScopes } from './content-stats';
@@ -89,6 +93,7 @@ import {
   minutesLeftInWindow,
   oneRoundBudgetMs,
   planSoaks,
+  RECOVERY_SOAK_REASON,
   SCREENING_SOAK_SECONDS,
   SOAK_REASONS,
   type SoakCandidate,
@@ -2762,6 +2767,9 @@ export class Runner {
             eligibility,
             epgRows,
             gridExpiresAt: epg.expiresAt,
+            wakeForRecovery: (at) => {
+              counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, at);
+            },
           },
           config,
         );
@@ -3671,6 +3679,7 @@ export class Runner {
       eligibility: Eligibility;
       epgRows: unknown[];
       gridExpiresAt: number | null;
+      wakeForRecovery: (at: number) => void;
     },
     config: Config,
   ): Promise<{ soaked: number; drops: number; videoObserved: boolean }> {
@@ -3692,12 +3701,13 @@ export class Runner {
 
     const phaseStart = new Date();
     const contentSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
+    const holds = store.attentionHolds(phaseStart.getTime());
     const contentScope = contentScopes(
       config.DISPATCHARR_URL,
       context.channels,
       context.groupNames,
       context.eligibility,
-      store.attentionHolds(phaseStart.getTime()),
+      holds,
     );
     const windowOpen = soakWindowOpen(config.PODIUM_SOAK_WINDOW, phaseStart);
     // A whole-catalogue run someone asked to start *now* gets the same generous
@@ -3811,6 +3821,7 @@ export class Runner {
         ReturnType<typeof eventSoakWindow> & { content: string }
       >();
       const managed = new Set<number>();
+      const demotions = new Map<number, { streamId: number; holdKey: string }>();
       for (const channel of context.managedChannels) {
         const groupName =
           channel.groupId === null ? undefined : context.groupNames.get(channel.groupId);
@@ -3818,6 +3829,31 @@ export class Runner {
         const gate = soakGate.channel(channel.id);
         if ('reason' in gate || channelIsAudioOnly(policy, channel)) continue;
         managed.add(channel.id);
+        if (
+          config.PODIUM_DEMOTE_CONTENT_FAULTS &&
+          !policy.measureOnly &&
+          !channel.hidden_from_output &&
+          channel.streams.length > 1
+        ) {
+          const history = store.latestReorderForChannel(
+            channel.id,
+            reorderChannelKey(config.DISPATCHARR_URL, channel.uuid),
+          );
+          if (
+            history?.cause?.kind === 'content' &&
+            !history.cause.resolved &&
+            history.restoredAt === null &&
+            sameOrder(history.after, channel.streams)
+          ) {
+            demotions.set(channel.id, {
+              streamId: history.cause.decision.demotedId,
+              holdKey: reorderChannelKey(
+                config.DISPATCHARR_URL,
+                channel.uuid || `id:${channel.id}`,
+              ),
+            });
+          }
+        }
         const programme = soakGate.programmes.get(channel.tvgId);
         if (!programme?.isLive) continue;
         const event = eventSoakWindow(
@@ -3829,17 +3865,24 @@ export class Runner {
         if (event.start <= now && now < event.end)
           eventWindows.set(channel.id, { ...event, content: eventContentContext(programme) });
       }
-      if (windowOpen || eventWindows.size > 0) {
+      if (windowOpen || eventWindows.size > 0 || demotions.size > 0) {
         const rows = store
           .catalogue()
           .rows.filter(
             (row) =>
               managed.has(row.channelId) &&
               !asked.has(row.streamId) &&
-              (windowOpen || (row.slot <= 1 && eventWindows.has(row.channelId))),
+              (windowOpen ||
+                (row.slot <= 1 && eventWindows.has(row.channelId)) ||
+                demotions.get(row.channelId)?.streamId === row.streamId),
           );
         const ids = [...new Set(rows.map((row) => row.streamId))];
-        const previous = store.soakResults(ids, streamById);
+        const previous = store.soakResults(ids, streamById, { now });
+        const recoveryVideo = store.verdicts(
+          [...new Set([...demotions.values()].map(({ streamId }) => streamId))],
+          streamById,
+        );
+        let eventChecksDeferred = false;
         const candidates = rows.flatMap((row) => {
           const event = row.slot <= 1 ? eventWindows.get(row.channelId) : undefined;
           const gate = soakGate.channel(row.channelId);
@@ -3848,20 +3891,73 @@ export class Runner {
           const saved = previous.get(row.streamId);
           const savedContext = saved?.diagnostics?.contentContext;
           const last = savedContext === undefined || savedContext === content ? saved : undefined;
-          const reason = targetedSoakReason(
-            last,
-            now,
-            event?.start,
-            windowOpen,
-            event !== undefined && now < event.screeningEnd,
-          );
+          const demotion = demotions.get(row.channelId);
+          const stream = streamById.get(row.streamId);
+          const verdict = recoveryVideo.get(row.streamId);
+          let recoveryEnd = Infinity;
+          if (
+            demotion?.streamId === row.streamId &&
+            last &&
+            (savedContext ?? null) === content &&
+            stream?.streamHash &&
+            !stream.is_stale &&
+            !holds.has(`${demotion.holdKey}:${intentionalLoopKey(stream)}`) &&
+            verdict?.alive &&
+            !verdict.audioOnly &&
+            verdict.result.height
+          ) {
+            // History identifies the demotion. The current evidence and
+            // programme determine whether there is still time to recheck.
+            for (const kind of ['loop', 'freeze'] as const) {
+              const fault = last?.contentHealth?.[kind];
+              if (
+                !fault ||
+                fault.state === 'suspected' ||
+                fault.observedAt > now ||
+                holds.has(`${demotion.holdKey}:${kind}`)
+              ) {
+                continue;
+              }
+              const wake = Math.max(
+                now,
+                fault.retryAt,
+                last.diagnostics?.selection?.reason === RECOVERY_SOAK_REASON
+                  ? last.completedAt + SOAK_CONTENT_RETRY_MS
+                  : 0,
+              );
+              const end = Math.min(gate.end, fault.expiresAt);
+              if (wake + TARGETED_SOAK_SECONDS * 1_000 + cooldownMs > end) continue;
+              context.wakeForRecovery(wake);
+              if (wake === now) recoveryEnd = Math.min(recoveryEnd, end);
+            }
+          }
+          const recovery = Number.isFinite(recoveryEnd);
+          if (!recovery && !windowOpen && !event) return [];
+          const reason = recovery
+            ? RECOVERY_SOAK_REASON
+            : targetedSoakReason(
+                last,
+                now,
+                event?.start,
+                windowOpen,
+                event !== undefined && now < event.screeningEnd,
+              );
           if (!reason) return [];
-          const end = reason === EVENT_SOAK_REASON ? event?.screeningEnd : event?.end;
-          return [{ ...row, reason, end: end ?? gate.end, content, last }];
+          if (!recovery && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
+            eventChecksDeferred = true;
+            return [];
+          }
+          const end = recovery
+            ? recoveryEnd
+            : reason === EVENT_SOAK_REASON
+              ? event?.screeningEnd
+              : event?.end;
+          return [{ ...row, reason, end: end ?? gate.end, content, last, recovery }];
         });
-        if (candidates.length && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
+        if (eventChecksDeferred) {
           deferVideo('Automatic live event video checks are disabled outside the soak window.');
-        } else if (candidates.length) {
+        }
+        if (candidates.length) {
           const video = store.verdicts(ids, streamById);
           const outliers = lowBitrateSoakCandidates(video);
           const promotions = store.recentPrimaryChanges(now - 24 * 60 * 60_000);
@@ -3879,6 +3975,8 @@ export class Runner {
           };
           candidates.sort(
             (a, b) =>
+              Number(b.recovery) - Number(a.recovery) ||
+              (a.recovery && b.recovery ? a.end - b.end : 0) ||
               targetedSoakPriority(a.reason) - targetedSoakPriority(b.reason) ||
               a.slot - b.slot ||
               risk(b) - risk(a) ||

@@ -15,8 +15,10 @@ import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config';
 import { type ProbeResult, parsePayload, type SoakResult } from './probe';
+import { reorderChannelKey } from './reorder-history';
 import { RulesSource } from './rules-source';
 import { Runner } from './runner';
+import { RECOVERY_SOAK_REASON } from './soak-plan';
 import { emptySoakVideoCoverage, type SoakVideoCoverage } from './soak-visual';
 import { Store } from './store';
 
@@ -755,6 +757,126 @@ describe('the soak phase', () => {
       const expired = await runner(enabled).runOnce();
       expect(expired.nextEligibleAt).toBeNull();
       expect(sample).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('wakes for and rechecks an actively demoted linear stream outside soak hours', async () => {
+    store.clearSoaks();
+    writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
+    const channel = {
+      id: 1,
+      uuid: 'linear-channel',
+      name: 'Linear',
+      channel_group_id: 1,
+      streams: [102, 103, 104, 101],
+    };
+    let watching = false;
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/channels/channels/')) {
+        return Response.json({ count: 1, next: null, results: [channel] });
+      }
+      if (url.pathname.endsWith('/channels/channels/1/')) return Response.json(channel);
+      if (watching && url.pathname.endsWith('/proxy/stats/')) {
+        return Response.json({ live: { channels: [{ channel_id: 1 }], count: 1 } });
+      }
+      const streamId = url.pathname.match(/\/channels\/streams\/(\d+)\/$/)?.[1];
+      if (streamId) return Response.json({ stream_hash: `h${streamId}` });
+      return originalStub(input);
+    }) as typeof fetch;
+    const minute = 60_000;
+    const started = Date.now();
+    const confirmedAt = started + 6 * minute;
+    const retryAt = confirmedAt + 5 * minute;
+    const expiresAt = confirmedAt + 30 * minute;
+    const coverage: SoakVideoCoverage = {
+      sampledSeconds: 126,
+      usableFrames: 127,
+      longestWindowSeconds: 126,
+      maxTestedPeriodSeconds: 60,
+    };
+    try {
+      // Give the fourth slot and another backup identical loop evidence. Only
+      // the fourth slot was demoted by the recorded ordering decision.
+      for (const at of [started, confirmedAt]) {
+        vi.setSystemTime(at);
+        for (const id of [101, 104]) {
+          store.recordSoakResult(
+            id,
+            {
+              ...clean(240_000),
+              diagnostics: { videoCoverage: coverage },
+              contentObservation: {
+                id: `loop-${id}-${at}`,
+                startedAt: at - 240_000,
+                endedAt: at,
+                coverage,
+                reconnected: false,
+                candidates: {
+                  loop: {
+                    periodSeconds: 20,
+                    windowSeconds: 126,
+                    confidence: 100,
+                    cycle: Array.from({ length: 20 }, (_, i) => ({
+                      rows: Array(8).fill(0),
+                      brightness: i * 8,
+                    })),
+                  },
+                },
+              },
+            },
+            `h${id}`,
+          );
+        }
+      }
+      store.rememberReorder(
+        1,
+        reorderChannelKey('http://dispatcharr:9191', channel.uuid),
+        'worker',
+        [101, 102, 103, 104],
+        channel.streams,
+        {
+          kind: 'content',
+          decision: { kind: 'loop', demotedId: 101, preferredId: 102, expiresAt },
+        },
+      );
+      const sample = vi.fn(async (_url: string, _options: SoakOptions) => ({
+        ...clean(240_000),
+        diagnostics: { videoCoverage: emptySoakVideoCoverage('sampler_busy') },
+      }));
+      script.run = sample;
+      const env = { PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_DEMOTE_CONTENT_FAULTS: 'true' };
+      const beforeDue = await runner(env).runOnce();
+      expect(beforeDue.nextEligibleAt).toBe(retryAt);
+      expect(sample).not.toHaveBeenCalled();
+
+      vi.setSystemTime(retryAt);
+      watching = true;
+      expect((await runner(env).runOnce()).paused).toBe(true);
+      expect(sample).not.toHaveBeenCalled();
+      watching = false;
+      await runner(env).runOnce();
+      expect(sample).toHaveBeenCalledExactlyOnceWith(
+        expect.stringMatching(/\/101\.ts$/),
+        expect.objectContaining({
+          seconds: 240,
+          sampleVideo: expect.objectContaining({ height: 1080 }),
+        }),
+      );
+      expect(store.soakResults([101]).get(101)?.diagnostics?.selection?.reason).toBe(
+        RECOVERY_SOAK_REASON,
+      );
+      expect((await runner(env).runOnce()).nextEligibleAt).toBe(retryAt + 5 * minute);
+      expect(sample).toHaveBeenCalledTimes(1);
+
+      // A lineup edit supersedes the demotion even while its evidence is fresh.
+      vi.setSystemTime(retryAt + 5 * minute);
+      channel.streams = [102, 104, 103, 101];
+      await runner(env).runOnce();
+      expect(sample).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }
