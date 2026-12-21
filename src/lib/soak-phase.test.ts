@@ -858,7 +858,12 @@ describe('the soak phase', () => {
       expect((await runner(env).runOnce()).paused).toBe(true);
       expect(sample).not.toHaveBeenCalled();
       watching = false;
-      await runner(env).runOnce();
+      script.run = async () => ({ ...clean(1_000), stopped: true });
+      expect((await runner(env).runOnce()).nextEligibleAt).toBe(retryAt);
+
+      script.run = sample;
+      const afterAttempt = await runner(env).runOnce();
+      expect(afterAttempt.nextEligibleAt).toBe(retryAt + 5 * minute);
       expect(sample).toHaveBeenCalledExactlyOnceWith(
         expect.stringMatching(/\/101\.ts$/),
         expect.objectContaining({

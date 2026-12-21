@@ -3814,6 +3814,10 @@ export class Runner {
     const plannedReasons = new Map<number, SoakReason>();
     const screening = new Set<number>();
     const targeted = new Map<number, { reason: string; end: number; content: string | null }>();
+    const recoveryWakes = new Map<number, number>();
+    const publishRecoveryWakes = () => {
+      for (const at of recoveryWakes.values()) context.wakeForRecovery(at);
+    };
     try {
       const now = phaseStart.getTime();
       const eventWindows = new Map<
@@ -3927,7 +3931,10 @@ export class Runner {
               );
               const end = Math.min(gate.end, fault.expiresAt);
               if (wake + TARGETED_SOAK_SECONDS * 1_000 + cooldownMs > end) continue;
-              context.wakeForRecovery(wake);
+              recoveryWakes.set(
+                row.streamId,
+                Math.min(recoveryWakes.get(row.streamId) ?? Infinity, wake),
+              );
               if (wake === now) recoveryEnd = Math.min(recoveryEnd, end);
             }
           }
@@ -4075,7 +4082,10 @@ export class Runner {
     if (!generous && targeted.size > 0) {
       budgetMs = Math.max(budgetMs, oneRoundBudgetMs(TARGETED_SOAK_SECONDS, []) + cooldownMs);
     }
-    if (wanted.length === 0 && targeted.size === 0) return none;
+    if (wanted.length === 0 && targeted.size === 0) {
+      publishRecoveryWakes();
+      return none;
+    }
 
     const regular = wanted.map((streamId) => ({ streamId, target: undefined }));
     const afterReports = wanted.findIndex((id) => requestFor.get(id)?.source !== 'diagnostic');
@@ -4184,7 +4194,10 @@ export class Runner {
         log(`could not drop unrunnable soak requests: ${errorText(error)}`);
       }
     }
-    if (jobs.length === 0) return none;
+    if (jobs.length === 0) {
+      publishRecoveryWakes();
+      return none;
+    }
 
     let cachedVideo: ReturnType<Store['verdicts']> = new Map();
     try {
@@ -4512,6 +4525,11 @@ export class Runner {
                     },
                   },
                 );
+                if (reason === RECOVERY_SOAK_REASON) {
+                  // The saved attempt starts the retry cooldown, even if the
+                  // sampler produced no observation. Keep other streams' wakes.
+                  recoveryWakes.set(job.streamId, Date.now() + SOAK_CONTENT_RETRY_MS);
+                }
                 if (result.contentObservation) videoObserved = true;
               }
             } catch (error) {
@@ -4559,6 +4577,7 @@ export class Runner {
       });
     } finally {
       clearInterval(watcher);
+      publishRecoveryWakes();
     }
 
     if (spent > 0) {
