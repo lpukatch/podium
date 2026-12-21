@@ -257,6 +257,20 @@ describe('the soak phase', () => {
     expect(store.playbackReports(1)).toMatchObject([{ status: 'queued' }]);
   });
 
+  it('reports that a channel pause left a diagnostic queued', async () => {
+    store.clearSoaks();
+    store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });
+    store.setChannelPause(1, Date.now() + 60_000);
+    const sample = vi.fn(async () => clean());
+    script.run = sample;
+    const log = vi.fn();
+    await runner({ PODIUM_SOAK_COOLDOWN_MS: '0' }, log).runOnce();
+
+    expect(sample).not.toHaveBeenCalled();
+    expect(log).toHaveBeenCalledWith('Soak checks deferred for paused channel #1.');
+    expect(store.playbackReports(1)).toMatchObject([{ status: 'queued' }]);
+  });
+
   it('runs a report as a targeted diagnostic without writing ranking evidence', async () => {
     store.clearSoaks();
     store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'buffering' });

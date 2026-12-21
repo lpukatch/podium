@@ -244,6 +244,8 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   // stored setting is written. Watched so a save from the UI reaches a
   // sleeping worker in one beat instead of whenever the next pass fell due.
   let lastSettingsVersion = 0;
+  let lastChannelPauses = '';
+  const channelPauseVersion = () => JSON.stringify([...store.channelPauses()]);
   // Guards re-entry the way `running` does for a pass: the push fetches a
   // catalogue and scores it twice, so two at once would race each other into
   // Teamarr's whole-set replacement.
@@ -993,6 +995,23 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     pass = tick();
   };
 
+  const checkChannelPauseWake = (): void => {
+    if (stopping || !holding) return;
+    let version: string;
+    try {
+      version = channelPauseVersion();
+    } catch {
+      return;
+    }
+    if (version === lastChannelPauses) return;
+    lastChannelPauses = version;
+    wakeRequested = true;
+    if (running) return;
+    if (timer) clearTimeout(timer);
+    timer = null;
+    pass = tick();
+  };
+
   /**
    * Beat, and hand the lock back if it is no longer ours.
    *
@@ -1098,11 +1117,17 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     } catch {
       lastSettingsVersion = 0;
     }
+    try {
+      lastChannelPauses = channelPauseVersion();
+    } catch {
+      lastChannelPauses = '';
+    }
     beat = setInterval(() => {
       if (!keepLock()) return;
       checkWake();
       checkSoakWake();
       checkSettingsWake();
+      checkChannelPauseWake();
       checkPenalties();
       checkSync();
       checkContentPublication();
