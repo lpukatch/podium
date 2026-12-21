@@ -11,7 +11,7 @@ import { groupPatterns, policies, type Snapshot, snapshot } from './server/state
 import { SOAK_CONTENT_EXPIRY_MS, SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { soakEligibility } from './soak-eligibility';
 import type { Store } from './store';
-import { type ChannelStreamRow, TeamarrClient } from './teamarr-client';
+import { type ChannelStreamRow, TeamarrApiError, TeamarrClient } from './teamarr-client';
 import { readMatches } from './teamarr-match';
 import {
   queueTeamarrPenalty,
@@ -377,6 +377,17 @@ function planExecution(
   };
 }
 
+class PenaltyAuditReadError extends Error {}
+
+async function readAuditInput<T>(label: string, result: Promise<T>): Promise<T> {
+  try {
+    return await result;
+  } catch (error) {
+    const diagnosis = error instanceof TeamarrApiError ? ` ${error.diagnosis}` : '';
+    throw new PenaltyAuditReadError(`Could not read ${label}.${diagnosis}`, { cause: error });
+  }
+}
+
 export async function runTeamarrPenaltyAutomation(
   store: Store,
   config: Config,
@@ -404,18 +415,18 @@ export async function runTeamarrPenaltyAutomation(
   try {
     if (enabledNow() && !shouldAbort()) {
       if (ids.length) {
-        const [snap, guide, settings, inventory, globalRules] = await Promise.all([
-          snapshot(true),
+        const [snap, guide, settings, inventory, noScopedRules] = await Promise.all([
+          readAuditInput('the Dispatcharr catalogue', snapshot(true)),
           readProgrammeGuide(config, { allowStale: false }),
-          client.orderingSettings(),
-          client.managedChannels(true),
-          client.hasOnlyGlobalEventRules(),
+          readAuditInput('Teamarr ordering settings', client.orderingSettings()),
+          readAuditInput('Teamarr managed channels', client.managedChannels(true)),
+          readAuditInput('Teamarr scoped rules', client.hasNoScopedRules()),
         ]);
         catalogue = snap;
         if (
           settings.livePin !== false ||
           settings.streamCap !== 0 ||
-          !globalRules ||
+          !noScopedRules ||
           settings.rules.some(
             (rule) =>
               (rule.mode !== 'score' && rule.type !== 'catch_all') ||
@@ -435,11 +446,15 @@ export async function runTeamarrPenaltyAutomation(
             inventory.map((row) => row.dispatcharrChannelId),
             {
               verifiedInventory: inventory,
+              maxChannels: inventory.length,
               shouldStop: () => shouldAbort() || !enabledNow() || Date.now() >= deadline,
             },
           );
           const identities = new Map(snap.streams.map((stream) => [stream.id, stream.name]));
-          status = 'Podium could not verify all Teamarr assignments against Dispatcharr.';
+          status =
+            matches.lineups?.size !== inventory.length && Date.now() >= deadline
+              ? `Teamarr lineup review timed out after verifying ${matches.lineups?.size ?? 0} of ${inventory.length} channels.`
+              : 'Podium could not verify all Teamarr assignments against Dispatcharr.';
           if (
             !shouldAbort() &&
             enabledNow() &&
@@ -468,14 +483,14 @@ export async function runTeamarrPenaltyAutomation(
             options = {
               checkedRules: settings.rules,
               readBeforeAdd: async () => {
-                const [latest, global, managed] = await Promise.all([
+                const [latest, noScopes, managed] = await Promise.all([
                   client.orderingSettings(),
-                  client.hasOnlyGlobalEventRules(),
+                  client.hasNoScopedRules(),
                   client.managedChannels(true),
                 ]);
                 return latest.livePin === false &&
                   latest.streamCap === 0 &&
-                  global &&
+                  noScopes &&
                   managed.length === inventory.length &&
                   managed.every((row) =>
                     inventory.some(
@@ -496,8 +511,11 @@ export async function runTeamarrPenaltyAutomation(
       }
     }
   } catch (error) {
-    status =
-      'Could not read the current Teamarr or Dispatcharr data. No new rules were authorized.';
+    const reason =
+      error instanceof PenaltyAuditReadError
+        ? error.message
+        : 'Could not complete the Teamarr penalty audit.';
+    status = `${reason} No new rules were authorized.`;
     throw error;
   } finally {
     const remove = options.shouldRemove;

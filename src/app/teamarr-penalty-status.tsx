@@ -1,12 +1,13 @@
 'use client';
 
 import { useState } from 'react';
+import type { TeamarrPenalty } from '@/lib/teamarr-penalties';
 
 export interface PenaltyStatus {
   marker: string;
   rule: { value: string; points?: number };
   streamName: string;
-  state: string;
+  state: TeamarrPenalty['state'];
   detail?: string;
   expiresAt: number;
   overdue: boolean;
@@ -22,6 +23,10 @@ export interface PenaltyStatus {
 
 type Action = 'clear' | 'remove' | 'exempt' | 'unexempt' | 'recheck';
 const time = (value: number) => new Date(value).toLocaleString();
+
+export function isPendingPenalty(row: PenaltyStatus) {
+  return row.targetConfigured && row.state !== 'removed' && row.state !== 'conflict';
+}
 
 export function TeamarrPenaltyStatus({
   enabled,
@@ -53,7 +58,11 @@ export function TeamarrPenaltyStatus({
       setMessage(
         action === 'recheck'
           ? 'Recheck queued. It will run when sampling capacity is available.'
-          : 'Request saved. The worker will apply it when it next checks Teamarr.',
+          : action === 'exempt'
+            ? 'Exemption saved.'
+            : action === 'unexempt'
+              ? 'Exemption removed.'
+              : 'Removal requested. The worker will check Teamarr for rules it can remove.',
       );
       onChanged();
     } catch (error) {
@@ -75,9 +84,7 @@ export function TeamarrPenaltyStatus({
         </p>
       )}
       <p role="status">{message}</p>
-      {penalties.some(
-        (row) => row.targetConfigured && row.state !== 'removed' && !row.suppressed,
-      ) && (
+      {penalties.some((row) => isPendingPenalty(row) && !row.suppressed) && (
         <button
           type="button"
           className={buttonClass}
@@ -91,13 +98,15 @@ export function TeamarrPenaltyStatus({
         {penalties.map((row) => (
           <li key={row.marker}>
             <strong>{row.streamName}</strong> ·{' '}
-            {row.overdue
-              ? 'Removal overdue'
-              : row.state === 'active'
-                ? 'Rule installed'
-                : row.state}
+            {row.state === 'conflict'
+              ? 'Ownership conflict · review in Teamarr'
+              : row.overdue
+                ? 'Removal overdue'
+                : row.state === 'active'
+                  ? 'Rule installed'
+                  : row.state}
             {row.exempt && ' · Exempt'}
-            {row.suppressed && row.state !== 'removed' && ' · Removal requested'}
+            {row.suppressed && !row.exempt && isPendingPenalty(row) && ' · Suppressed'}
             {' · '}expires {time(row.expiresAt)}
             {!row.targetConfigured && ' · Original Teamarr target is not configured'}
             {row.detail && <p>{row.detail}</p>}
@@ -137,7 +146,7 @@ export function TeamarrPenaltyStatus({
                     Recheck
                   </button>
                 )}
-                {row.state !== 'removed' && !row.suppressed && (
+                {isPendingPenalty(row) && !row.suppressed && (
                   <button
                     type="button"
                     className={buttonClass}

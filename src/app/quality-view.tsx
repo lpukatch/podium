@@ -28,7 +28,11 @@ import type { RuleCheck } from '@/lib/teamarr';
 import type { MatchCoverage } from '@/lib/teamarr-match';
 import type { TeamarrPenaltyPreview } from '@/lib/teamarr-penalty-preview';
 import { SummaryBar } from './summary-bar';
-import { type PenaltyStatus, TeamarrPenaltyStatus } from './teamarr-penalty-status';
+import {
+  isPendingPenalty,
+  type PenaltyStatus,
+  TeamarrPenaltyStatus,
+} from './teamarr-penalty-status';
 
 type ManualRuleCheck = RuleCheck & { penaltyPreview?: TeamarrPenaltyPreview };
 
@@ -426,7 +430,7 @@ export function QualityView() {
   useEffect(() => {
     void loadSync();
   }, [loadSync]);
-  const watchPenalties = Boolean(sync?.penaltiesEnabled || sync?.penalties?.length);
+  const watchPenalties = Boolean(sync?.penaltiesEnabled || sync?.penalties?.some(isPendingPenalty));
   useEffect(() => {
     if (!watchPenalties) return;
     const timer = setInterval(() => void loadSync(), 15_000);

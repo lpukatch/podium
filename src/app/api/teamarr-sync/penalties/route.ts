@@ -38,12 +38,18 @@ export async function POST(request: Request) {
     const records = store.teamarrPenalties(target);
     if (action === 'clear') {
       store.suppressTeamarrPenalties(
-        records.filter(({ state }) => state !== 'removed'),
+        records.filter(({ state }) => state !== 'removed' && state !== 'conflict'),
         'remove',
       );
     } else {
       const row = records.find((record) => record.marker === marker);
       if (!row) return NextResponse.json({ error: 'Penalty no longer exists.' }, { status: 404 });
+      if (action === 'remove' && row.state === 'conflict') {
+        return NextResponse.json(
+          { error: 'Podium cannot verify ownership of this rule. Review it in Teamarr.' },
+          { status: 409 },
+        );
+      }
       if (action === 'recheck') {
         if (
           !teamarrPenaltiesEnabled(config) ||

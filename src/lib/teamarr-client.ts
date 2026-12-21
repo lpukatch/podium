@@ -26,6 +26,16 @@ const CHANNELS_PATH = '/api/v1/channels/managed';
 /** How long a call may hang before it is treated as a failure. */
 const TIMEOUT_MS = 15_000;
 
+/** Only the diagnosis is suitable for persisting in an unattended audit. */
+export class TeamarrApiError extends Error {
+  constructor(
+    message: string,
+    readonly diagnosis: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface TeamarrRuleRow {
   type: string;
   value: string;
@@ -240,7 +250,10 @@ export class TeamarrClient {
       } catch {
         detail = 'the response was not JSON';
       }
-      throw new Error(`Teamarr ${method} ${response.status}: ${detail}`);
+      throw new TeamarrApiError(
+        `Teamarr ${method} ${response.status}: ${detail}`,
+        `Teamarr returned HTTP ${response.status}.`,
+      );
     }
 
     if (!text) return null;
@@ -269,15 +282,19 @@ export class TeamarrClient {
     };
     const rules = body?.rules;
     if (!Array.isArray(rules)) {
-      throw new Error(`${this.base} answered with JSON, but no rules array — is this Teamarr?`);
+      throw new TeamarrApiError(
+        `${this.base} answered with JSON, but no rules array — is this Teamarr?`,
+        'Teamarr did not return a rules array.',
+      );
     }
     if (
       !rules.every(
         (rule) => rule && typeof rule.type === 'string' && typeof rule.value === 'string',
       )
     ) {
-      throw new Error(
+      throw new TeamarrApiError(
         'Teamarr returned a malformed rule; refusing to replace an incomplete ruleset',
+        'Teamarr returned a malformed rule.',
       );
     }
     return {
@@ -287,9 +304,13 @@ export class TeamarrClient {
     };
   }
 
-  async hasOnlyGlobalEventRules(): Promise<boolean> {
+  async hasNoScopedRules(): Promise<boolean> {
     const scopes = await this.call('GET', `${RULES_PATH}/scopes`);
-    return Array.isArray(scopes) && scopes.length === 0;
+    if (!Array.isArray(scopes)) {
+      const message = 'Teamarr did not return a scoped rules array.';
+      throw new TeamarrApiError(message, message);
+    }
+    return scopes.length === 0;
   }
 
   /**
@@ -319,16 +340,21 @@ export class TeamarrClient {
     const body = (await this.call('GET', CHANNELS_PATH)) as { channels?: unknown };
     const rows = body?.channels;
     if (!Array.isArray(rows)) {
-      throw new Error(`${this.base} answered with JSON, but no channels array — is this Teamarr?`);
+      throw new TeamarrApiError(
+        `${this.base} answered with JSON, but no channels array — is this Teamarr?`,
+        'Teamarr did not return a managed channel array.',
+      );
     }
     const managed: ManagedChannelRow[] = [];
     for (const row of rows) {
-      const record = row as { id?: unknown; dispatcharr_channel_id?: unknown };
+      const record = row as { id?: unknown; dispatcharr_channel_id?: unknown } | null;
       // A channel Teamarr has created but not yet synced carries no Dispatcharr
       // id, so there is nothing on Podium's side to attach its streams to.
-      if (typeof record.id !== 'number' || typeof record.dispatcharr_channel_id !== 'number') {
-        if (requireLinked)
-          throw new Error('Teamarr returned a channel without a Dispatcharr identity.');
+      if (typeof record?.id !== 'number' || typeof record.dispatcharr_channel_id !== 'number') {
+        if (requireLinked) {
+          const message = 'Teamarr returned a channel without a Dispatcharr identity.';
+          throw new TeamarrApiError(message, message);
+        }
         continue;
       }
       managed.push({ id: record.id, dispatcharrChannelId: record.dispatcharr_channel_id });

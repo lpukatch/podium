@@ -64,6 +64,8 @@ describe('automatic Teamarr penalty lifecycle', () => {
   let livePin: boolean;
   let remoteName: string;
   let writes: number;
+  let extraChannels: number;
+  let scopesStatus: number;
   const catalogue = (): Snapshot => ({
     fetchedAt: Date.now(),
     channels: [{ ...channel, streams: dispatcharrOrder }],
@@ -97,6 +99,8 @@ describe('automatic Teamarr penalty lifecycle', () => {
     remoteName = fault.name;
     cap = 0;
     writes = 0;
+    extraChannels = 0;
+    scopesStatus = 200;
     vi.mocked(snapshot).mockImplementation(async () => catalogue());
     vi.stubGlobal(
       'fetch',
@@ -113,10 +117,24 @@ describe('automatic Teamarr penalty lifecycle', () => {
             pin_top_stream_while_live: livePin,
           });
         }
-        if (path.endsWith('/scopes')) return Response.json([]);
-        if (path.endsWith('/managed'))
-          return Response.json({ channels: [{ id: 7, dispatcharr_channel_id: 42 }] });
+        if (path.endsWith('/scopes')) {
+          return scopesStatus === 200
+            ? Response.json([])
+            : Response.json({ detail: 'Upstream-only error details.' }, { status: scopesStatus });
+        }
+        if (path.endsWith('/managed')) {
+          return Response.json({
+            channels: [
+              { id: 7, dispatcharr_channel_id: 42 },
+              ...Array.from({ length: extraChannels }, (_, index) => ({
+                id: 100 + index,
+                dispatcharr_channel_id: 100 + index,
+              })),
+            ],
+          });
+        }
         if (path.endsWith('/streams')) {
+          if (!path.endsWith('/7/streams')) return Response.json({ streams: [] });
           return Response.json({
             streams: [fault, backup].map((stream) => {
               const matches = stream === fault ? live : [];
@@ -135,6 +153,26 @@ describe('automatic Teamarr penalty lifecycle', () => {
         throw new Error(`Unexpected path ${path}`);
       }),
     );
+  });
+
+  it('verifies a managed inventory larger than the normal rule-check cap', async () => {
+    extraChannels = 250;
+    observe(2, true);
+    observe(8, true);
+    await audit();
+    expect(record().state).toBe('active');
+    expect(writes).toBe(1);
+  });
+
+  it('shows which Teamarr read failed without persisting upstream response details', async () => {
+    observe(2, true);
+    observe(8, true);
+    scopesStatus = 404;
+    await expect(audit()).rejects.toThrow('Could not read Teamarr scoped rules.');
+    expect(store.teamarrPenaltyAudit(config.PODIUM_TEAMARR_URL)?.status).toBe(
+      'Could not read Teamarr scoped rules. Teamarr returned HTTP 404. No new rules were authorized.',
+    );
+    expect(writes).toBe(0);
   });
 
   afterEach(() => {
