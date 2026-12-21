@@ -32,7 +32,7 @@ export function soakEligibility(
   epgRows: Parameters<typeof currentProgrammes>[0],
   now: Date,
   gridExpiresAt: number | null,
-  pauses?: ReadonlyMap<number, number>,
+  pauses?: ReadonlyMap<number, number | null>,
 ) {
   const programmes = currentProgrammes(epgRows, now);
   const upcoming = nextProgrammeStarts(epgRows, now);

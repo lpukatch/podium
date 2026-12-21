@@ -29,21 +29,49 @@ afterEach(() => {
 
 it('persists the pause for the worker, expires at the deadline, and can be cleared early', async () => {
   const until = now + 30 * 60_000;
-  expect(await (await pause(30)).json()).toEqual({ channelId: 7, pausedUntil: until });
+  expect(await (await pause(30)).json()).toEqual({
+    channelId: 7,
+    paused: true,
+    pausedUntil: until,
+  });
   expect(store.channelPauses(until - 1)).toEqual(new Map([[7, until]]));
   expect(store.channelPauses(until)).toEqual(new Map());
 
   await pause(60, '8');
   const response = await DELETE(new Request(url, { method: 'DELETE' }), context());
-  expect(await response.json()).toEqual({ channelId: 7, pausedUntil: null });
+  expect(await response.json()).toEqual({ channelId: 7, paused: false, pausedUntil: null });
   expect(store.channelPauses()).toEqual(new Map([[8, now + 60 * 60_000]]));
+});
+
+it('pauses indefinitely by default and can resume manually', async () => {
+  const response = await POST(new Request(url, { method: 'POST' }), context());
+  expect(await response.json()).toEqual({ channelId: 7, paused: true, pausedUntil: null });
+  const later = now + 365 * 24 * 60 * 60_000;
+  expect(store.channelPauses(later)).toEqual(new Map([[7, null]]));
+  expect(store.isChannelPaused(7, later)).toBe(true);
+
+  await DELETE(new Request(url, { method: 'DELETE' }), context());
+  expect(store.isChannelPaused(7, later)).toBe(false);
+});
+
+it('accepts timers that span multiple days', async () => {
+  const minutes = 30 * 24 * 60;
+  const until = now + minutes * 60_000;
+  expect(await (await pause(minutes)).json()).toEqual({
+    channelId: 7,
+    paused: true,
+    pausedUntil: until,
+  });
+  expect(store.isChannelPaused(7, until - 1)).toBe(true);
+  expect(store.isChannelPaused(7, until)).toBe(false);
 });
 
 it('does not report success while a channel write is in progress', async () => {
   const lock = store.tryChannelOrderLock(7)!;
   try {
+    expect((await pause(undefined)).status).toBe(409);
     expect((await pause(30)).status).toBe(409);
-    expect(store.channelPausedUntil(7)).toBeNull();
+    expect(store.isChannelPaused(7)).toBe(false);
   } finally {
     lock.release();
   }
@@ -51,7 +79,7 @@ it('does not report success while a channel write is in progress', async () => {
 });
 
 it('rejects invalid durations and channel IDs', async () => {
-  for (const minutes of [0, -1, 1.5, 1441, '30', null]) {
+  for (const minutes of [0, -1, 1.5, 30 * 24 * 60 + 1, '30', null]) {
     expect((await pause(minutes)).status).toBe(400);
   }
   expect((await pause(30, '1e2')).status).toBe(400);

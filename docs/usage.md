@@ -56,12 +56,14 @@ of the other streams.
 To remove several unclaimed streams, select the removal checkbox under
 **Check now**, then apply the proposed order.
 
-To stop the worker from changing a channel during cleanup, open the channel,
-enter a duration in minutes, and select **Pause channel**. The pause survives
-restarts. The worker can process the channel again when the timer expires or
-when you select **Resume now**. Queued soak checks for the channel wait until
-the pause ends. You can still remove streams manually or use **Check now**
-during the pause. If a stream still matches the channel's rules, auto-assign can
+To stop the worker from changing a channel during cleanup, open the channel and
+select **Pause channel**. The pause survives restarts and lasts until you select
+**Resume now**. If you want the pause to end on its own, select **Resume automatically**
+and enter a duration in minutes, hours, or days, up to 30 days.
+
+Queued soak checks for the channel wait until the pause ends. You can still
+remove streams manually or use **Check now** during the pause. If a stream still
+matches the channel's rules, auto-assign can
 add it again after the pause ends unless you excluded or blocked it.
 
 ### Badges and noise words

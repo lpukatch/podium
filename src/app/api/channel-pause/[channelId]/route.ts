@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { MAX_CHANNEL_PAUSE_MINUTES } from '@/lib/channel-pause';
 import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
@@ -6,7 +7,7 @@ import { Store } from '@/lib/store';
 
 type Context = { params: Promise<{ channelId: string }> };
 
-async function setPause(context: Context, minutes: number | null) {
+async function setPause(context: Context, pause: { minutes?: number } | null) {
   const { channelId } = await context.params;
   const id = Number(channelId);
   if (!/^\d+$/.test(channelId) || !Number.isSafeInteger(id) || id <= 0) {
@@ -17,7 +18,8 @@ async function setPause(context: Context, minutes: number | null) {
   let lock: ReturnType<Store['tryChannelOrderLock']> = null;
   try {
     store = new Store(loadConfig().dbPath);
-    if (minutes !== null) {
+    const paused = pause !== null;
+    if (paused) {
       // A successful pause must not race a write already in flight.
       lock = store.tryChannelOrderLock(id);
       if (!lock) {
@@ -27,9 +29,10 @@ async function setPause(context: Context, minutes: number | null) {
         );
       }
     }
-    const pausedUntil = minutes === null ? null : Date.now() + minutes * 60_000;
-    store.setChannelPause(id, pausedUntil);
-    return NextResponse.json({ channelId: id, pausedUntil });
+    const pausedUntil = pause?.minutes === undefined ? null : Date.now() + pause.minutes * 60_000;
+    if (paused) store.setChannelPause(id, pausedUntil);
+    else store.clearChannelPause(id);
+    return NextResponse.json({ channelId: id, paused, pausedUntil });
   } catch (error) {
     return NextResponse.json({ error: responseErrorText(error) }, { status: 500 });
   } finally {
@@ -39,16 +42,22 @@ async function setPause(context: Context, minutes: number | null) {
 }
 
 export async function POST(request: Request, context: Context) {
-  const body = await readJson<{ minutes?: unknown }>(request);
+  const body = await readJson<{ minutes?: unknown }>(request, undefined, { allowEmpty: true });
   if (!body.ok) return NextResponse.json({ error: body.message }, { status: body.status });
   const minutes = body.value?.minutes;
-  if (typeof minutes !== 'number' || !Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+  if (minutes === undefined) return setPause(context, {});
+  if (
+    typeof minutes !== 'number' ||
+    !Number.isInteger(minutes) ||
+    minutes < 1 ||
+    minutes > MAX_CHANNEL_PAUSE_MINUTES
+  ) {
     return NextResponse.json(
-      { error: 'Enter a pause duration from 1 to 1,440 minutes.' },
+      { error: 'Enter a pause duration from 1 minute to 30 days.' },
       { status: 400 },
     );
   }
-  return setPause(context, minutes);
+  return setPause(context, { minutes });
 }
 
 export function DELETE(_request: Request, context: Context) {

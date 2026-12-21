@@ -2399,7 +2399,7 @@ export class Store {
       this.sql('DELETE FROM reorder_history WHERE written_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM primary_retention WHERE updated_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
-      this.sql('DELETE FROM channel_pauses WHERE paused_until <= ?').run(now);
+      this.sql('DELETE FROM channel_pauses WHERE paused_until > 0 AND paused_until <= ?').run(now);
       this.sql('DELETE FROM stream_stats_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
@@ -5458,29 +5458,34 @@ export class Store {
     ).run(channelId, JSON.stringify(streams));
   }
 
-  channelPauses(now = Date.now()): Map<number, number> {
+  /** A missing entry is active; a null deadline means paused until manually resumed. */
+  channelPauses(now = Date.now()): Map<number, number | null> {
     const rows = this.sql(
-      'SELECT channel_id, paused_until FROM channel_pauses WHERE paused_until > ? ORDER BY channel_id',
+      'SELECT channel_id, paused_until FROM channel_pauses WHERE paused_until = 0 OR paused_until > ? ORDER BY channel_id',
     ).all(now) as { channel_id: number; paused_until: number }[];
-    return new Map(rows.map((row) => [row.channel_id, row.paused_until]));
+    return new Map(
+      rows.map((row) => [row.channel_id, row.paused_until === 0 ? null : row.paused_until]),
+    );
   }
 
-  channelPausedUntil(channelId: number, now = Date.now()): number | null {
-    const row = this.sql(
-      'SELECT paused_until FROM channel_pauses WHERE channel_id = ? AND paused_until > ?',
-    ).get(channelId, now) as { paused_until: number } | undefined;
-    return row?.paused_until ?? null;
+  isChannelPaused(channelId: number, now = Date.now()): boolean {
+    return (
+      this.sql(
+        'SELECT 1 FROM channel_pauses WHERE channel_id = ? AND (paused_until = 0 OR paused_until > ?)',
+      ).get(channelId, now) !== undefined
+    );
   }
 
   setChannelPause(channelId: number, pausedUntil: number | null): void {
-    if (pausedUntil === null) {
-      this.sql('DELETE FROM channel_pauses WHERE channel_id = ?').run(channelId);
-    } else {
-      this.sql(
-        `INSERT INTO channel_pauses (channel_id, paused_until) VALUES (?, ?)
-         ON CONFLICT(channel_id) DO UPDATE SET paused_until = excluded.paused_until`,
-      ).run(channelId, pausedUntil);
-    }
+    // Use zero for a manual pause so the existing NOT NULL column and timed pauses need no migration.
+    this.sql(
+      `INSERT INTO channel_pauses (channel_id, paused_until) VALUES (?, ?)
+       ON CONFLICT(channel_id) DO UPDATE SET paused_until = excluded.paused_until`,
+    ).run(channelId, pausedUntil ?? 0);
+  }
+
+  clearChannelPause(channelId: number): void {
+    this.sql('DELETE FROM channel_pauses WHERE channel_id = ?').run(channelId);
   }
 
   /** Serialize the live read, upstream write, and local record for a channel. */

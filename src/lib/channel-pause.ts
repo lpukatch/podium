@@ -1,0 +1,1 @@
+export const MAX_CHANNEL_PAUSE_MINUTES = 30 * 24 * 60;

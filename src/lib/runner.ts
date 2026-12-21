@@ -2554,7 +2554,7 @@ export class Runner {
           log,
           probe: async (queued) => {
             let job = queued;
-            if (store.channelPausedUntil(queued.channelId) !== null) {
+            if (store.isChannelPaused(queued.channelId)) {
               if (!claimants) {
                 claimants = new Map();
                 for (const entry of planned) {
@@ -2690,8 +2690,7 @@ export class Runner {
             // was already known about them, was settled in `plan`. A channel
             // absent from it was never eligible and has nothing to write.
             const entry = plannedById.get(channelId);
-            if (!entry || completed.has(channelId) || store.channelPausedUntil(channelId) !== null)
-              return;
+            if (!entry || completed.has(channelId) || store.isChannelPaused(channelId)) return;
 
             // Per stream: the variants this pass just probed, plus those that
             // were fresh when the pass planned and were not re-probed. A
@@ -3313,7 +3312,8 @@ export class Runner {
           // before either instant re-reads the same rows and reaches the same
           // answer, at the cost of a full catalogue fetch. The earliest across
           // every held-back channel is when the loop has to be awake again.
-          const opensAt = pausedUntil ?? verdict.eligibleAt ?? gridExpiresAt;
+          const opensAt =
+            pausedUntil === undefined ? (verdict.eligibleAt ?? gridExpiresAt) : pausedUntil;
           if (opensAt !== null && (nextEligibleAt === null || opensAt < nextEligibleAt)) {
             nextEligibleAt = opensAt;
           }
@@ -4520,7 +4520,7 @@ export class Runner {
             const channelId =
               target?.channelId ?? request?.channelId ?? plannedSoakChannels.get(job.streamId);
             if (channelId != null) {
-              if (store.channelPausedUntil(channelId) !== null) {
+              if (store.isChannelPaused(channelId)) {
                 noteSoakPause(channelId);
                 return skipped;
               }
@@ -4945,7 +4945,7 @@ export class Runner {
     if (entries.length === 0) return;
     const config = this.deps.config();
     const store = this.deps.store;
-    if (store.channelPausedUntil(channelId) !== null) return;
+    if (store.isChannelPaused(channelId)) return;
     const priorOrder =
       snapshot.channel &&
       store.latestReorderForChannel(
@@ -5124,7 +5124,7 @@ export class Runner {
     let orderLock: ReturnType<Store['tryChannelOrderLock']> = null;
     try {
       orderLock = this.deps.store.tryChannelOrderLock(channelId);
-      if (!orderLock || store.channelPausedUntil(channelId) !== null) return;
+      if (!orderLock || store.isChannelPaused(channelId)) return;
       // `ordered` was computed from the channel snapshot taken at pass start. A
       // long pass -- a provider lane pinned at its limit can run for hours --
       // means `assigned` may be stale by the time we write, and writing a stale
