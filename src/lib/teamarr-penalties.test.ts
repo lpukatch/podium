@@ -131,6 +131,46 @@ describe('Teamarr penalty ownership', () => {
     expect(queueTeamarrPenalty(store, { ...record(), expiresAt: Date.now() + 1_000 })).toBe(false);
   });
 
+  it('removes an expired rule even when a pending addition cannot be reauthorized', async () => {
+    stage();
+    const options = { target, source, client, allowAdd: () => true };
+    await reconcileTeamarrPenalties(store, { ...options, catalogue: catalogue() });
+    const expired = record();
+    expect(expired.state).toBe('active');
+
+    vi.setSystemTime(expired.expiresAt + 1);
+    const next = { ...stream, id: 11, streamHash: 'next', name: 'Other stream' };
+    expect(
+      queueTeamarrPenalty(store, {
+        target,
+        source,
+        stream: next,
+        scope: { kind: 'global', channelIds: [21], programme: null },
+        evidence: { observationId: 'obs-2', observedAt: Date.now(), kind: 'loop' },
+        expiresAt: Date.now() + 30_000,
+      }),
+    ).toBe(true);
+    const snap = catalogue();
+    snap.channels.push({ ...snap.channels[0]!, id: 21, streams: [next.id] });
+    snap.streams.push({ ...snap.streams[0]!, ...next });
+    const readBeforeAdd = vi.fn(async () => null);
+    const state = (id: number) =>
+      store.teamarrPenalties(target).find((row) => row.stream.id === id)?.state;
+
+    await reconcileTeamarrPenalties(store, { ...options, catalogue: snap, readBeforeAdd });
+    expect(live).toEqual([handWritten]);
+    expect(state(stream.id)).toBe('removed');
+    expect(state(next.id)).toBe('queued');
+    expect(readBeforeAdd).not.toHaveBeenCalled();
+
+    await reconcileTeamarrPenalties(store, {
+      ...options,
+      catalogue: snap,
+      readBeforeAdd: client.rules,
+    });
+    expect(state(next.id)).toBe('active');
+  });
+
   it('never adopts a user penalty or deletes an edited marked rule', async () => {
     stage();
     live.push(exactNameRule(stream.name));
