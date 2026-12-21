@@ -101,8 +101,8 @@ import {
   type SoakReason,
   soakLimits,
   soakWindowOpen,
+  targetedSoakCheck,
   targetedSoakPriority,
-  targetedSoakReason,
 } from './soak-plan';
 import { describeSoakProgress } from './soak-progress';
 import {
@@ -4057,16 +4057,17 @@ export class Runner {
           }
           const recovery = Number.isFinite(recoveryEnd);
           if (!recovery && !windowOpen && !event) return [];
-          const reason = recovery
-            ? RECOVERY_SOAK_REASON
-            : targetedSoakReason(
+          const check = recovery
+            ? { reason: RECOVERY_SOAK_REASON, dueAt: recoveryDueAt }
+            : targetedSoakCheck(
                 last,
                 now,
                 event?.start,
                 windowOpen,
                 event !== undefined && now < event.screeningEnd,
               );
-          if (!reason) return [];
+          if (!check) return [];
+          const { reason, dueAt } = check;
           if (!recovery && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
             eventChecksDeferred = true;
             return [];
@@ -4077,11 +4078,6 @@ export class Runner {
             : reason === EVENT_SOAK_REASON
               ? event?.screeningEnd
               : event?.end;
-          const dueAt = recovery
-            ? recoveryDueAt
-            : reason === EVENT_SOAK_REASON
-              ? (event?.start ?? now)
-              : (last?.contentHealth?.loop?.retryAt ?? last?.contentHealth?.freeze?.retryAt ?? now);
           return [{ ...row, reason, end: end ?? gate.end, content, last, recovery, dueAt }];
         });
         if (eventChecksDeferred) {

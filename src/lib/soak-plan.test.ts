@@ -19,7 +19,7 @@ import {
   soaksThatFit,
   soakWindowOpen,
   takePerLane,
-  targetedSoakReason,
+  targetedSoakCheck,
 } from './soak-plan';
 import type { StabilityRecord } from './stability';
 import type { StoredSoakResult } from './store';
@@ -69,7 +69,10 @@ describe('targeted video observations', () => {
   };
 
   it('escalates a short clean screen, but accepts coverage of the full tested range', () => {
-    expect(targetedSoakReason(short, NOW, start, false)).toBe(EVENT_SOAK_REASON);
+    expect(targetedSoakCheck(short, NOW, start, false)).toEqual({
+      reason: EVENT_SOAK_REASON,
+      dueAt: start,
+    });
     const broad = {
       ...short,
       diagnostics: {
@@ -81,7 +84,42 @@ describe('targeted video observations', () => {
         },
       },
     };
-    expect(targetedSoakReason(broad, NOW, start, false)).toBeUndefined();
+    expect(targetedSoakCheck(broad, NOW, start, false)).toBeUndefined();
+  });
+
+  it('dates confirmation from the due finding rather than the loop or an older recovery', () => {
+    const freeze = {
+      state: 'suspected',
+      observedAt: start,
+      retryAt: NOW - 60_000,
+      expiresAt: NOW + 15 * 60_000,
+    } as const;
+    const last: StoredSoakResult = {
+      ...short,
+      contentHealth: {
+        state: 'suspected',
+        lastObservationId: 'observation',
+        lastObservedAt: short.completedAt,
+        freeze,
+        loop: { ...freeze, retryAt: NOW + 60_000 },
+      },
+    };
+    const confirmation = { reason: CONFIRMATION_SOAK_REASON, dueAt: freeze.retryAt };
+    expect(targetedSoakCheck(last, NOW, start, false)).toEqual(confirmation);
+    expect(
+      targetedSoakCheck(
+        {
+          ...last,
+          contentHealth: {
+            ...last.contentHealth!,
+            loop: { ...freeze, state: 'confirmed', retryAt: NOW - 2 * 60_000 },
+          },
+        },
+        NOW,
+        start,
+        false,
+      ),
+    ).toEqual(confirmation);
   });
 
   it.each([
@@ -97,13 +135,15 @@ describe('targeted video observations', () => {
           visual,
         },
       };
-      expect(targetedSoakReason(suspected, NOW, start, false)).toBe(
+      expect(targetedSoakCheck(suspected, NOW, start, false)?.reason).toBe(
         'Recheck suspected freeze or loop',
       );
-      expect(targetedSoakReason(suspected, NOW, undefined, false)).toBeUndefined();
-      expect(targetedSoakReason(suspected, NOW, undefined, true)).toBe(CONFIRMATION_SOAK_REASON);
+      expect(targetedSoakCheck(suspected, NOW, undefined, false)).toBeUndefined();
+      expect(targetedSoakCheck(suspected, NOW, undefined, true)?.reason).toBe(
+        CONFIRMATION_SOAK_REASON,
+      );
       expect(
-        targetedSoakReason(
+        targetedSoakCheck(
           {
             ...suspected,
             diagnostics: {

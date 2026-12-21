@@ -3,7 +3,7 @@ import { describeContent } from './content-display';
 import { HOLDING_SAMPLE_TTL_MS, holdingFingerprint, matchesHoldingScreen } from './holding-screens';
 import type { SoakResult } from './probe';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
-import { CONFIRMATION_SOAK_REASON, targetedSoakReason } from './soak-plan';
+import { CONFIRMATION_SOAK_REASON, targetedSoakCheck } from './soak-plan';
 import { SoakVisualMonitor } from './soak-visual';
 import { Store } from './store';
 
@@ -161,8 +161,11 @@ describe('holding screen review and follow-up', () => {
       ]);
       expect(store.holdingReferences()[0]?.lastMatchedAt).toBe(now);
       const kickoff = now + SOAK_CONTENT_RETRY_MS + 1000;
-      expect(targetedSoakReason(match, kickoff - 1, undefined, true)).toBeUndefined();
-      expect(targetedSoakReason(match, kickoff, kickoff, false)).toBe(CONFIRMATION_SOAK_REASON);
+      expect(targetedSoakCheck(match, kickoff - 1, undefined, true)).toBeUndefined();
+      expect(targetedSoakCheck(match, kickoff, kickoff, false)).toEqual({
+        reason: CONFIRMATION_SOAK_REASON,
+        dueAt: kickoff,
+      });
       const transitioned = finished([...still(slate, 7), artwork(380)], kickoff + 10_000);
       store.recordSoakResult(ESPN, transitioned, 'espn');
       expect(store.soakResults([ESPN]).get(ESPN)?.holdingScreenMatch).toBeUndefined();

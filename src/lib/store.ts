@@ -4884,6 +4884,12 @@ export class Store {
       measure: string;
       value: number;
     }[];
+    const passes = rows.find(({ measure }) => measure === 'routine:passes')?.value ?? 0;
+    const memory = rows.find(({ measure }) => measure === 'routine:available_memory_bytes');
+    if (memory && passes > 0) {
+      memory.measure = 'routine:mean_available_memory_bytes';
+      memory.value = Math.round(memory.value / passes);
+    }
     const programmes = this.sql(
       `SELECT COUNT(*) AS eligible, COUNT(CASE WHEN last_attempted_hour > ? THEN 1 END) AS attempted,
         COUNT(CASE WHEN last_adequate_hour > ? THEN 1 END) AS adequate

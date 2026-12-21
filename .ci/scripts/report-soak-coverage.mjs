@@ -34,7 +34,10 @@ try {
     process.exitCode = 1;
   } else {
     const now = Date.now();
-    const since = now - lookbackHours * 3_600_000;
+    const hourMs = 3_600_000;
+    const since = now - lookbackHours * hourMs;
+    const lastHour = Math.floor(now / hourMs);
+    const firstHour = lastHour - lookbackHours + 1;
     const latestSoakResults = db
       .prepare(`
         WITH results AS (
@@ -96,23 +99,28 @@ try {
     const hasBaseline = tableInfo.all('soak_baseline').length > 0;
     const baseline = hasBaseline ? {} : null;
     if (baseline) {
-      const lastHour = Math.floor(now / 3_600_000);
       const measures = db.prepare(`
         SELECT measure, SUM(value) AS value FROM soak_baseline
-        WHERE hour > ? AND hour <= ? GROUP BY measure
-      `).all(lastHour - lookbackHours, lastHour);
+        WHERE hour BETWEEN ? AND ? GROUP BY measure
+      `).all(firstHour, lastHour);
       for (const { measure, value } of measures) {
         const [work, stat] = measure.split(':');
         (baseline[work] ??= {})[stat] = value;
       }
       if (tableInfo.all('soak_baseline_programmes').length > 0) {
-        const first = lastHour - lookbackHours;
         Object.assign(baseline.event ??= {}, db.prepare(`
           SELECT COUNT(*) AS eligible_programmes,
-            COUNT(CASE WHEN last_attempted_hour > ? THEN 1 END) AS attempted_programmes,
-            COUNT(CASE WHEN last_adequate_hour > ? THEN 1 END) AS adequate_programmes
-          FROM soak_baseline_programmes WHERE last_eligible_hour > ? AND last_eligible_hour <= ?
-        `).get(first, first, first, lastHour));
+            COUNT(CASE WHEN last_attempted_hour BETWEEN ? AND ? THEN 1 END) AS attempted_programmes,
+            COUNT(CASE WHEN last_adequate_hour BETWEEN ? AND ? THEN 1 END) AS adequate_programmes
+          FROM soak_baseline_programmes WHERE last_eligible_hour BETWEEN ? AND ?
+        `).get(firstHour, lastHour, firstHour, lastHour, firstHour, lastHour));
+      }
+      const routine = baseline.routine;
+      if (routine?.available_memory_bytes !== undefined && routine.passes > 0) {
+        routine.mean_available_memory_bytes = Math.round(
+          routine.available_memory_bytes / routine.passes,
+        );
+        delete routine.available_memory_bytes;
       }
       for (const counts of Object.values(baseline)) {
         const buckets = Object.entries(counts)
@@ -143,6 +151,12 @@ try {
           retainedContentEvidence,
           holdingScreens,
           baseline,
+          baselineWindow: hasBaseline
+            ? {
+                from: new Date(firstHour * hourMs).toISOString(),
+                through: new Date(now).toISOString(),
+              }
+            : null,
         },
         null,
         2,

@@ -27,8 +27,12 @@ The new totals and exclusive delay buckets are also available from `/api/metrics
 as `podium_soak_baseline`. No stream, provider, channel or programme labels are
 exported. Hour buckets expire after seven days.
 
+The report prints `baselineWindow` separately from `since`: baseline totals use
+the current UTC hour bucket and the preceding buckets in the requested range.
+A one-hour baseline covers the current partial hour only.
+
 `eligible` counts candidate opportunities per worker pass. `eligible_programmes`
-counts distinct eligible live screening programmes over the report window, with
+counts distinct eligible live screening programmes over `baselineWindow`, with
 a cap of 4,096 retained hashes. `attempted_programmes` and `adequate_programmes`
 count distinct programmes that reached those stages. These are lower bounds
 if the cap is reached.
@@ -39,8 +43,9 @@ observation; it does not mean the check covered the entire period range, produce
 a correct verdict or verified recovery. Delay starts at the persisted request
 time or the known event or retry due time. Where no due time is known, it starts
 at planning. The report gives the upper bounds of the median and p95 delay
-buckets. Capacity totals are summed across passes; divide by `passes` for average
-headroom. A phase with no slots counts as a capacity-blocked pass without
+buckets. Divide the free and usable slot totals by `passes` to get the average
+slots per pass. `mean_available_memory_bytes` is already averaged per pass.
+A phase with no slots counts as a capacity-blocked pass without
 enumerating the catalogue. An interruption can lose the current phase's
 aggregate, but cannot discard previously saved hours.
 

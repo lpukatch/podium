@@ -168,6 +168,8 @@ describe('the soak phase', () => {
     first.programme('programme-a', 'attempted');
     first.programme('programme-b', 'eligible');
     first.add('event', 'attempted');
+    first.add('routine', 'passes', 2);
+    first.add('routine', 'available_memory_bytes', 3000);
     store.recordSoakBaseline(now, first, 'source');
 
     const later = now + SOAK_BASELINE_HOUR_MS;
@@ -175,6 +177,8 @@ describe('the soak phase', () => {
     second.programme('programme-a', 'eligible');
     second.programme('programme-b', 'adequate');
     second.add('event', 'attempted');
+    second.add('routine', 'passes');
+    second.add('routine', 'available_memory_bytes', 3000);
     store.recordSoakBaseline(later, second, 'source');
     expect(store.soakBaseline(later)).toEqual(
       expect.arrayContaining([
@@ -182,6 +186,7 @@ describe('the soak phase', () => {
         { measure: 'event:attempted_programmes', value: 2 },
         { measure: 'event:adequate_programmes', value: 1 },
         { measure: 'event:attempted', value: 2 },
+        { measure: 'routine:mean_available_memory_bytes', value: 2000 },
       ]),
     );
     expect(store.soakBaseline(later + SOAK_BASELINE_HOURS * SOAK_BASELINE_HOUR_MS)).toEqual([
