@@ -23,6 +23,7 @@ import {
   type SoakContentObservation,
   summarizeSoakContent,
 } from './soak-content';
+import { LOOP_HISTORY_LIMIT, LOOP_HISTORY_TTL_MS } from './soak-loop-history';
 import {
   CONFIRMATION_SOAK_REASON,
   EVENT_SOAK_REASON,
@@ -66,6 +67,119 @@ function sample(levels: number[], minute: number, step = 1): SoakContentObservat
 function record(observations: SoakContentObservation[]) {
   return observations.reduce<SoakContentEvidence | undefined>(observeSoakContent, undefined)!;
 }
+
+it('keeps a matching USA repeat across expiry and restart without confirming it from history', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-loop-history-'));
+  const file = join(dir, 'test.db');
+  let store = new Store(file);
+  const source = reorderChannelKey('http://dispatcharr:9191', undefined);
+  const streamId = 217330;
+  const save = (observation: SoakContentObservation, programme: string | null = null) => {
+    store.finishSoak(
+      streamId,
+      {
+        heldMs: 40_000,
+        drops: 0,
+        failedDials: 0,
+        unreachable: false,
+        stopped: false,
+        legs: [],
+        diagnostics: { contentContext: programme, videoCoverage: observation.coverage },
+        contentObservation: observation,
+      },
+      undefined,
+      'usa',
+      { contentSource: source },
+    );
+  };
+  const history = (minute: number) =>
+    store.soakLoopHistory(source, streamId, 'usa', null, BASE + minute * MINUTE);
+  try {
+    save(sample(repeat(ANIMATION, 8), 2));
+    save(sample(repeat(ANIMATION, 8), 8));
+    expect(history(8)).toMatchObject({ streak: 2, recurrences: 0 });
+    store.close();
+    store = new Store(file);
+
+    const differentClip = [38, 83, 128, 178, 228];
+    save(sample(repeat(differentClip, 8), 40));
+    expect(history(40)?.recurrences).toBe(0);
+    const shifted = [110, 160, 210, 20, 65];
+    const repeatAfterExpiry = sample(repeat(shifted, 8), 46);
+    save(repeatAfterExpiry);
+    save(repeatAfterExpiry);
+    save(sample(repeat(shifted, 8), 48));
+    expect(history(48)).toMatchObject({
+      observationId: repeatAfterExpiry.id,
+      recurrences: 1,
+      streak: 1,
+      nextDueAt: BASE + 51 * MINUTE,
+    });
+    expect(
+      store.soakResults([streamId], undefined, { now: BASE + 48 * MINUTE }).get(streamId)
+        ?.contentHealth?.state,
+    ).toBe('suspected');
+
+    save(sample(MOVING, 54));
+    save(sample(MOVING, 60));
+    expect(history(60)).toMatchObject({ cleanChecks: 2, streak: 0, nextDueAt: null });
+    expect(
+      store.soakLoopHistory(source, streamId, 'replacement', null, BASE + 60 * MINUTE),
+    ).toBeUndefined();
+    expect(
+      store.soakLoopHistory(source, streamId, 'usa', 'kickoff', BASE + 60 * MINUTE),
+    ).toBeUndefined();
+    expect(
+      store.soakLoopHistory(
+        source,
+        streamId,
+        'usa',
+        null,
+        BASE + 60 * MINUTE + LOOP_HISTORY_TTL_MS,
+      ),
+    ).toBeUndefined();
+    save(sample(MOVING, 66), 'kickoff');
+    expect(history(66)).toBeUndefined();
+  } finally {
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('evicts the oldest loop history across sources at the size limit', () => {
+  const store = new Store(':memory:');
+  const first = sample(repeat(ANIMATION, 8), 2);
+  const second = sample(repeat(ANIMATION, 8), 8);
+  try {
+    for (let streamId = 1; streamId <= LOOP_HISTORY_LIMIT + 1; streamId += 1) {
+      for (const observation of [first, second]) {
+        store.finishSoak(
+          streamId,
+          {
+            heldMs: 40_000,
+            drops: 0,
+            failedDials: 0,
+            unreachable: false,
+            stopped: false,
+            legs: [],
+            contentObservation: observation,
+          },
+          undefined,
+          'stream-hash',
+          { contentSource: streamId === 1 ? 'old-source' : 'current-source' },
+        );
+      }
+    }
+    expect(
+      store.soakLoopHistory('old-source', 1, 'stream-hash', null, second.endedAt),
+    ).toBeUndefined();
+    expect(
+      store.soakLoopHistory('current-source', 2, 'stream-hash', null, second.endedAt),
+    ).toMatchObject({ streak: 2 });
+  } finally {
+    store.close();
+  }
+});
 
 it('reports pending recovery separately from confirmed faults and verified clear samples', () => {
   const dir = mkdtempSync(join(tmpdir(), 'podium-soak-coverage-'));

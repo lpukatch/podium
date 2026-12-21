@@ -61,11 +61,23 @@ import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
 import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
 import {
+  SOAK_BASELINE_EVENT_LIMIT,
+  SOAK_BASELINE_HOUR_MS,
+  SOAK_BASELINE_HOURS,
+  type SoakBaseline,
+} from './soak-baseline';
+import {
   observeSoakContent,
   type SoakContentEvidence,
   type SoakContentSummary,
   summarizeSoakContent,
 } from './soak-content';
+import {
+  LOOP_HISTORY_LIMIT,
+  LOOP_HISTORY_TTL_MS,
+  observeLoopHistory,
+  type SoakLoopHistory,
+} from './soak-loop-history';
 import type { SoakVideoCoverage, SoakVisual } from './soak-visual';
 import type { Leg, StabilityRecord } from './stability';
 import type { TeamarrPenalty } from './teamarr-penalties';
@@ -737,6 +749,29 @@ CREATE TABLE IF NOT EXISTS soak_results (
     unreachable  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS soak_results_completed_at ON soak_results (completed_at);
+CREATE TABLE IF NOT EXISTS soak_baseline (
+    hour INTEGER NOT NULL,
+    measure TEXT NOT NULL,
+    value INTEGER NOT NULL,
+    PRIMARY KEY (hour, measure)
+);
+CREATE TABLE IF NOT EXISTS soak_baseline_programmes (
+    programme TEXT PRIMARY KEY,
+    last_eligible_hour INTEGER NOT NULL,
+    last_attempted_hour INTEGER NOT NULL,
+    last_adequate_hour INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS soak_baseline_programmes_hour ON soak_baseline_programmes (last_eligible_hour);
+CREATE TABLE IF NOT EXISTS soak_loop_history (
+    source TEXT NOT NULL,
+    stream_id INTEGER NOT NULL,
+    stream_hash TEXT NOT NULL,
+    programme TEXT,
+    observed_at INTEGER NOT NULL,
+    summary TEXT NOT NULL,
+    PRIMARY KEY (source, stream_id)
+);
+CREATE INDEX IF NOT EXISTS soak_loop_history_observed_at ON soak_loop_history (observed_at);
 CREATE TABLE IF NOT EXISTS scoped_content_evidence (
     source       TEXT NOT NULL,
     stream_id    INTEGER NOT NULL,
@@ -2350,6 +2385,9 @@ export class Store {
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM scoped_content_evidence WHERE observed_at < ?').run(now - 86_400_000);
+      this.sql('DELETE FROM soak_loop_history WHERE observed_at <= ?').run(
+        now - LOOP_HISTORY_TTL_MS,
+      );
       this.sql('DELETE FROM playback_reports WHERE last_seen_at < ?').run(now - 30 * 86_400_000);
       this.sql(
         'UPDATE playback_reports SET holding_sample = NULL, holding_sample_at = NULL WHERE holding_sample_at <= ?',
@@ -4787,6 +4825,87 @@ export class Store {
     ).run(channelKey, kind, until);
   }
 
+  recordSoakBaseline(at: number, baseline: SoakBaseline, source: string): void {
+    const hour = Math.floor(at / SOAK_BASELINE_HOUR_MS);
+    this.db
+      .transaction(() => {
+        this.sql('DELETE FROM soak_baseline WHERE hour <= ?').run(hour - SOAK_BASELINE_HOURS);
+        const add = this.sql(
+          `INSERT INTO soak_baseline (hour, measure, value) VALUES (?, ?, ?)
+         ON CONFLICT(hour, measure) DO UPDATE SET value = value + excluded.value`,
+        );
+        for (const [measure, value] of baseline.counts) add.run(hour, measure, value);
+        this.sql('DELETE FROM soak_baseline_programmes WHERE last_eligible_hour <= ?').run(
+          hour - SOAK_BASELINE_HOURS,
+        );
+        if (!baseline.programmes.size) return;
+        const markProgramme = this.sql(
+          `INSERT INTO soak_baseline_programmes VALUES (?, ?, ?, ?)
+           ON CONFLICT(programme) DO UPDATE SET
+             last_eligible_hour = MAX(last_eligible_hour, excluded.last_eligible_hour),
+             last_attempted_hour = MAX(last_attempted_hour, excluded.last_attempted_hour),
+             last_adequate_hour = MAX(last_adequate_hour, excluded.last_adequate_hour)
+           WHERE excluded.last_eligible_hour > last_eligible_hour
+              OR excluded.last_attempted_hour > last_attempted_hour
+              OR excluded.last_adequate_hour > last_adequate_hour`,
+        );
+        for (const [programme, stage] of baseline.programmes) {
+          const key = createHash('sha256')
+            .update(JSON.stringify([source, programme]))
+            .digest('hex');
+          markProgramme.run(
+            key,
+            hour,
+            stage === 'eligible' ? 0 : hour,
+            stage === 'adequate' ? hour : 0,
+          );
+        }
+        this.sql(
+          `DELETE FROM soak_baseline_programmes WHERE rowid IN (
+             SELECT rowid FROM soak_baseline_programmes
+             ORDER BY last_eligible_hour DESC, rowid DESC LIMIT -1 OFFSET ?
+           )`,
+        ).run(SOAK_BASELINE_EVENT_LIMIT);
+      })
+      .immediate();
+  }
+
+  soakBaseline(now: number): { measure: string; value: number }[] {
+    const earliest = Math.floor(now / SOAK_BASELINE_HOUR_MS) - SOAK_BASELINE_HOURS;
+    const rows = this.sql(
+      'SELECT measure, SUM(value) AS value FROM soak_baseline WHERE hour > ? GROUP BY measure',
+    ).all(earliest) as {
+      measure: string;
+      value: number;
+    }[];
+    const programmes = this.sql(
+      `SELECT COUNT(*) AS eligible, COUNT(CASE WHEN last_attempted_hour > ? THEN 1 END) AS attempted,
+        COUNT(CASE WHEN last_adequate_hour > ? THEN 1 END) AS adequate
+       FROM soak_baseline_programmes WHERE last_eligible_hour > ?`,
+    ).get(earliest, earliest, earliest) as Record<string, number>;
+    for (const [stage, value] of Object.entries(programmes)) {
+      rows.push({ measure: `event:${stage}_programmes`, value });
+    }
+    return rows;
+  }
+
+  soakLoopHistory(
+    source: string,
+    streamId: number,
+    streamHash: string,
+    programme: string | null,
+    now = Date.now(),
+  ): SoakLoopHistory | undefined {
+    const row = this.sql(
+      `SELECT summary FROM soak_loop_history
+       WHERE source = ? AND stream_id = ? AND stream_hash = ? AND programme IS ?
+         AND observed_at > ? AND observed_at <= ?`,
+    ).get(source, streamId, streamHash, programme, now - LOOP_HISTORY_TTL_MS, now) as
+      | { summary: string }
+      | undefined;
+    return row && (JSON.parse(row.summary) as SoakLoopHistory);
+  }
+
   /** Save the display summary for a soak that was allowed to finish. */
   recordSoakResult(streamId: number, result: SoakResult, streamHash?: string): void {
     this.db.transaction(() => this.saveSoakResult(streamId, result, streamHash)).immediate();
@@ -4836,6 +4955,37 @@ export class Store {
           this.sql(
             'UPDATE holding_screen_references SET last_matched_at = MAX(COALESCE(last_matched_at, 0), ?) WHERE id = ?',
           ).run(completedAt, holdingReferenceId);
+        }
+      }
+    }
+    if (contentSource && streamHash) {
+      const programme = result.diagnostics?.contentContext ?? null;
+      const at = observation?.endedAt ?? completedAt;
+      this.sql(
+        `DELETE FROM soak_loop_history WHERE source = ? AND stream_id = ? AND observed_at < ?
+         AND (stream_hash <> ? OR programme IS NOT ? OR observed_at <= ?)`,
+      ).run(contentSource, streamId, at, streamHash, programme, at - LOOP_HISTORY_TTL_MS);
+      if (
+        observation &&
+        content?.id === observation.id &&
+        content.endedAt === observation.endedAt &&
+        holdingReferenceId === undefined
+      ) {
+        const previous = this.soakLoopHistory(contentSource, streamId, streamHash, programme, at);
+        const history = observeLoopHistory(previous, observation, content);
+        if (history && history !== previous) {
+          this.sql(
+            `INSERT INTO soak_loop_history (source, stream_id, stream_hash, programme, observed_at, summary)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(source, stream_id) DO UPDATE SET stream_hash = excluded.stream_hash,
+               programme = excluded.programme, observed_at = excluded.observed_at, summary = excluded.summary
+             WHERE excluded.observed_at > soak_loop_history.observed_at`,
+          ).run(contentSource, streamId, streamHash, programme, at, JSON.stringify(history));
+          this.sql(
+            `DELETE FROM soak_loop_history WHERE rowid IN (
+               SELECT rowid FROM soak_loop_history ORDER BY observed_at DESC, rowid DESC LIMIT -1 OFFSET ?
+             )`,
+          ).run(LOOP_HISTORY_LIMIT);
         }
       }
     }
@@ -5596,6 +5746,9 @@ export class Store {
       // probing against a catalogue that no longer exists.
       this.sql('DELETE FROM soak_requests').run();
       this.sql('DELETE FROM soak_results').run();
+      this.sql('DELETE FROM soak_baseline').run();
+      this.sql('DELETE FROM soak_baseline_programmes').run();
+      this.sql('DELETE FROM soak_loop_history').run();
       // Keep the publication ledger so the worker can withdraw remote evidence.
       this.sql('DELETE FROM scoped_content_evidence').run();
       this.sql('DELETE FROM playback_reports').run();

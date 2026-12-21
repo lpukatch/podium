@@ -93,6 +93,47 @@ try {
         FROM holding_screen_references
       `)
       .get(since, now);
+    const hasBaseline = tableInfo.all('soak_baseline').length > 0;
+    const baseline = hasBaseline ? {} : null;
+    if (baseline) {
+      const lastHour = Math.floor(now / 3_600_000);
+      const measures = db.prepare(`
+        SELECT measure, SUM(value) AS value FROM soak_baseline
+        WHERE hour > ? AND hour <= ? GROUP BY measure
+      `).all(lastHour - lookbackHours, lastHour);
+      for (const { measure, value } of measures) {
+        const [work, stat] = measure.split(':');
+        (baseline[work] ??= {})[stat] = value;
+      }
+      if (tableInfo.all('soak_baseline_programmes').length > 0) {
+        const first = lastHour - lookbackHours;
+        Object.assign(baseline.event ??= {}, db.prepare(`
+          SELECT COUNT(*) AS eligible_programmes,
+            COUNT(CASE WHEN last_attempted_hour > ? THEN 1 END) AS attempted_programmes,
+            COUNT(CASE WHEN last_adequate_hour > ? THEN 1 END) AS adequate_programmes
+          FROM soak_baseline_programmes WHERE last_eligible_hour > ? AND last_eligible_hour <= ?
+        `).get(first, first, first, lastHour));
+      }
+      for (const counts of Object.values(baseline)) {
+        const buckets = Object.entries(counts)
+          .filter(([key]) => key.startsWith('delay_le_'))
+          .map(([key, count]) => [Number(key.slice(9)), count])
+          .sort(([a], [b]) => a - b);
+        const started = buckets.reduce((sum, [, count]) => sum + count, counts.delay_overflow ?? 0);
+        const percentile = (p) => {
+          if (!started) return null;
+          let remaining = Math.ceil(started * p);
+          for (const [seconds, count] of buckets) {
+            remaining -= count;
+            if (remaining <= 0) return seconds;
+          }
+          return '>3600';
+        };
+        counts.queueDelayMedianUpperSeconds = percentile(0.5);
+        counts.queueDelayP95UpperSeconds = percentile(0.95);
+        counts.connectionSeconds = (counts.connection_ms ?? 0) / 1000;
+      }
+    }
     console.log(
       JSON.stringify(
         {
@@ -101,6 +142,7 @@ try {
           latestSoakResults,
           retainedContentEvidence,
           holdingScreens,
+          baseline,
         },
         null,
         2,

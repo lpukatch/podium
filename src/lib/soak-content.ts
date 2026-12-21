@@ -69,6 +69,12 @@ function matching(a: Candidate, b: Candidate): boolean {
     return similarSoakFrames(a.signature, b.signature);
   }
   if (a.kind !== 'loop' || b.kind !== 'loop') return false;
+  return matchingSoakLoops(a, b);
+}
+
+type LoopCandidate = NonNullable<SoakVisualCandidates['loop']>;
+
+export function matchingSoakLoops(a: LoopCandidate, b: LoopCandidate): boolean {
   if (Math.abs(a.periodSeconds - b.periodSeconds) > 1.5) return false;
   if (Math.abs(a.cycle.length - b.cycle.length) > 1) return false;
 
