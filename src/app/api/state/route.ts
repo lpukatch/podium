@@ -40,7 +40,7 @@ export async function GET(request: Request) {
     // without their re-check state, not a reason to fail the page that is the
     // only way to fix it.
     let marks: RefreshMarks = NO_MARKS;
-    let pauses = new Map<number, number>();
+    let pauses = new Map<number, number | null>();
     let store: Store | null = null;
     try {
       store = new Store(loadConfig().dbPath);
@@ -103,6 +103,7 @@ export async function GET(request: Request) {
           // without video.
           radio: channel.isRadio === true,
           assigned: channel.streams.length,
+          paused: pauses.has(channel.id),
           pausedUntil: pauses.get(channel.id) ?? null,
           matched: hits.length,
           aliases: rule?.aliases ?? [],

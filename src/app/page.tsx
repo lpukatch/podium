@@ -79,6 +79,7 @@ interface ChannelRow {
   name: string;
   tvgId: string;
   assigned: number;
+  paused?: boolean;
   pausedUntil?: number | null;
   matched: number;
   aliases: string[];
@@ -2683,11 +2684,12 @@ export default function Page() {
             <ChannelPause
               key={channel.id}
               channelId={channel.id}
+              paused={channel.paused ?? false}
               pausedUntil={channel.pausedUntil ?? null}
               buttonClass={btn}
-              onChange={(pausedUntil) => {
+              onChange={(paused, pausedUntil) => {
                 const update = (row: ChannelRow) =>
-                  row.id === channel.id ? { ...row, pausedUntil } : row;
+                  row.id === channel.id ? { ...row, paused, pausedUntil } : row;
                 setGroups((current) =>
                   current.map((owner) => ({ ...owner, rows: owner.rows.map(update) })),
                 );

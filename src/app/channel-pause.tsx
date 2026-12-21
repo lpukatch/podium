@@ -1,27 +1,44 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { MAX_CHANNEL_PAUSE_MINUTES } from '@/lib/channel-pause';
+
+const units = { minutes: 1, hours: 60, days: 1440 };
+type Unit = keyof typeof units;
 
 export function ChannelPause({
   channelId,
+  paused,
   pausedUntil,
   onChange,
   buttonClass,
 }: {
   channelId: number;
+  paused: boolean;
   pausedUntil: number | null;
-  onChange: (pausedUntil: number | null) => void;
+  onChange: (paused: boolean, pausedUntil: number | null) => void;
   buttonClass: string;
 }) {
-  const [minutes, setMinutes] = useState('30');
+  const [timed, setTimed] = useState(false);
+  const [duration, setDuration] = useState('1');
+  const [unit, setUnit] = useState<Unit>('hours');
   const [expired, setExpired] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const until = pausedUntil !== expired ? pausedUntil : null;
+  const isPaused = paused && (pausedUntil === null || pausedUntil !== expired);
 
   useEffect(() => {
     if (pausedUntil === null) return;
-    const timer = setTimeout(() => setExpired(pausedUntil), Math.max(0, pausedUntil - Date.now()));
+    let timer: ReturnType<typeof setTimeout>;
+    function schedule(until: number) {
+      const remaining = until - Date.now();
+      // Browser timers cannot represent a whole 30-day delay at once.
+      timer = setTimeout(
+        () => (until <= Date.now() ? setExpired(until) : schedule(until)),
+        Math.min(Math.max(0, remaining), 2_147_483_647),
+      );
+    }
+    schedule(pausedUntil);
     return () => clearTimeout(timer);
   }, [pausedUntil]);
 
@@ -35,7 +52,7 @@ export function ChannelPause({
           ? {}
           : {
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ minutes: Number(minutes) }),
+              body: JSON.stringify(timed ? { minutes: Number(duration) * units[unit] } : {}),
             }),
       });
       const result = await response.json();
@@ -43,7 +60,8 @@ export function ChannelPause({
         setError(result.error ?? 'Could not update the channel pause. Try again.');
         return;
       }
-      onChange(result.pausedUntil);
+      setTimed(false);
+      onChange(result.paused, result.pausedUntil);
     } catch {
       setError('Could not update the channel pause. Try again.');
     } finally {
@@ -53,7 +71,7 @@ export function ChannelPause({
 
   return (
     <section aria-label="Automatic channel processing" className="mb-4 text-sm">
-      {until === null ? (
+      {!isPaused ? (
         <form
           className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
@@ -66,26 +84,56 @@ export function ChannelPause({
           </button>
           <label className="flex items-center gap-2">
             <input
-              aria-label="Pause duration in minutes"
-              className="w-20 rounded-md border border-[var(--color-line)] px-2 py-1 tabular-nums"
-              type="number"
-              min={1}
-              max={1440}
-              required
-              value={minutes}
+              type="checkbox"
+              checked={timed}
               disabled={busy}
-              onChange={(event) => setMinutes(event.target.value)}
+              onChange={(event) => setTimed(event.target.checked)}
             />
-            minutes
+            Resume automatically
           </label>
+          {timed && (
+            <div className="flex items-center gap-2">
+              <input
+                aria-label="Pause duration"
+                className="w-20 rounded-md border border-[var(--color-line)] px-2 py-1 tabular-nums"
+                type="number"
+                min={1}
+                max={MAX_CHANNEL_PAUSE_MINUTES / units[unit]}
+                required
+                value={duration}
+                disabled={busy}
+                onChange={(event) => setDuration(event.target.value)}
+              />
+              <select
+                aria-label="Pause duration unit"
+                className="rounded-md border border-[var(--color-line)] px-2 py-1"
+                value={unit}
+                disabled={busy}
+                onChange={(event) => setUnit(event.target.value as Unit)}
+              >
+                <option value="minutes">Minutes</option>
+                <option value="hours">Hours</option>
+                <option value="days">Days</option>
+              </select>
+            </div>
+          )}
         </form>
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <p role="status">
-            Worker paused until{' '}
-            <time dateTime={new Date(until).toISOString()}>
-              {new Date(until).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}
-            </time>
+            {pausedUntil === null ? (
+              'Worker paused until you resume it.'
+            ) : (
+              <>
+                Worker paused until{' '}
+                <time dateTime={new Date(pausedUntil).toISOString()}>
+                  {new Date(pausedUntil).toLocaleString([], {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                  })}
+                </time>
+              </>
+            )}
           </p>
           <button
             type="button"
@@ -98,7 +146,7 @@ export function ChannelPause({
         </div>
       )}
       <p className="mt-1 text-[var(--color-muted)]">
-        Pause automatic checks and stream changes while you edit this channel.
+        Pause automatic checks and stream changes until you resume this channel or the timer ends.
       </p>
       {error && (
         <p role="alert" className="mt-1 text-[var(--color-bad)]">

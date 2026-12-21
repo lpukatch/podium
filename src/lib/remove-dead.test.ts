@@ -635,10 +635,10 @@ describe('mirroring the write to the webhook', () => {
     };
 
     // This plan was already built when the operator paused the channel.
-    store.setChannelPause(channel.id, Date.now() + 60_000);
+    store.setChannelPause(channel.id, null);
     expect((await write(runner, planned)).writes).toEqual([]);
     expect(sent).toEqual([]);
-    store.setChannelPause(channel.id, null);
+    store.clearChannelPause(channel.id);
 
     const { counters } = await write(runner, planned);
     expect(counters.assigned).toBe(1);

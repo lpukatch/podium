@@ -354,6 +354,13 @@ describe('the planner against a mark', () => {
 
       clock.mockReturnValue(until);
       expect(plan(runner, rules).jobs.map((job) => job.streamId)).toContain(10);
+
+      store.setChannelPause(1, null);
+      const manual = plan(runner, rules);
+      expect(manual.jobs.map((job) => job.streamId)).toEqual([20]);
+      expect(manual.nextEligibleAt).toBeNull();
+      store.clearChannelPause(1);
+      expect(plan(runner, rules).jobs.map((job) => job.streamId)).toContain(10);
     } finally {
       clock.mockRestore();
     }
