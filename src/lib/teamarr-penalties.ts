@@ -172,7 +172,7 @@ export async function reconcileTeamarrPenalties(
         ...(installed && { installedAt: at, nextCheckAt: at + SOAK_CONTENT_RETRY_MS }),
       });
     };
-    const adds: TeamarrPenalty[] = [];
+    const candidates: TeamarrPenalty[] = [];
     const removes = new Map<TeamarrRuleRow, TeamarrPenalty>();
     for (const penalty of pending) {
       const marked = before.filter((row) => row.value.includes(`<${penalty.marker}>`));
@@ -211,9 +211,11 @@ export async function reconcileTeamarrPenalties(
         (!checkedRules || sameRuleSet(checkedRules, before)) &&
         allowAdd?.(penalty, now)
       ) {
-        adds.push(penalty);
+        candidates.push(penalty);
       }
     }
+    // A failed addition check must not block cleanup. Re-audit additions against the new rules.
+    const adds = removes.size ? [] : candidates;
     if (!adds.length && !removes.size) return;
     const after = [...before.filter((row) => !removes.has(row)), ...adds.map(({ rule }) => rule)];
     const result = await replaceTeamarrRules(client, before, after, {
