@@ -324,6 +324,11 @@ CREATE TABLE IF NOT EXISTS channel_order_locks (
   expires_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS channel_pauses (
+    channel_id INTEGER PRIMARY KEY,
+    paused_until INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS stream_stats_locks (
   source     TEXT    NOT NULL,
   stream_id  INTEGER NOT NULL,
@@ -2381,6 +2386,7 @@ export class Store {
       this.sql('DELETE FROM reorder_history WHERE written_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM primary_retention WHERE updated_at < ?').run(now - REORDER_HISTORY_MS);
       this.sql('DELETE FROM channel_order_locks WHERE expires_at <= ?').run(now);
+      this.sql('DELETE FROM channel_pauses WHERE paused_until <= ?').run(now);
       this.sql('DELETE FROM stream_stats_locks WHERE expires_at <= ?').run(now);
       this.sql('DELETE FROM probe_cache WHERE probed_at < ?').run(now - 30 * 86_400_000);
       this.sql('DELETE FROM soak_results WHERE completed_at < ?').run(now - 30 * 86_400_000);
@@ -5406,6 +5412,31 @@ export class Store {
        VALUES (?, (SELECT COALESCE(MAX(revision), 0) + 1 FROM catalogue_order_updates), ?)
        ON CONFLICT(channel_id) DO UPDATE SET revision = excluded.revision, streams = excluded.streams`,
     ).run(channelId, JSON.stringify(streams));
+  }
+
+  channelPauses(now = Date.now()): Map<number, number> {
+    const rows = this.sql(
+      'SELECT channel_id, paused_until FROM channel_pauses WHERE paused_until > ? ORDER BY channel_id',
+    ).all(now) as { channel_id: number; paused_until: number }[];
+    return new Map(rows.map((row) => [row.channel_id, row.paused_until]));
+  }
+
+  channelPausedUntil(channelId: number, now = Date.now()): number | null {
+    const row = this.sql(
+      'SELECT paused_until FROM channel_pauses WHERE channel_id = ? AND paused_until > ?',
+    ).get(channelId, now) as { paused_until: number } | undefined;
+    return row?.paused_until ?? null;
+  }
+
+  setChannelPause(channelId: number, pausedUntil: number | null): void {
+    if (pausedUntil === null) {
+      this.sql('DELETE FROM channel_pauses WHERE channel_id = ?').run(channelId);
+    } else {
+      this.sql(
+        `INSERT INTO channel_pauses (channel_id, paused_until) VALUES (?, ?)
+         ON CONFLICT(channel_id) DO UPDATE SET paused_until = excluded.paused_until`,
+      ).run(channelId, pausedUntil);
+    }
   }
 
   /** Serialize the live read, upstream write, and local record for a channel. */

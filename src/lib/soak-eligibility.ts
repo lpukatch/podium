@@ -32,6 +32,7 @@ export function soakEligibility(
   epgRows: Parameters<typeof currentProgrammes>[0],
   now: Date,
   gridExpiresAt: number | null,
+  pauses?: ReadonlyMap<number, number>,
 ) {
   const programmes = currentProgrammes(epgRows, now);
   const upcoming = nextProgrammeStarts(epgRows, now);
@@ -44,11 +45,14 @@ export function soakEligibility(
     if (policy.mode === NEVER || (channel.hidden_from_output && policy.mode !== AFTER_EPG_START))
       continue;
 
+    const pausedUntil = pauses?.get(channel.id);
     const programme = programmes.get(channel.tvgId);
     let context: SoakContext | SoakHold = programme?.isLive
       ? { content: eventContentContext(programme), end: programme.end.getTime() }
       : linear;
-    if (policy.mode === AFTER_EPG_START) {
+    if (pausedUntil !== undefined) {
+      context = { reason: 'channel paused', retryAt: pausedUntil };
+    } else if (policy.mode === AFTER_EPG_START) {
       const verdict = eligibility.allows(
         channel.groupId,
         channel.tvgId,
@@ -96,6 +100,8 @@ export function soakEligibility(
     upcoming,
     channel: (id: number) => byChannel.get(id) ?? linear,
     request(row: StoredSoakRequest) {
+      const pausedUntil = row.channelId === null ? undefined : pauses?.get(row.channelId);
+      if (pausedUntil !== undefined) return { reason: 'channel paused', retryAt: pausedUntil };
       // A channel request or playback report must wait for that channel.
       // A stream request or catalogue sweep can use any eligible attachment.
       const scoped = row.source === 'manual' || row.source === 'diagnostic';
