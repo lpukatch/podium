@@ -1647,15 +1647,36 @@ more than it sounds: a declined push leaves Teamarr byte-identical, so without
 the record there is no way to tell a scheduled sync that ran and chose not to act
 from one that never ran at all.
 
-### Cleaning up temporary Teamarr rules
+### Temporary Teamarr penalties
 
-The content preview does not install penalties. Podium stores a unique rule
-marker for each penalty it manages. The worker retries cleanup after restarts
-and outages, even when the quality sync schedule is off. Teamarr does not expire
-these rules on its own. An outage can leave a rule in place past its expiry.
+The content preview does not install penalties. Automatic penalties are off by
+default. Keep them off until production validation is approved. To configure
+them, use Apply temporary content penalties under Settings → Teamarr. The
+defaults are −9999 points for a loop or freeze and a 30-minute lifetime.
+Podium queues a new check after five minutes. Two adequate clean observations
+remove the penalty. Only fresh confirmation extends the lifetime.
+
+Podium requires one confirmed stream identity in one verified Teamarr channel.
+The stream must be first, with no viewers reported. The proposed scores must
+favor one recently measured, playable replacement. Podium skips event-scoped faults, shared streams,
+ambiguous names, and lineups it cannot verify. A live pin, a stream cap, scoped
+rules, or priority bands can also block automatic penalties. Podium does not
+change those settings or force Teamarr to reorder.
+
+Open Temporary Teamarr penalties in Quality to see the rule, evidence, expiry,
+and affected channel. Podium reports rule installation, Teamarr rescoring, and
+the observed first stream in Dispatcharr separately. Recheck queues a paced
+sample. Remove and Clear all Podium penalties prevent the same observation from
+recreating a rule. Exempt keeps that stream identity out of automation until you
+remove the exemption.
+
+Podium records a unique marker for each rule it owns. The worker retries cleanup
+after restarts and outages, even when the quality sync schedule is off. Teamarr
+does not expire these rules on its own. An outage can leave a rule in place past
+its expiry.
 
 If Quality shows an overdue removal or an ownership conflict, find the marker
-under Temporary Teamarr rule status. On the original Teamarr instance, open the
+under Temporary Teamarr penalties. On the original Teamarr instance, open the
 global stream-ordering rules. If exactly one rule matches the marker, regex,
 and score shown in Quality, remove that rule and save. Leave user rules
 and the live pin and stream limit as they are. If the marker is missing,

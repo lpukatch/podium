@@ -486,6 +486,21 @@ CREATE TABLE IF NOT EXISTS teamarr_penalties (
   PRIMARY KEY (target, stream_id)
 );
 
+CREATE TABLE IF NOT EXISTS teamarr_penalty_controls (
+  target TEXT NOT NULL,
+  stream_id INTEGER NOT NULL,
+  stream_hash TEXT NOT NULL,
+  suppressed_at INTEGER NOT NULL,
+  exempt INTEGER NOT NULL,
+  PRIMARY KEY (target, stream_id, stream_hash)
+);
+
+CREATE TABLE IF NOT EXISTS teamarr_penalty_audit (
+  target TEXT PRIMARY KEY,
+  checked_at INTEGER NOT NULL,
+  status TEXT NOT NULL
+);
+
 -- What the last push to Teamarr did, including the ones that declined to write.
 --
 -- One row, overwritten. A refusal is the interesting case and the one with no
@@ -3650,6 +3665,60 @@ export class Store {
       `UPDATE teamarr_penalties SET record = ? WHERE target = ? AND stream_id = ?
        AND json_extract(record, '$.marker') = ?`,
     ).run(JSON.stringify(penalty), penalty.target, penalty.stream.id, penalty.marker);
+  }
+
+  teamarrPenaltyControl(penalty: Pick<TeamarrPenalty, 'target' | 'stream'>) {
+    return this.sql(
+      `SELECT suppressed_at AS suppressedAt, exempt FROM teamarr_penalty_controls
+       WHERE target = ? AND stream_id = ? AND stream_hash = ?`,
+    ).get(penalty.target, penalty.stream.id, penalty.stream.streamHash) as
+      | { suppressedAt: number; exempt: number }
+      | undefined;
+  }
+
+  suppressTeamarrPenalties(rows: TeamarrPenalty[], action: 'remove' | 'exempt' | 'unexempt'): void {
+    this.db
+      .transaction(() => {
+        const now = Date.now();
+        const write = this.sql(
+          `INSERT INTO teamarr_penalty_controls (target, stream_id, stream_hash, suppressed_at, exempt)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(target, stream_id, stream_hash) DO UPDATE SET suppressed_at = excluded.suppressed_at,
+         exempt = CASE WHEN ? = 'remove' THEN teamarr_penalty_controls.exempt ELSE excluded.exempt END`,
+        );
+        for (const row of rows) {
+          write.run(
+            row.target,
+            row.stream.id,
+            row.stream.streamHash,
+            now,
+            Number(action === 'exempt'),
+            action,
+          );
+        }
+      })
+      .immediate();
+  }
+
+  recentScopedContentIds(source: string, since: number): number[] {
+    const rows = this.sql(
+      `SELECT stream_id FROM scoped_content_evidence WHERE source = ? AND observed_at > ?
+       AND (json_extract(evidence, '$.loop.confirmed') = 1 OR json_extract(evidence, '$.freeze.confirmed') = 1)`,
+    ).all(source, since) as { stream_id: number }[];
+    return rows.map(({ stream_id }) => stream_id);
+  }
+
+  saveTeamarrPenaltyAudit(target: string, status: string): void {
+    this.sql(
+      `INSERT INTO teamarr_penalty_audit (target, checked_at, status) VALUES (?, ?, ?)
+       ON CONFLICT(target) DO UPDATE SET checked_at = excluded.checked_at, status = excluded.status`,
+    ).run(target, Date.now(), status);
+  }
+
+  teamarrPenaltyAudit(target: string) {
+    return this.sql(
+      'SELECT checked_at AS checkedAt, status FROM teamarr_penalty_audit WHERE target = ?',
+    ).get(target) as { checkedAt: number; status: string } | undefined;
   }
 
   saveTeamarrRules(rules: unknown, generated?: unknown): void {

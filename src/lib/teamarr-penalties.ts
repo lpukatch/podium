@@ -1,17 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import { normaliseBaseUrl } from './base-url';
 import type { Snapshot } from './server/state';
+import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import type { Store } from './store';
 import { TeamarrClient, type TeamarrRuleRow } from './teamarr-client';
 import { exactNameRule, literalRegex } from './teamarr-penalty-preview';
-import { replaceTeamarrRules, sameRule, type TeamarrRuleClient } from './teamarr-rule-write';
+import {
+  replaceTeamarrRules,
+  sameRule,
+  sameRuleSet,
+  type TeamarrRuleClient,
+} from './teamarr-rule-write';
 
 export interface TeamarrPenalty {
   target: string;
   source: string;
   stream: { id: number; providerId: number; streamHash: string; name: string };
   scope: { kind: 'global'; channelIds: number[]; programme: string | null };
-  evidence: { observationId: string; observedAt: number; kind: 'loop' | 'freeze' };
+  evidence: {
+    observationId: string;
+    observedAt: number;
+    kind: 'loop' | 'freeze';
+    scopeKey?: string;
+  };
   createdAt: number;
   expiresAt: number;
   marker: string;
@@ -19,6 +30,16 @@ export interface TeamarrPenalty {
   state: 'queued' | 'adding' | 'active' | 'removing' | 'removed' | 'conflict';
   updatedAt: number;
   detail?: string;
+  expected?: {
+    channelId: number;
+    channelName: string;
+    streamIds: number[];
+    first: number;
+  };
+  installedAt?: number;
+  nextCheckAt?: number;
+  teamarrRescoredAt?: number;
+  orderVerifiedAt?: number;
 }
 
 const penaltyPrefix = /^\(\?P<podium_penalty_[a-f0-9]{32}>\)/;
@@ -30,8 +51,12 @@ export function isMarkedTeamarrPenalty(rule: { value?: unknown }): boolean {
 /** Queue an intent; only a separate, freshly authorized reconciliation can add it. */
 export function queueTeamarrPenalty(
   store: Pick<Store, 'queueTeamarrPenalty'>,
-  input: Pick<TeamarrPenalty, 'target' | 'source' | 'stream' | 'scope' | 'evidence' | 'expiresAt'>,
+  input: Pick<
+    TeamarrPenalty,
+    'target' | 'source' | 'stream' | 'scope' | 'evidence' | 'expiresAt' | 'expected'
+  >,
   now = Date.now(),
+  points?: number,
 ): boolean {
   if (
     !input.stream.name.trim() ||
@@ -53,7 +78,7 @@ export function queueTeamarrPenalty(
     state: 'queued',
     marker,
     // An empty named group preserves exact-name matching and survives a Teamarr round-trip.
-    rule: { ...exact, value: `(?P<${marker}>)${exact.value}` },
+    rule: { ...exact, points: points ?? exact.points, value: `(?P<${marker}>)${exact.value}` },
   });
 }
 
@@ -102,14 +127,19 @@ export async function reconcileTeamarrPenalties(
     catalogue,
     shouldAbort,
     allowAdd,
+    checkedRules,
+    readBeforeAdd,
+    shouldRemove,
     client = new TeamarrClient(url),
   }: {
     target: string;
     source: string;
     catalogue: Snapshot | null;
     shouldAbort?: () => boolean;
-    /** Future automation must authorize each add immediately before the write. */
     allowAdd?: (penalty: TeamarrPenalty, now: number) => boolean;
+    checkedRules?: TeamarrRuleRow[];
+    readBeforeAdd?: () => Promise<TeamarrRuleRow[] | null>;
+    shouldRemove?: (penalty: TeamarrPenalty) => boolean;
     client?: TeamarrRuleClient;
   },
 ) {
@@ -124,8 +154,24 @@ export async function reconcileTeamarrPenalties(
     const before = await client.rules();
     if (!lock.current() || shouldAbort?.()) return;
     const now = Date.now();
-    const update = (penalty: TeamarrPenalty, state: TeamarrPenalty['state'], detail?: string) =>
-      store.saveTeamarrPenalty({ ...penalty, state, detail, updatedAt: Date.now() });
+    const current = (penalty: TeamarrPenalty) => store.teamarrPenaltyControl(penalty);
+    const suppressed = (penalty: TeamarrPenalty) => {
+      const control = current(penalty);
+      return Boolean(
+        control && (control.exempt || control.suppressedAt >= penalty.evidence.observedAt),
+      );
+    };
+    const update = (penalty: TeamarrPenalty, state: TeamarrPenalty['state'], detail?: string) => {
+      const at = Date.now();
+      const installed = state === 'active' && !penalty.installedAt;
+      store.saveTeamarrPenalty({
+        ...penalty,
+        state,
+        detail,
+        updatedAt: at,
+        ...(installed && { installedAt: at, nextCheckAt: at + SOAK_CONTENT_RETRY_MS }),
+      });
+    };
     const adds: TeamarrPenalty[] = [];
     const removes = new Map<TeamarrRuleRow, TeamarrPenalty>();
     for (const penalty of pending) {
@@ -145,6 +191,8 @@ export async function reconcileTeamarrPenalties(
       const remove =
         penalty.state === 'removing' ||
         penalty.expiresAt <= now ||
+        suppressed(penalty) ||
+        shouldRemove?.(penalty) ||
         orphaned(penalty, source, catalogue);
       if (owned) {
         if (remove || unmarked) removes.set(owned, penalty);
@@ -160,6 +208,7 @@ export async function reconcileTeamarrPenalties(
       } else if (
         catalogue &&
         catalogue.fetchedAt >= penalty.createdAt &&
+        (!checkedRules || sameRuleSet(checkedRules, before)) &&
         allowAdd?.(penalty, now)
       ) {
         adds.push(penalty);
@@ -168,12 +217,15 @@ export async function reconcileTeamarrPenalties(
     if (!adds.length && !removes.size) return;
     const after = [...before.filter((row) => !removes.has(row)), ...adds.map(({ rule }) => rule)];
     const result = await replaceTeamarrRules(client, before, after, {
+      ...(adds.length > 0 && { readBefore: readBeforeAdd }),
       canWrite: () => {
         const at = Date.now();
         return (
           lock.current() &&
           !shouldAbort?.() &&
-          adds.every((penalty) => penalty.expiresAt > at && allowAdd?.(penalty, at))
+          adds.every(
+            (penalty) => penalty.expiresAt > at && !suppressed(penalty) && allowAdd?.(penalty, at),
+          )
         );
       },
       beforePut: () => {

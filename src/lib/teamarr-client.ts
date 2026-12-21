@@ -26,6 +26,16 @@ const CHANNELS_PATH = '/api/v1/channels/managed';
 /** How long a call may hang before it is treated as a failure. */
 const TIMEOUT_MS = 15_000;
 
+/** Only the diagnosis is suitable for persisting in an unattended audit. */
+export class TeamarrApiError extends Error {
+  constructor(
+    message: string,
+    readonly diagnosis: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface TeamarrRuleRow {
   type: string;
   value: string;
@@ -56,6 +66,14 @@ export interface ChannelStreamRow {
   matchType: string | null;
   /** Whether Teamarr's own stats cache holds a reading for this stream. */
   hasStats: boolean;
+  ordering?: {
+    name: string;
+    scope: string;
+    priority: number;
+    expectedPriority: number;
+    points: number;
+    matchedValues: string[];
+  };
 }
 
 /**
@@ -232,7 +250,10 @@ export class TeamarrClient {
       } catch {
         detail = 'the response was not JSON';
       }
-      throw new Error(`Teamarr ${method} ${response.status}: ${detail}`);
+      throw new TeamarrApiError(
+        `Teamarr ${method} ${response.status}: ${detail}`,
+        `Teamarr returned HTTP ${response.status}.`,
+      );
     }
 
     if (!text) return null;
@@ -250,21 +271,46 @@ export class TeamarrClient {
 
   /** The rule set Teamarr is running right now. */
   async rules(): Promise<TeamarrRuleRow[]> {
-    const body = (await this.call('GET', RULES_PATH)) as { rules?: unknown };
+    return (await this.orderingSettings()).rules;
+  }
+
+  async orderingSettings() {
+    const body = (await this.call('GET', RULES_PATH)) as {
+      rules?: unknown;
+      pin_top_stream_while_live?: unknown;
+      max_streams_per_channel?: unknown;
+    };
     const rules = body?.rules;
     if (!Array.isArray(rules)) {
-      throw new Error(`${this.base} answered with JSON, but no rules array — is this Teamarr?`);
+      throw new TeamarrApiError(
+        `${this.base} answered with JSON, but no rules array — is this Teamarr?`,
+        'Teamarr did not return a rules array.',
+      );
     }
     if (
       !rules.every(
         (rule) => rule && typeof rule.type === 'string' && typeof rule.value === 'string',
       )
     ) {
-      throw new Error(
+      throw new TeamarrApiError(
         'Teamarr returned a malformed rule; refusing to replace an incomplete ruleset',
+        'Teamarr returned a malformed rule.',
       );
     }
-    return rules as TeamarrRuleRow[];
+    return {
+      rules: rules as TeamarrRuleRow[],
+      livePin: body.pin_top_stream_while_live,
+      streamCap: body.max_streams_per_channel,
+    };
+  }
+
+  async hasNoScopedRules(): Promise<boolean> {
+    const scopes = await this.call('GET', `${RULES_PATH}/scopes`);
+    if (!Array.isArray(scopes)) {
+      const message = 'Teamarr did not return a scoped rules array.';
+      throw new TeamarrApiError(message, message);
+    }
+    return scopes.length === 0;
   }
 
   /**
@@ -290,19 +336,27 @@ export class TeamarrClient {
    * Dispatcharr gave it; Teamarr knows the same channel by its own, and every
    * per-channel call below takes Teamarr's.
    */
-  async managedChannels(): Promise<ManagedChannelRow[]> {
+  async managedChannels(requireLinked = false): Promise<ManagedChannelRow[]> {
     const body = (await this.call('GET', CHANNELS_PATH)) as { channels?: unknown };
     const rows = body?.channels;
     if (!Array.isArray(rows)) {
-      throw new Error(`${this.base} answered with JSON, but no channels array — is this Teamarr?`);
+      throw new TeamarrApiError(
+        `${this.base} answered with JSON, but no channels array — is this Teamarr?`,
+        'Teamarr did not return a managed channel array.',
+      );
     }
     const managed: ManagedChannelRow[] = [];
     for (const row of rows) {
-      const record = row as { id?: unknown; dispatcharr_channel_id?: unknown };
-      if (typeof record.id !== 'number') continue;
+      const record = row as { id?: unknown; dispatcharr_channel_id?: unknown } | null;
       // A channel Teamarr has created but not yet synced carries no Dispatcharr
       // id, so there is nothing on Podium's side to attach its streams to.
-      if (typeof record.dispatcharr_channel_id !== 'number') continue;
+      if (typeof record?.id !== 'number' || typeof record.dispatcharr_channel_id !== 'number') {
+        if (requireLinked) {
+          const message = 'Teamarr returned a channel without a Dispatcharr identity.';
+          throw new TeamarrApiError(message, message);
+        }
+        continue;
+      }
       managed.push({ id: record.id, dispatcharrChannelId: record.dispatcharr_channel_id });
     }
     return managed;
@@ -328,12 +382,15 @@ export class TeamarrClient {
    * channel with no bulk form. `teamarr-match.ts` owns how many of these to
    * make.
    */
-  async channelStreams(channelId: number): Promise<ChannelStreamRow[]> {
+  async channelStreams(channelId: number, requireComplete = false): Promise<ChannelStreamRow[]> {
     const body = (await this.call('GET', `${CHANNELS_PATH}/${channelId}/streams`)) as {
       streams?: unknown;
     };
     const rows = body?.streams;
-    if (!Array.isArray(rows)) return [];
+    if (!Array.isArray(rows)) {
+      if (requireComplete) throw new Error('Teamarr did not return a stream lineup.');
+      return [];
+    }
     const streams: ChannelStreamRow[] = [];
     for (const row of rows) {
       const record = row as {
@@ -341,8 +398,42 @@ export class TeamarrClient {
         match_method?: unknown;
         match_type?: unknown;
         stream_stats?: unknown;
+        stream_name?: unknown;
+        sorting_scope?: unknown;
+        priority?: unknown;
+        expected_priority?: unknown;
+        matched_rules?: { mode?: unknown; points?: unknown; value?: unknown }[];
       };
-      if (typeof record.dispatcharr_stream_id !== 'number') continue;
+      if (typeof record.dispatcharr_stream_id !== 'number') {
+        if (requireComplete)
+          throw new Error('Teamarr returned a stream without a Dispatcharr identity.');
+        continue;
+      }
+      const matches = record.matched_rules;
+      const ordering =
+        typeof record.stream_name === 'string' &&
+        typeof record.sorting_scope === 'string' &&
+        typeof record.priority === 'number' &&
+        typeof record.expected_priority === 'number' &&
+        Array.isArray(matches) &&
+        matches.every(
+          (match) =>
+            match &&
+            typeof match.value === 'string' &&
+            (match.mode !== 'score' || typeof match.points === 'number'),
+        )
+          ? {
+              name: record.stream_name,
+              scope: record.sorting_scope,
+              priority: record.priority,
+              expectedPriority: record.expected_priority,
+              points: matches.reduce(
+                (sum, match) => sum + (match.mode === 'score' ? Number(match.points) : 0),
+                0,
+              ),
+              matchedValues: matches.map((match) => String(match.value)),
+            }
+          : undefined;
       streams.push({
         dispatcharrStreamId: record.dispatcharr_stream_id,
         matchMethod: typeof record.match_method === 'string' ? record.match_method : null,
@@ -350,6 +441,7 @@ export class TeamarrClient {
         hasStats:
           Boolean(record.stream_stats) &&
           Object.keys(record.stream_stats as Record<string, unknown>).length > 0,
+        ...(ordering && { ordering }),
       });
     }
     return streams;

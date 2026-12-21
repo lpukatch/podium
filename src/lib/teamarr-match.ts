@@ -23,7 +23,7 @@
  * rather than failing the pass.
  */
 
-import type { ChannelStreamRow, TeamarrClient } from './teamarr-client';
+import type { ChannelStreamRow, ManagedChannelRow, TeamarrClient } from './teamarr-client';
 
 /** Teamarr's attach-time verdict on one stream of one channel. */
 export interface StreamMatch {
@@ -75,9 +75,12 @@ export interface MatchRead {
   index: MatchIndex;
   coverage: MatchCoverage;
   managedChannelIds?: ReadonlySet<number>;
+  lineups?: ReadonlyMap<number, ChannelStreamRow[]>;
 }
 
 export interface ReadOptions {
+  verifiedInventory?: ManagedChannelRow[];
+  shouldStop?: () => boolean;
   /**
    * Most channels to read in one pass.
    *
@@ -142,7 +145,7 @@ export async function readMatches(
   const { index, coverage } = noMatches();
   if (want.size === 0) return { index, coverage };
 
-  const managed = await client.managedChannels();
+  const managed = options.verifiedInventory ?? (await client.managedChannels());
   const byDispatcharr = new Map(managed.map((row) => [row.dispatcharrChannelId, row.id]));
 
   const targets: Array<{ dispatcharrId: number; teamarrId: number }> = [];
@@ -165,18 +168,23 @@ export async function readMatches(
   }
 
   let next = 0;
+  const lineups = new Map<number, ChannelStreamRow[]>();
   const worker = async (): Promise<void> => {
     for (;;) {
+      if (options.shouldStop?.()) return;
       const target = targets[next++];
       if (!target) return;
       let streams: ChannelStreamRow[];
       try {
-        streams = await client.channelStreams(target.teamarrId);
+        streams = options.verifiedInventory
+          ? await client.channelStreams(target.teamarrId, true)
+          : await client.channelStreams(target.teamarrId);
       } catch {
         // See above: one channel lost, not the read.
         continue;
       }
       coverage.channels += 1;
+      if (options.verifiedInventory) lineups.set(target.dispatcharrId, streams);
       for (const row of streams) {
         index.set(matchKey(target.dispatcharrId, row.dispatcharrStreamId), {
           matchMethod: row.matchMethod,
@@ -188,7 +196,12 @@ export async function readMatches(
   };
 
   await Promise.all(Array.from({ length: Math.min(concurrency, targets.length) }, worker));
-  return { index, coverage, managedChannelIds: new Set(byDispatcharr.keys()) };
+  return {
+    index,
+    coverage,
+    managedChannelIds: new Set(byDispatcharr.keys()),
+    ...(options.verifiedInventory && { lineups }),
+  };
 }
 
 /** A read that already knows what to do when Teamarr is unreachable. */
