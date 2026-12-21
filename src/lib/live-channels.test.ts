@@ -78,6 +78,19 @@ describe('parseStatusPayload', () => {
     expect(channels[0]).toMatchObject({ streamId: 77013, totalBytes: 4096 });
   });
 
+  it('distinguishes an empty buffer from absent or invalid telemetry', () => {
+    const { channels } = parseStatusPayload({
+      channels: [
+        live({ channel_name: 'Demo', cushion_remaining: 0, ffmpeg_speed: '0.96' }),
+        live({ ffmpeg_speed: 1.05 }),
+        live({ cushion_remaining: -1, ffmpeg_speed: 'Infinity' }),
+      ],
+    });
+    expect(channels[0]).toMatchObject({ channelName: 'Demo', bufferBudgetSeconds: 0, speed: 0.96 });
+    expect(channels[1]).toMatchObject({ bufferBudgetSeconds: null, speed: 1.05 });
+    expect(channels[2]).toMatchObject({ bufferBudgetSeconds: null, speed: null });
+  });
+
   it('does not invent a health flag the payload never carried', () => {
     const { channels } = parseStatusPayload({ channels: [live({ healthy: undefined })] });
     expect(channels[0]?.healthy).toBeNull();

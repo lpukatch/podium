@@ -854,6 +854,13 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
         ...activityOptions(live),
         ...(scheduleViewerDiagnostics && { viewerEvidenceUserAgent: probeAgent }),
       });
+      if (holding && !stopping) {
+        try {
+          store.recordLivePlayback(live.DISPATCHARR_URL, at, channels);
+        } catch (error) {
+          log(`could not record live playback diagnostics: ${errorText(error)}`);
+        }
+      }
       viewerEvidence = scheduleViewerDiagnostics ? { at, channels, source: evidenceSource } : null;
       const samples: SessionSample[] = channels.map((channel) => ({
         at,

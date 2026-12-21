@@ -203,6 +203,7 @@ export interface ActiveSession {
  */
 export interface LiveChannel {
   key: string;
+  channelName: string | null;
   channelId: number | null;
   profileId: number | null;
   streamId: number | null;
@@ -211,6 +212,10 @@ export interface LiveChannel {
   state: string;
   healthy: boolean | null;
   totalBytes: number | null;
+  /** Seconds of Dispatcharr's New Client Buffer remaining, when measured. */
+  bufferBudgetSeconds: number | null;
+  /** Ingest speed as a multiple of real time, when reported. */
+  speed: number | null;
   clientCount: number;
   /** True only when the status payload identifies a client other than Podium. */
   viewerConfirmed?: true;
@@ -240,6 +245,11 @@ function statusNumber(val: unknown): number | null {
   if (typeof val !== 'string' || val.trim() === '') return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
+}
+
+function nonnegativeStatusNumber(val: unknown): number | null {
+  const number = statusNumber(val);
+  return number !== null && number >= 0 ? number : null;
 }
 
 function statusRecord(value: unknown): Record<string, unknown> | null {
@@ -327,6 +337,7 @@ export function parseStatusPayload(
       if (key === '') continue;
       channels.push({
         key,
+        channelName: null,
         channelId,
         profileId: null,
         streamId: null,
@@ -334,6 +345,8 @@ export function parseStatusPayload(
         state: '',
         healthy: null,
         totalBytes: null,
+        bufferBudgetSeconds: null,
+        speed: null,
         clientCount: 0,
       });
       continue;
@@ -388,6 +401,7 @@ export function parseStatusPayload(
       });
     channels.push({
       key,
+      channelName: typeof row.channel_name === 'string' ? row.channel_name.trim() || null : null,
       channelId,
       profileId,
       streamId: statusNumber(row.stream_id),
@@ -395,6 +409,8 @@ export function parseStatusPayload(
       state: typeof row.state === 'string' ? row.state : '',
       healthy: typeof row.healthy === 'boolean' ? row.healthy : null,
       totalBytes: statusNumber(row.total_bytes),
+      bufferBudgetSeconds: nonnegativeStatusNumber(row.cushion_remaining),
+      speed: nonnegativeStatusNumber(row.ffmpeg_speed),
       clientCount,
       ...(viewerConfirmed && { viewerConfirmed: true as const }),
     });

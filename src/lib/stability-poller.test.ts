@@ -110,6 +110,37 @@ describe('the session poller', () => {
     }
   });
 
+  it('reuses the playback poll for diagnostics and replaces rows on the next poll', async () => {
+    vi.useFakeTimers();
+    const cfg = config();
+    const source = 'http://dispatcharr:9191';
+    storeSettings(cfg, { PODIUM_STABILITY: 'true', DISPATCHARR_URL: source });
+    status = [
+      live({ channel_name: 'Demo', cushion_remaining: 0, ffmpeg_speed: 0.9 }),
+      live({ channel_id: 'no-viewers', client_count: 0 }),
+    ];
+    stop = await startWorker(cfg, () => {});
+    const store = new Store(cfg.dbPath);
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(store.livePlayback(source)?.channels).toEqual([
+        {
+          key: 'podium-test-channel-key',
+          channelName: 'Demo',
+          streamId: 77013,
+          bufferBudgetSeconds: 0,
+          speed: 0.9,
+        },
+      ]);
+      expect(store.livePlayback('http://other:9191')).toBeNull();
+      status = [];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(store.livePlayback(source)?.channels).toEqual([]);
+    } finally {
+      store.close();
+    }
+  });
+
   it('writes the leg still open when the worker stops', async () => {
     vi.useFakeTimers();
     const cfg = config();

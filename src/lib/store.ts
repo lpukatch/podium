@@ -36,7 +36,13 @@ import { createHash, randomUUID } from 'crypto';
 import { mkdirSync } from 'fs';
 import { dirname } from 'path';
 import type { ConnectEventName } from './connect-events';
-import type { ConnectActivity, ConnectDelivery, ConnectSummary } from './connect-status';
+import type {
+  ConnectActivity,
+  ConnectDelivery,
+  ConnectSummary,
+  LivePlaybackSnapshot,
+} from './connect-status';
+import type { LiveChannel } from './dispatcharr';
 import { errorText } from './error-text';
 import {
   HOLDING_REFERENCE_LIMIT,
@@ -828,6 +834,13 @@ CREATE TABLE IF NOT EXISTS connect_events (
     received_at        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS connect_events_received ON connect_events (received_at);
+
+CREATE TABLE IF NOT EXISTS live_playback_snapshot (
+    id            INTEGER PRIMARY KEY CHECK (id = 1),
+    source        TEXT NOT NULL,
+    sampled_at    INTEGER NOT NULL,
+    channels_json TEXT NOT NULL
+);
 
 -- Observability is deliberately separate from the consumed event queue.
 -- Totals start on upgrade; old deliveries cannot be reconstructed from legs.
@@ -4149,6 +4162,31 @@ export class Store {
     return `${row.count}:${row.latest}`;
   }
 
+  /** Replace the last poll; keep only the fields the diagnostics panel displays. */
+  recordLivePlayback(source: string, sampledAt: number, channels: LiveChannel[]): void {
+    const rows = channels
+      .filter((channel) => channel.clientCount > 0)
+      .map(({ key, channelName, streamId, bufferBudgetSeconds, speed }) => ({
+        key,
+        channelName,
+        streamId,
+        bufferBudgetSeconds,
+        speed,
+      }));
+    this.sql(
+      `INSERT INTO live_playback_snapshot (id, source, sampled_at, channels_json) VALUES (1, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET source = excluded.source, sampled_at = excluded.sampled_at,
+         channels_json = excluded.channels_json`,
+    ).run(source, sampledAt, JSON.stringify(rows));
+  }
+
+  livePlayback(source: string): LivePlaybackSnapshot | null {
+    const row = this.sql(
+      'SELECT sampled_at, channels_json FROM live_playback_snapshot WHERE id = 1 AND source = ?',
+    ).get(source) as { sampled_at: number; channels_json: string } | undefined;
+    return row ? { sampledAt: row.sampled_at, channels: JSON.parse(row.channels_json) } : null;
+  }
+
   /**
    * Record legs the status poller closed.
    *
@@ -5795,6 +5833,7 @@ export class Store {
       // any of these would leave the UI and the metrics narrating data the
       // reset just disowned.
       this.sql('DELETE FROM stream_legs').run();
+      this.sql('DELETE FROM live_playback_snapshot').run();
       this.sql('DELETE FROM rule_checks').run();
       this.sql('DELETE FROM rule_check_misses').run();
       this.sql('DELETE FROM unmatched_since').run();

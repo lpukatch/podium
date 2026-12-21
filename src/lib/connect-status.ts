@@ -1,5 +1,6 @@
 import type { Config } from './config';
 import type { ConnectEventName } from './connect-events';
+import type { LiveChannel } from './dispatcharr';
 
 /** Receiver totals survive queue drains and history retention. No payloads or headers are kept. */
 export interface ConnectSummary {
@@ -56,11 +57,25 @@ export function connectStatus(
   return summary.syncError ? 'error' : 'listening';
 }
 
+export type LivePlaybackRow = Pick<
+  LiveChannel,
+  'key' | 'channelName' | 'streamId' | 'bufferBudgetSeconds' | 'speed'
+>;
+
+export interface LivePlaybackSnapshot {
+  sampledAt: number;
+  channels: LivePlaybackRow[];
+}
+
+export type LivePlaybackStatus =
+  { state: 'disabled' | 'waiting' } | ({ state: 'current' | 'stale' } & LivePlaybackSnapshot);
+
 export interface ConnectStatusResponse extends ConnectActivity {
   state: ReturnType<typeof connectStatus>;
   enabled: boolean;
   stabilityEnabled: boolean;
   callbackUrl: string;
+  livePlayback: LivePlaybackStatus;
   viewerDiagnostics: {
     state: 'disabled' | 'needs-window' | 'needs-probe-agent' | 'waiting-for-evidence' | 'confirmed';
     lastMatchedAt: number | null;

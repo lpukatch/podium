@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { ConnectStatusResponse } from '@/lib/connect-status';
+import type { ConnectStatusResponse, LivePlaybackStatus } from '@/lib/connect-status';
 
 function timestamp(at: number | null): string {
   return at === null ? 'None yet' : new Date(at).toLocaleString();
@@ -22,6 +22,69 @@ const DIAGNOSTIC_STATUS = {
   'waiting-for-evidence': 'Waiting for a failure that matches recent viewer playback.',
   confirmed: 'Dispatcharr provided a failure that matched recent viewer playback.',
 };
+
+function LivePlayback({ playback }: { playback: LivePlaybackStatus }) {
+  return (
+    <div className="mt-4 border-t border-[var(--color-line)] pt-4">
+      <h5 className="text-sm font-semibold">Live playback diagnostics</h5>
+      {!('sampledAt' in playback) ? (
+        <p className="mt-1 text-sm text-[var(--color-muted)]">
+          {playback.state === 'disabled'
+            ? 'Connect Dispatcharr and enable stability recording to collect live playback samples.'
+            : 'Waiting for the first live playback sample.'}
+        </p>
+      ) : (
+        <>
+          <p className="mt-1 text-sm text-[var(--color-muted)]">
+            {playback.state === 'stale' ? 'Stale sample' : 'Last sampled'}:{' '}
+            {timestamp(playback.sampledAt)}
+          </p>
+          {playback.channels.length === 0 ? (
+            <p className="mt-1 text-sm text-[var(--color-muted)]">
+              No active live playback in this sample.
+            </p>
+          ) : (
+            <div className="mt-2 overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="text-[var(--color-muted)]">
+                    {['Channel', 'Stream ID', 'Buffer budget', 'Speed'].map((label) => (
+                      <th key={label} scope="col" className="p-2 font-medium">
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {playback.channels.map((row) => (
+                    <tr key={row.key} className="border-t border-[var(--color-line)]">
+                      <th scope="row" className="p-2 break-all font-normal" title={row.key}>
+                        {row.channelName ?? row.key}
+                      </th>
+                      <td className="p-2">{row.streamId ?? 'Unavailable'}</td>
+                      <td className="whitespace-nowrap p-2 tabular-nums">
+                        {row.bufferBudgetSeconds === null
+                          ? 'Unavailable'
+                          : `${row.bufferBudgetSeconds.toLocaleString()} s`}
+                      </td>
+                      <td className="whitespace-nowrap p-2 tabular-nums">
+                        {row.speed === null ? 'Unavailable' : `${row.speed.toLocaleString()}×`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p className="mt-1 text-xs text-[var(--color-muted)]">
+                Buffer budget is the time remaining in Dispatcharr’s New Client Buffer. It is
+                available when Advanced stream analysis measures it. Speed is relative to real time.
+              </p>
+            </div>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 export function ConnectActivityPanel() {
   const [data, setData] = useState<ConnectStatusResponse | null>(null);
@@ -221,6 +284,7 @@ export function ConnectActivityPanel() {
               </div>
             )}
           </details>
+          <LivePlayback playback={data.livePlayback} />
         </>
       )}
     </section>
