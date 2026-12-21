@@ -29,6 +29,7 @@ import { describeSoakVideoCoverage, describeSoakVisual } from '@/lib/soak-visual
 import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
 import { BackupView } from './backup-view';
+import { ChannelPause } from './channel-pause';
 import { ChannelReliabilityView, useChannelReliability } from './channel-reliability-view';
 import { CheckPanel } from './check-panel';
 import { CommandPalette } from './command-palette';
@@ -78,6 +79,7 @@ interface ChannelRow {
   name: string;
   tvgId: string;
   assigned: number;
+  pausedUntil?: number | null;
   matched: number;
   aliases: string[];
   contains: string[];
@@ -2677,6 +2679,21 @@ export default function Page() {
                 </button>
               ))}
             </nav>
+
+            <ChannelPause
+              key={channel.id}
+              channelId={channel.id}
+              pausedUntil={channel.pausedUntil ?? null}
+              buttonClass={btn}
+              onChange={(pausedUntil) => {
+                const update = (row: ChannelRow) =>
+                  row.id === channel.id ? { ...row, pausedUntil } : row;
+                setGroups((current) =>
+                  current.map((owner) => ({ ...owner, rows: owner.rows.map(update) })),
+                );
+                setUngrouped((current) => current.map(update));
+              }}
+            />
 
             {/* Without this, an alias-less channel in one of these groups looks
                 unmanaged in the one view that would say so. */}

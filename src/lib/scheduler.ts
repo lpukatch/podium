@@ -99,7 +99,8 @@ export interface SchedulerOptions<T> {
    * nine concurrent.
    */
   maxConcurrent?: number;
-  probe: (job: ProbeJob) => Promise<T>;
+  /** Return null to skip a job that no longer needs a probe. */
+  probe: (job: ProbeJob) => Promise<T | null>;
   onChannelComplete: (channelId: number, results: Array<[ProbeJob, T | null]>) => Promise<void>;
   staggerMs?: number;
   abort?: AbortFlag;
@@ -282,6 +283,7 @@ export async function runLanes<T>(
     await semaphore.acquire();
     options.onSlotAcquire?.(key);
     let result: T | null = null;
+    let declined = false;
     let acquiredOverall = false;
     try {
       if (abort.aborted) {
@@ -308,7 +310,8 @@ export async function runLanes<T>(
       const t0 = Date.now();
       try {
         result = await probe(job);
-        lane.done += 1;
+        declined = result === null;
+        if (!declined) lane.done += 1;
       } catch (error) {
         // A probe blowing up must not take down the lane, and must not strand
         // the channel it belongs to -- record a failure and let the channel
@@ -327,7 +330,8 @@ export async function runLanes<T>(
       semaphore.release();
     }
 
-    await settle(job, result);
+    if (declined) await skip();
+    else await settle(job, result);
   }
 
   await Promise.all(jobs.map(runJob));

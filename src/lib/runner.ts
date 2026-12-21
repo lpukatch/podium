@@ -2063,7 +2063,9 @@ export class Runner {
           event: ReturnType<typeof eventSoakWindow>;
           content: string;
         }> = [];
+        const paused = store.channelPauses();
         for (const channel of managedChannels) {
+          if (paused.has(channel.id)) continue;
           const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
           const policy = eligibility.policyFor(channel.groupId, groupName);
           if (channelIsAudioOnly(policy, channel)) continue;
@@ -2538,6 +2540,7 @@ export class Runner {
           : undefined;
       const watcher = this.watchForViewers(client, abort, log, uuidMap, guard);
       const freshMeasurements = new WeakMap<ProbeResult, number>();
+      let claimants: Map<number, number[]> | undefined;
       let stats: Awaited<ReturnType<typeof runLanes<ProbeResult>>>;
       try {
         stats = await runLanes<ProbeResult>(selected, {
@@ -2547,6 +2550,24 @@ export class Runner {
           staggerMs: config.PODIUM_LANE_STAGGER_MS,
           log,
           probe: async (job) => {
+            if (store.channelPausedUntil(job.channelId) !== null) {
+              if (!claimants) {
+                claimants = new Map();
+                for (const entry of planned) {
+                  for (const [id] of entry.hits) {
+                    const owners = claimants.get(id);
+                    if (owners) owners.push(entry.channel.id);
+                    else claimants.set(id, [entry.channel.id]);
+                  }
+                }
+              }
+              const paused = store.channelPauses();
+              const neededElsewhere = claimants.get(job.streamId)?.some((id) => !paused.has(id));
+              if (!neededElsewhere) {
+                settler.landed(job, null);
+                return null;
+              }
+            }
             const key = laneKey(job.providerId, job.profileId);
             let inflight = laneCurrent.get(key);
             if (!inflight) {
@@ -2654,7 +2675,7 @@ export class Runner {
             // was already known about them, was settled in `plan`. A channel
             // absent from it was never eligible and has nothing to write.
             const entry = plannedById.get(channelId);
-            if (!entry) return;
+            if (!entry || store.channelPausedUntil(channelId) !== null) return;
 
             // Per stream: the variants this pass just probed, plus those that
             // were fresh when the pass planned and were not re-probed. A
@@ -3127,6 +3148,7 @@ export class Runner {
     // the answer cannot change under us mid-plan without making the pass
     // inconsistent with itself.
     const marks = store.refreshMarks();
+    const pauses = store.channelPauses();
     // What each outstanding re-check request still holds: the verdicts it
     // retired that no later probe has replaced. A request whose count reaches
     // zero is finished, and `retireSatisfiedMarks` drops it. Kept per mark
@@ -3223,8 +3245,10 @@ export class Runner {
         groupName,
         upcoming,
       );
-      if (!verdict.allowed) {
-        heldBack[verdict.reason] = (heldBack[verdict.reason] ?? 0) + 1;
+      const pausedUntil = pauses.get(channel.id);
+      if (!verdict.allowed || pausedUntil !== undefined) {
+        const reason = pausedUntil !== undefined ? 'channel paused' : verdict.reason;
+        heldBack[reason] = (heldBack[reason] ?? 0) + 1;
         // Held back only by the clock (waiting for kickoff) is still managed:
         // keep its verdicts so they are not pruned, and leave them out of the
         // freshness number until the channel is actually probeable.
@@ -3255,7 +3279,7 @@ export class Runner {
           // before either instant re-reads the same rows and reaches the same
           // answer, at the cost of a full catalogue fetch. The earliest across
           // every held-back channel is when the loop has to be awake again.
-          const opensAt = verdict.eligibleAt ?? gridExpiresAt;
+          const opensAt = pausedUntil ?? verdict.eligibleAt ?? gridExpiresAt;
           if (opensAt !== null && (nextEligibleAt === null || opensAt < nextEligibleAt)) {
             nextEligibleAt = opensAt;
           }
@@ -3757,6 +3781,7 @@ export class Runner {
       context.epgRows as never[],
       phaseStart,
       context.gridExpiresAt,
+      store.channelPauses(phaseStart.getTime()),
     );
 
     // The rest before each soak comes out of the round, so it is counted in.
@@ -3812,8 +3837,10 @@ export class Runner {
     };
     const requestFor = new Map(due.map((row) => [row.streamId, row]));
     const plannedReasons = new Map<number, SoakReason>();
+    const plannedSoakChannels = new Map<number, number>();
     const screening = new Set<number>();
-    const targeted = new Map<number, { reason: string; end: number; content: string | null }>();
+    type Target = { channelId: number; reason: string; end: number; content: string | null };
+    const targeted = new Map<number, Target>();
     const recoveryWakes = new Map<number, number>();
     const publishRecoveryWakes = () => {
       for (const at of recoveryWakes.values()) context.wakeForRecovery(at);
@@ -4067,6 +4094,7 @@ export class Runner {
           const gate = soakGate.channel(candidate.channelId);
           if ('reason' in gate) continue;
           contexts.set(id, gate);
+          plannedSoakChannels.set(id, candidate.channelId);
           plannedReasons.set(id, candidate.reason!);
         }
         wanted.push(...planned);
@@ -4127,10 +4155,7 @@ export class Runner {
     const drawSeq = new Map<number, number>();
     const seen = new Set<number>();
     let reservedVideo: number | undefined;
-    const activeTargets = new Map<
-      number,
-      { reason: string; end: number; content: string | null }
-    >();
+    const activeTargets = new Map<number, Target>();
     const jobs: ProbeJob[] = [];
     for (const { streamId, target } of schedule) {
       if (seen.has(streamId)) continue;
@@ -4356,6 +4381,21 @@ export class Runner {
               }
             }
             if (abort.aborted || Date.now() + jobSeconds * 1_000 > jobDeadline) return skipped;
+            const channelId =
+              target?.channelId ?? request?.channelId ?? plannedSoakChannels.get(job.streamId);
+            if (channelId != null) {
+              if (store.channelPausedUntil(channelId) !== null) return skipped;
+            } else {
+              const pauses = store.channelPauses();
+              if (pauses.size > 0) {
+                const attachments = context.channels.filter((c) =>
+                  c.streams.includes(job.streamId),
+                );
+                if (attachments.length > 0 && attachments.every((c) => pauses.has(c.id))) {
+                  return skipped;
+                }
+              }
+            }
 
             const laneId = laneKey(job.providerId, job.profileId);
             let inflight = soakCurrent.get(laneId);
@@ -4737,6 +4777,7 @@ export class Runner {
     if (entries.length === 0) return;
     const config = this.deps.config();
     const store = this.deps.store;
+    if (store.channelPausedUntil(channelId) !== null) return;
     const priorOrder =
       snapshot.channel &&
       store.latestReorderForChannel(
@@ -4915,7 +4956,7 @@ export class Runner {
     let orderLock: ReturnType<Store['tryChannelOrderLock']> = null;
     try {
       orderLock = this.deps.store.tryChannelOrderLock(channelId);
-      if (!orderLock) return;
+      if (!orderLock || store.channelPausedUntil(channelId) !== null) return;
       // `ordered` was computed from the channel snapshot taken at pass start. A
       // long pass -- a provider lane pinned at its limit can run for hours --
       // means `assigned` may be stale by the time we write, and writing a stale

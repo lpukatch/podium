@@ -298,6 +298,7 @@ describe('the planner against a mark', () => {
           jobs: Array<{ streamId: number }>;
           ages: number[];
           planned: Array<{ channel: { id: number }; cacheComplete: boolean }>;
+          nextEligibleAt: number | null;
           outstandingMarks: OutstandingMark[];
         };
       }
@@ -333,6 +334,30 @@ describe('the planner against a mark', () => {
     });
     return { rules, runner };
   }
+
+  it('holds a paused channel and its queued re-check until the pause expires', () => {
+    const { rules, runner } = build();
+    const now = Date.now();
+    const until = now + 60_000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    try {
+      store.put(10, 'h', result());
+      store.setChannelRefreshMark(1, now);
+      store.setChannelPause(1, until);
+
+      const paused = plan(runner, rules);
+      expect(paused.jobs.map((job) => job.streamId)).toEqual([20]);
+      expect(paused.planned.map((entry) => entry.channel.id)).toEqual([2]);
+      expect(paused.nextEligibleAt).toBe(until);
+      expect(retire(runner, paused.outstandingMarks)).toBe(1);
+      expect(store.refreshMarks().byChannel.get(1)).toBe(now);
+
+      clock.mockReturnValue(until);
+      expect(plan(runner, rules).jobs.map((job) => job.streamId)).toContain(10);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it('re-queues a fresh verdict in the marked group, and only that group', () => {
     const { rules, runner } = build();
