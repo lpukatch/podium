@@ -2741,7 +2741,7 @@ export default function Page() {
             </nav>
 
             <ChannelPause
-              key={channel.id}
+              key={`pause-${channel.id}`}
               channelId={channel.id}
               paused={channel.paused ?? false}
               pausedUntil={channel.pausedUntil ?? null}
@@ -3289,7 +3289,7 @@ export default function Page() {
             />
 
             <PlaybackReports
-              key={channel.id}
+              key={`reports-${channel.id}`}
               channelId={channel.id}
               revision={reportRevision}
               onReferenceChanged={() => void runPreview()}
