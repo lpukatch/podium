@@ -3,7 +3,6 @@
 import { useEffect, useState } from 'react';
 import {
   CONTENT_ORDERING_NOTE,
-  CONTENT_QUEUE_NOTE,
   CONTENT_RANKING_NOTE,
   type ContentFinding,
   describeContent,
@@ -95,7 +94,7 @@ export function ContentActions({
             ? 'Intentional-loop exemption removed.'
             : 'Intentional-loop exemption saved. The finding moves to the hidden list in Needs attention.'
           : action === 'content_recheck'
-            ? `Recheck requested. ${CONTENT_QUEUE_NOTE}`
+            ? 'Recheck requested.'
             : 'Incorrect finding reported. Sampled evidence is unchanged.',
       );
       onChanged();
@@ -170,15 +169,7 @@ export function StreamContent({
   return (
     <fieldset className="mt-2 min-w-0 space-y-1 text-sm">
       <legend className="sr-only">Video content on {row.raw}</legend>
-      <p>
-        {status}
-        {row.lastSoak && (
-          <>
-            {' '}
-            · Last soak <Time value={row.lastSoak.completedAt} />
-          </>
-        )}
-      </p>
+      <p>{status}</p>
       {findings.map((finding) => (
         <div key={finding.kind}>
           <ContentDetails finding={finding} />

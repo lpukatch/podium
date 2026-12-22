@@ -605,7 +605,7 @@ export function CheckPanel({
           <div>
             <p className="text-sm font-medium">Check now</p>
             <p className="mt-0.5 text-xs text-[var(--color-muted)]">
-              Checks streams immediately and previews the order without changing Dispatcharr.
+              Preview a new order without changing Dispatcharr.
             </p>
             <label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-[var(--color-muted)]">
               <input
@@ -624,7 +624,7 @@ export function CheckPanel({
             disabled={busy || applying || blocking !== null}
             onClick={() => void check()}
           >
-            {busy ? 'Checking…' : 'Check this channel'}
+            {busy ? 'Checking…' : 'Check channel'}
           </button>
         </div>
 
@@ -633,13 +633,11 @@ export function CheckPanel({
             <p className="text-sm font-medium">Worker re-check</p>
             <p className="mt-0.5 text-xs text-[var(--color-muted)]">
               {queuedAt !== null
-                ? `Queued ${ago(queuedAt)}. Runs at provider limits when idle.`
-                : 'Queues every stream here, ignoring freshness.'}
+                ? `Queued ${ago(queuedAt)}. Runs when idle.`
+                : 'Queues all streams, even those checked recently.'}
             </p>
             {allAt !== null && !recheckQueued && (
-              <p className="mt-1 text-xs text-[var(--color-accent)]">
-                Everything is queued for a re-check — this channel included.
-              </p>
+              <p className="mt-1 text-xs text-[var(--color-accent)]">A full recheck is queued.</p>
             )}
             {recheckError?.channelId === channelId && (
               <p className="mt-1 text-xs text-[var(--color-bad)]">{recheckError.text}</p>
@@ -660,7 +658,7 @@ export function CheckPanel({
             <div>
               <p className="text-sm font-medium">Soak test</p>
               <p className="mt-0.5 text-xs text-[var(--color-muted)]">
-                Holds streams open for minutes to catch drops a short check misses.
+                Holds streams open for minutes to catch drops.
               </p>
               {soakNote && <p className="mt-1 text-xs text-[var(--color-accent)]">{soakNote}</p>}
             </div>
@@ -698,10 +696,10 @@ export function CheckPanel({
       {result && (
         <>
           <p className="mt-4 text-sm">
-            Calculated first:{' '}
+            Recommended first:{' '}
             {result.proposed[0] === undefined ? 'None' : failoverLabel(result.proposed[0])}
             {' · '}
-            Actual first in Dispatcharr at check time:{' '}
+            Dispatcharr first at check time:{' '}
             {result.current[0] === undefined ? 'None' : failoverLabel(result.current[0])}
           </p>
           <div className="mt-4 flex flex-wrap items-center gap-3 text-sm tabular-nums">

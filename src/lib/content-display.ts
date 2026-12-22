@@ -33,7 +33,7 @@ export const CONTENT_RANKING_NOTE = 'Content checks are advisory. No ranking pen
 export const CONTENT_ORDERING_NOTE =
   'Podium can prefer a playable backup when independent video checks confirm a fault on this channel.';
 export const CONTENT_QUEUE_NOTE =
-  'Rechecks wait for spare provider capacity, an available video sampler, and no active viewers. Pre-event holds can delay automatic checks until the event starts or the scheduled soak window.';
+  'Rechecks need spare provider capacity, a free video sampler, and no viewers. Before an event, automatic checks can wait until it starts or a soak test is scheduled to run.';
 
 export function intentionalLoopKey(stream: { id: number; streamHash?: string }): string {
   return `intentional-loop:${JSON.stringify([stream.id, stream.streamHash ?? ''])}`;

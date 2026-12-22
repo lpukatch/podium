@@ -2515,7 +2515,7 @@ export default function Page() {
                                   ? 'Everything is queued for a re-check (manage on Progress).'
                                   : group.refreshQueuedAt !== null
                                     ? `Queued ${since(group.refreshQueuedAt)}. Runs at provider limits when idle.`
-                                    : 'Queues every stream here, ignoring freshness.'}
+                                    : 'Queues all streams, even those checked recently.'}
                               </p>
                             </div>
                             {refreshAllAt !== null ? null : group.refreshQueuedAt !== null ? (
@@ -2545,8 +2545,7 @@ export default function Page() {
                                 className="mt-0.5 text-xs text-[var(--color-muted)]"
                                 title="Holds each stream open for a few minutes to find out how long it really lasts — the failure a check is too short to see. Runs at the provider limits and stops while anyone is watching, so a big group takes several nights."
                               >
-                                Holds streams open for minutes to catch drops. Runs overnight when
-                                idle.
+                                Runs overnight when idle to catch stream drops.
                               </p>
                             </div>
                             <button
@@ -2701,11 +2700,9 @@ export default function Page() {
 
             {/* Without this, an alias-less channel in one of these groups looks
                 unmanaged in the one view that would say so. */}
-            {!channel.hasRule && group && RANKS_ASSIGNED.has(group.mode) && (
+            {!channel.hasRule && !firstRuleDraft && group && RANKS_ASSIGNED.has(group.mode) && (
               <p className="mb-4 text-sm text-[var(--color-muted)]">
-                This group ranks channels with no rule off the streams they already carry, so this
-                one is being checked without an alias. Saving a rule switches Podium to matching
-                streams by that rule; streams it does not match stay assigned until you remove them.
+                Podium ranks assigned streams until you save a rule.
               </p>
             )}
 
@@ -2734,7 +2731,11 @@ export default function Page() {
                       >
                         {preview.total}
                       </b>{' '}
-                      matched · {preview.newlyMatched} new · {orphanedIds.size} not in rule
+                      matched
+                      {preview.newlyMatched > 0 && ` · ${preview.newlyMatched} new`}
+                      {!firstRuleDraft &&
+                        orphanedIds.size > 0 &&
+                        ` · ${orphanedIds.size} not in rule`}
                     </>
                   ) : (
                     '—'
@@ -3026,9 +3027,7 @@ export default function Page() {
                             </div>
                             {sources.length === 0 && (
                               <p className="text-[var(--color-muted)]">
-                                No matching provider streams for this alias. Group selections saved
-                                in the rule remain in effect even when a provider's catalogue
-                                changes.
+                                No streams match this alias. Saved group filters still apply.
                               </p>
                             )}
                           </div>
@@ -3039,7 +3038,7 @@ export default function Page() {
                 <div className="flex flex-wrap gap-2">
                   <input
                     aria-label="New alias"
-                    placeholder="Name for another alias"
+                    placeholder="New alias"
                     value={draftAlias}
                     onChange={(e) => setDraftAlias(e.target.value)}
                     onKeyDown={(e) => {
@@ -3070,16 +3069,16 @@ export default function Page() {
                   </button>
                 </div>
               </div>
-              <p className="mt-2 text-sm text-[var(--color-muted)]">
-                Each row is one alias, in preference order. Casing, accents, “USA:” prefixes and
-                “FHD H265” suffixes are handled for you. Matches update when you leave a row.
-              </p>
-              {/* A reference, not an instruction: read once, then in the way of
-                  the list it sits above every time after. */}
-              <details className="mt-1.5 text-sm text-[var(--color-muted)]">
+              <details className="mt-2 text-sm text-[var(--color-muted)]">
                 <summary className="cursor-pointer select-none hover:text-[var(--color-accent)]">
-                  Regions and variants
+                  Alias help
                 </summary>
+                <p className="mt-2">
+                  Put preferred aliases first. Matches update when you leave a row.
+                </p>
+                <p className="mt-1">
+                  Podium handles case, accents, and tags like “USA:” and “FHD H265” for you.
+                </p>
                 <dl className="mt-2 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
                   <dt>
                     <code className="mono">@AU CNN</code>
@@ -3166,30 +3165,21 @@ export default function Page() {
                 </p>
               )}
               {firstRuleDraft && preview && !previewing && (
-                <div className="mt-3 rounded-lg border border-[var(--color-warn)] p-3 text-sm">
-                  <p className="font-medium">Before saving this first rule</p>
-                  <p className="mt-1 text-[var(--color-muted)]">
-                    {preview.assignedCount - preview.orphaned.length} of {preview.assignedCount}{' '}
-                    assigned streams match. {preview.orphaned.length} will remain assigned in
-                    Dispatcharr but will not be claimed by this rule. Podium will rank the matching
-                    streams instead of using the channel’s assignment as its candidates. Nothing is
-                    unassigned just by saving.
+                <div
+                  className={`mt-3 rounded-lg border p-3 text-sm ${
+                    preview.orphaned.length > 0
+                      ? 'border-[var(--color-warn)]'
+                      : 'border-[var(--color-line)]'
+                  }`}
+                >
+                  <p className="font-medium">
+                    First rule: {preview.assignedCount - preview.orphaned.length} of{' '}
+                    {preview.assignedCount} assigned streams match
                   </p>
-                  {preview.orphaned.length > 0 && (
-                    <ul className="mt-2 max-h-32 list-inside list-disc overflow-y-auto text-[var(--color-muted)]">
-                      {preview.orphaned.map((stream) => (
-                        <li key={stream.id} className="break-all">
-                          {stream.raw}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
+                  <p className="mt-1 text-[var(--color-muted)]">
+                    Podium will rank rule matches. Saving keeps current assignments.
+                  </p>
                 </div>
-              )}
-              {firstRuleDraft && previewing && (
-                <p className="mt-3 text-sm text-[var(--color-muted)]">
-                  Checking which assigned streams this rule would claim…
-                </p>
               )}
               {preview && !previewing && (
                 <SharedStreamClaims
@@ -3201,12 +3191,7 @@ export default function Page() {
               )}
               {preview && unifiedRows.length > 0 && (
                 <StreamList
-                  title={`Live ordering & Matched (${unifiedRows.length})`}
-                  hint={
-                    ruleIsEmpty
-                      ? 'The current order in Dispatcharr. Use + alias to start a rule from an assigned stream.'
-                      : 'The current order in Dispatcharr, then newly matched streams. “Not in rule” streams stay assigned until you remove them here or change the rule.'
-                  }
+                  title={`Streams (${unifiedRows.length})`}
                   rows={unifiedRows}
                   contentChannelId={channel.id}
                   onContentChanged={() => {
@@ -3214,8 +3199,6 @@ export default function Page() {
                     void runPreview();
                   }}
                   onRefreshContent={() => void runPreview()}
-                  tone="normal"
-                  flush
                   orphanedIds={orphanedIds}
                   offerAssignedAliases={!channel.hasRule && ruleIsEmpty}
                   onAdd={addAlias}
@@ -3323,10 +3306,6 @@ export default function Page() {
                         );
                       })}
                     </div>
-                    <p className="mt-2 text-sm text-[var(--color-muted)]">
-                      Restrict this channel to matching streams from specific providers. Click any
-                      provider to toggle it, or use All / None. (Alt-click solos a provider.)
-                    </p>
                   </div>
                 );
               })()}
@@ -3345,8 +3324,7 @@ export default function Page() {
                 Resolution limits
               </h3>
               <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-                Streams outside these bounds sink under matching streams and are never
-                auto-assigned, while keeping their order among themselves. Saved with the rule.
+                Streams outside these limits go below in-range streams and are never auto-assigned.
               </p>
               <div className="mt-4 grid gap-6 sm:grid-cols-2">
                 <div>
@@ -3439,15 +3417,14 @@ export default function Page() {
             <div className="mt-4 grid gap-4 sm:grid-cols-2">
               <Editor
                 title="Contains"
-                hint="Whole-word substring, for a call sign buried in a longer name. Looser than an alias — prefer an alias when one works."
+                hint="Matches whole words inside a stream name. Prefer an alias when it works."
                 value={contains}
                 onChange={setContains}
               />
               <Editor
                 title="Exclude"
                 hint={
-                  'Reject these even if an alias or contains matches. A name, whole-word substring ' +
-                  '(e.g. nickname to drop), tail token — 4K, HEVC, 1080p, RAW — or ~"event only" for bracketed text. Plain text, not regex.'
+                  'Overrides matches. Use a name, whole words, a suffix like 4K, or ~"event only" for bracketed text.'
                 }
                 value={exclude}
                 onChange={setExclude}
@@ -3460,8 +3437,7 @@ export default function Page() {
                   Legacy regex ({channel.regexCount})
                 </h3>
                 <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-                  Imported from an older rule set and still active. Once the aliases above cover the
-                  same streams, remove it.
+                  Remove this once your aliases match the same streams.
                 </p>
                 {channel.patterns.map((p) => (
                   <pre
@@ -3552,13 +3528,10 @@ function Editor({
 
 function StreamList({
   title,
-  hint,
   rows,
-  tone,
   onAdd,
   onRemove,
   removing,
-  flush,
   orphanedIds,
   offerAssignedAliases,
   contentChannelId,
@@ -3566,14 +3539,11 @@ function StreamList({
   onRefreshContent,
 }: {
   title: string;
-  hint?: string;
   rows: StreamRow[];
-  tone: 'normal' | 'warn';
   onAdd?: (name: string) => void;
   /** Take an unmatched stream off the channel. Only offered for those. */
   onRemove?: (id: number, name: string) => void;
   removing?: number | null;
-  flush?: boolean;
   orphanedIds?: Set<number>;
   /** A ruleless channel has no orphans, but its assigned streams can seed a rule. */
   offerAssignedAliases?: boolean;
@@ -3585,44 +3555,38 @@ function StreamList({
   // on the same row -- in place, rather than a browser dialog.
   const [confirming, setConfirming] = useState<number | null>(null);
   const now = useContentClock();
+  const hasVideo = contentChannelId !== undefined && rows.some((row) => !row.audioOnly);
   return (
-    <div
-      className={
-        flush
-          ? 'mt-4 border-t border-[var(--color-line)] pt-3'
-          : `${card} mt-4 p-5 ${tone === 'warn' ? 'border-[var(--color-warn)]' : ''}`
-      }
-    >
-      <h3
-        className={`text-sm font-semibold uppercase tracking-wide ${
-          tone === 'warn' ? 'text-[var(--color-warn)]' : 'text-[var(--color-muted)]'
-        }`}
-      >
-        {title}
-      </h3>
-      {hint && <p className="mt-1.5 text-sm text-[var(--color-muted)]">{hint}</p>}
-      {rows.length > 0 && (
-        <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-          Join prebuffer is how many seconds of media the provider sends ahead of real time when the
-          stream opens. Dispatcharr measures this initial burst separately from tune-in latency.
-        </p>
-      )}
-      {contentChannelId !== undefined && rows.some((row) => !row.audioOnly) && (
-        <div className="mt-2 text-sm">
-          <p>{CONTENT_QUEUE_NOTE}</p>
-          <div className="mt-1 flex flex-wrap items-center gap-3">
-            <a href="#channel-action-check" className="underline">
-              Compare calculated rank and Dispatcharr order
-            </a>
-            <a href="#playback-reports" className="underline">
-              View diagnostic queue status
-            </a>
+    <div className="mt-4 border-t border-[var(--color-line)] pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
+          {title}
+        </h3>
+        {hasVideo && (
+          <div className="flex flex-wrap items-center gap-3 text-sm">
             <button type="button" className={btn} onClick={onRefreshContent}>
               Refresh content checks
             </button>
+            <a href="#playback-reports" className="underline">
+              Playback reports
+            </a>
           </div>
-        </div>
-      )}
+        )}
+      </div>
+      <details className="mt-2 text-sm text-[var(--color-muted)]">
+        <summary className="cursor-pointer hover:text-[var(--color-accent)]">
+          Stream list help
+        </summary>
+        <p className="mt-2">
+          The list shows Dispatcharr order first, then new matches. “Not in rule” streams stay
+          assigned until you remove them.
+        </p>
+        <p className="mt-1">
+          Join prebuffer is how many seconds of media arrive ahead of real time when a stream opens.
+          Dispatcharr measures it separately from tune-in latency.
+        </p>
+        {hasVideo && <p className="mt-1">{CONTENT_QUEUE_NOTE}</p>}
+      </details>
       <ul className="scroll-shadow mt-2 max-h-[420px] overflow-y-auto">
         {rows.length === 0 ? (
           <li className="py-3 text-[var(--color-muted)]">Nothing here yet.</li>

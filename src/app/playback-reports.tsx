@@ -168,7 +168,7 @@ export function PlaybackReports({
       id="playback-reports"
       className="mt-4 rounded-lg border border-[var(--color-line)] p-4"
     >
-      <h3 className="text-sm font-semibold">Report a playback problem</h3>
+      <h3 className="text-sm font-semibold">Playback reports</h3>
       <form className="mt-2 flex flex-wrap items-end gap-2 text-sm" onSubmit={report}>
         <label>
           <span className="block text-xs text-[var(--color-muted)]">Problem</span>
@@ -185,7 +185,7 @@ export function PlaybackReports({
           </select>
         </label>
         <label>
-          <span className="block text-xs text-[var(--color-muted)]">Stream you were watching</span>
+          <span className="block text-xs text-[var(--color-muted)]">Stream</span>
           <select name="stream" className="max-w-64 rounded border border-[var(--color-line)] p-1">
             <option value="">Unknown</option>
             {streams.map(({ id, name }) => (
@@ -221,15 +221,14 @@ export function PlaybackReports({
               {new Date(item.lastSeenAt).toLocaleString()}
               {item.occurrences > 1 && ` · ${item.occurrences} reports`}
               <p className="text-[var(--color-muted)]">
-                {item.status === 'queued' &&
-                  'Diagnostic queued; waits for spare provider capacity.'}
+                {item.status === 'queued' && 'Diagnostic queued.'}
                 {item.status === 'running' && 'Diagnostic running.'}
-                {item.status === 'cleared' && 'Diagnostic removed from the queue.'}
+                {item.status === 'cleared' && 'Diagnostic removed.'}
                 {item.status === 'suggested' &&
                   (item.symptom === 'incorrect_content_finding'
                     ? 'Feedback recorded. It does not change the sampled evidence.'
                     : item.symptom === 'wrong_content'
-                      ? 'Use Check now with audio comparison to compare candidate feeds.'
+                      ? 'Check the channel with audio comparison.'
                       : 'Re-check this channel, or submit the stream if you can identify it.')}
                 {item.status === 'complete' && item.result && findings(item.result).join(' · ')}
               </p>
@@ -248,9 +247,8 @@ export function PlaybackReports({
                     }}
                   >
                     <p className="text-[var(--color-muted)]">
-                      Remember this sample only if you saw the holding screen on this stream at{' '}
-                      {new Date(item.holdingSampleAt).toLocaleTimeString()}. Saved references can
-                      match other channels.
+                      Save only if you saw this holding screen at{' '}
+                      {new Date(item.holdingSampleAt).toLocaleTimeString()}.
                     </p>
                     <label className="mr-2">
                       Reference label{' '}
@@ -284,9 +282,9 @@ export function PlaybackReports({
           Saved holding screens ({references.length})
         </summary>
         <p className="my-2 text-[var(--color-muted)]">
-          To add a reference, report a holding screen and select the stream you are watching. Podium
-          uses a short sample from the diagnostic. It saves fingerprints locally. Matches are
-          advisory; before a live event, a holding screen can be expected.
+          Report a holding screen and choose its stream to get a sample. Podium saves fingerprints
+          locally and can use them to flag matches on other channels. A match before a live event
+          can be normal.
         </p>
         <ul className="space-y-2">
           {references.map(({ id, label, kind, capturedAt, enabled, lastMatchedAt }) => (
