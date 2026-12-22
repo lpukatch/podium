@@ -4153,6 +4153,7 @@ export class Runner {
               content,
               last,
               dueAt,
+              activeDemotion: recovery,
             },
           ];
         });
@@ -4181,7 +4182,8 @@ export class Runner {
           candidates.sort(
             (a, b) =>
               urgency(a) - urgency(b) ||
-              targetedSoakPriority(a.reason) - targetedSoakPriority(b.reason) ||
+              targetedSoakPriority(a.reason, a.activeDemotion) -
+                targetedSoakPriority(b.reason, b.activeDemotion) ||
               a.dueAt - b.dueAt ||
               a.slot - b.slot ||
               risk(b) - risk(a) ||
