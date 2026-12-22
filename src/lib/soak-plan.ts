@@ -274,9 +274,12 @@ export function targetedSoakCheck(
   }
 }
 
-export function targetedSoakPriority(reason: string): number {
+export function targetedSoakPriority(reason: string, activeDemotion = false): number {
   if (reason === CONFIRMATION_SOAK_REASON) return 0;
-  return reason === EVENT_SOAK_REASON ? 1 : 2;
+  // Measure-only follow-ups can wait behind screening. An active local
+  // demotion needs time for two clean checks before its hold expires.
+  if (activeDemotion) return 1;
+  return reason === EVENT_SOAK_REASON ? 2 : 3;
 }
 
 export interface SoakPlanOptions {

@@ -995,34 +995,48 @@ describe('the soak phase', () => {
 
         vi.setSystemTime(retryAt);
         if (screening) {
+          const cleanRecovery = vi.fn(async (url: string, options: SoakOptions) => {
+            const startedAt = Date.now();
+            const endedAt = startedAt + 240_000;
+            options.onConnect?.(startedAt);
+            const result = clean(240_000);
+            vi.setSystemTime(endedAt);
+            options.onDisconnect?.(240_000);
+            return {
+              ...result,
+              diagnostics: { videoCoverage: coverage },
+              contentObservation: {
+                id: `clean-${url}-${startedAt}`,
+                startedAt,
+                endedAt,
+                coverage,
+                reconnected: false,
+                candidates: {},
+              },
+            };
+          });
+          script.run = cleanRecovery;
           const contended = runner({
             ...env,
             PODIUM_SOAK_EVENT_CHECKS: 'true',
             PODIUM_MAX_CONCURRENT_PROBES: '1',
             PODIUM_LANE_STAGGER_MS: '0',
           });
-          for (let at = retryAt; at < expiresAt - 8 * minute; at += 5 * minute) {
-            vi.setSystemTime(at);
-            await contended.runOnce();
-          }
-          expect(sample.mock.calls.map(([url]) => url)).toEqual(
-            Array(4).fill(`http://provider.example/live/${screening}.ts`),
-          );
-          expect(store.soakBaseline(retryAt + 15 * minute)).toEqual(
-            expect.arrayContaining([
-              { measure: 'event:attempted', value: 4 },
-              { measure: 'recovery:blocked_sampler_reserved', value: 4 },
-            ]),
-          );
-          vi.setSystemTime(expiresAt - 5 * minute);
           await contended.runOnce();
-          expect(sample.mock.lastCall?.[0]).toMatch(new RegExp(`/${demoted}\\.ts$`));
-          expect(store.soakResults([demoted]).get(demoted)?.contentHealth?.loop?.state).toBe(
-            'confirmed',
+          expect(cleanRecovery.mock.calls.map(([url]) => url)).toEqual([
+            `http://provider.example/live/${demoted}.ts`,
+          ]);
+          expect(store.soakResults([demoted]).get(demoted)?.contentHealth?.state).toBe(
+            'recovering',
           );
-          vi.setSystemTime(expiresAt);
+          vi.setSystemTime(Date.now() + 5 * minute);
           await contended.runOnce();
-          expect(store.soakResults([demoted]).get(demoted)?.contentHealth?.state).toBe('unknown');
+          expect(cleanRecovery.mock.calls.map(([url]) => url)).toEqual([
+            `http://provider.example/live/${demoted}.ts`,
+            `http://provider.example/live/${demoted}.ts`,
+          ]);
+          expect(Date.now()).toBeLessThan(expiresAt);
+          expect(store.soakResults([demoted]).get(demoted)?.contentHealth?.state).toBe('clear');
           return;
         }
         if (!deferred) {
