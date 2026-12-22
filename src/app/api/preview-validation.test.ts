@@ -10,11 +10,13 @@ import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Matcher } from '@/lib/matcher';
 
 const state = vi.hoisted(() => ({
   snapshot: vi.fn(),
   index: vi.fn(),
   matcher: vi.fn(),
+  claims: vi.fn(),
   ordering: () => ({ mode: 'quality', providerPreference: [], weights: {} }),
   config: () => ({ PODIUM_MIN_BITRATE_KBPS: 500 }),
   policies: () => new Map(),
@@ -41,6 +43,7 @@ describe('preview body validation', () => {
     process.env.PODIUM_DATA_DIR = dir;
     state.snapshot.mockResolvedValue({ providers: [], channels: [], groups: [], streams: [] });
     state.index.mockResolvedValue({ normalized: new Map() });
+    state.claims.mockResolvedValue({ claimedByStream: new Map() });
     state.matcher.mockReturnValue({
       rules: new Map(),
       normalize: (name: string) => ({ name, prefixes: [], quality: null }),
@@ -97,5 +100,51 @@ describe('preview body validation', () => {
     // form, and 'oops' has no business surviving into a match.
     const body = await response.json();
     expect(body.total).toBe(0);
+  });
+
+  it('compares the draft against other saved claims without counting its own saved rule', async () => {
+    const streams = [
+      { id: 1, name: 'US: Local News', providerId: 1, groupId: 7 },
+      { id: 2, name: 'US: Local News', providerId: 2, groupId: 7 },
+    ];
+    const matcher = new Matcher(new Map());
+    state.matcher.mockReturnValue(matcher);
+    state.index.mockResolvedValue(matcher.buildIndex(streams, new Map([[7, 'Local']])));
+    state.snapshot.mockResolvedValue({
+      providers: [{ id: 1, name: 'Provider A' }],
+      channels: [{ id: 12, name: 'Current', streams: [] }],
+      groups: [{ id: 7, name: 'Local' }],
+      streams,
+    });
+    const other = { id: 13, name: 'Other', term: { kind: 'regex', text: '/Local News/' } };
+    state.claims.mockResolvedValue({
+      claimedByStream: new Map([
+        [1, [{ id: 12, name: 'Current' }, other]],
+        [2, [other]],
+      ]),
+    });
+
+    const response = await call({
+      channelId: 12,
+      aliases: ['@US Local News'],
+      aliasProviders: { '@US Local News': [1] },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      total: 1,
+      sharedStreamCount: 1,
+      sharedStreams: [
+        {
+          id: 1,
+          name: 'US: Local News',
+          provider: 'Provider A',
+          providerGroup: 'Local',
+          owners: [
+            { id: 12, name: 'Current', term: { kind: 'alias', text: '@US Local News' } },
+            other,
+          ],
+        },
+      ],
+    });
   });
 });

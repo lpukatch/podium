@@ -40,6 +40,9 @@ export interface StreamLike {
   groupId?: number | null;
 }
 
+export type ClaimTerm =
+  { kind: 'alias' | 'contains' | 'regex'; text: string } | { kind: 'assignment' };
+
 export interface CompiledPattern {
   regex: RegExp;
   stepOrder: number;
@@ -607,6 +610,7 @@ export class Matcher {
     rule: ChannelRule,
     index: StreamIndex,
     inheritedGroupFilter: ProviderGroupFilter = {},
+    terms?: Map<number, ClaimTerm>,
   ): Array<[number, number]> {
     const scoped = rule.groupFilter ?? inheritedGroupFilter;
     if (
@@ -662,6 +666,8 @@ export class Matcher {
       stream: StreamLike,
       step: number,
       spec: AliasSpec,
+      kind: 'alias' | 'contains' | 'regex',
+      text: string,
       lineFilter: ProviderGroupFilter = {},
     ): void => {
       if (rule.providers && !rule.providers.has(stream.providerId)) return;
@@ -696,7 +702,10 @@ export class Matcher {
       });
       if (excluded) return;
       const current = best.get(stream.id);
-      if (current === undefined || step < current) best.set(stream.id, step);
+      if (current === undefined || step < current) {
+        best.set(stream.id, step);
+        terms?.set(stream.id, { kind, text });
+      }
     };
 
     // Alias order is preference order, same contract as step order. That is
@@ -714,7 +723,7 @@ export class Matcher {
           stream.groupId == null ? undefined : index.groupNames?.get(stream.groupId);
         const providerFilter = rule.aliasProviderGroupFilters?.[alias]?.[String(stream.providerId)];
         if (providerFilter && !groupAllowed(groupName, providerFilter)) return;
-        admit(stream, step, spec, rule.aliasGroupFilters?.[alias]);
+        admit(stream, step, spec, 'alias', alias, rule.aliasGroupFilters?.[alias]);
       };
       for (const stream of index.byKey.get(key) ?? []) admitAlias(stream);
 
@@ -742,13 +751,21 @@ export class Matcher {
         const matcher = wordBoundaryMatcher(probe);
         for (const stream of index.streams) {
           if (matcher.test(index.folded.get(stream.id) ?? '')) {
-            admit(stream, base + position, spec, rule.containsGroupFilters?.[needle]);
+            admit(
+              stream,
+              base + position,
+              spec,
+              'contains',
+              needle,
+              rule.containsGroupFilters?.[needle],
+            );
           }
         }
       });
     }
 
     for (const pattern of rule.patterns) {
+      const text = terms ? pattern.regex.toString() : '';
       for (const stream of index.streams) {
         if (pattern.providers && !pattern.providers.has(stream.providerId)) continue;
         const hit = this.requireExactMatch
@@ -756,7 +773,7 @@ export class Matcher {
           : pattern.regex.test(stream.name);
         // Shared RegExp objects with /g would carry lastIndex between calls.
         pattern.regex.lastIndex = 0;
-        if (hit) admit(stream, pattern.stepOrder, UNQUALIFIED);
+        if (hit) admit(stream, pattern.stepOrder, UNQUALIFIED, 'regex', text);
       }
     }
 

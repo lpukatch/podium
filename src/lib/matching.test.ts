@@ -7,7 +7,7 @@ import {
   splitTopLevel,
   unescapeLiteral,
 } from './legacy';
-import type { StreamLike } from './matcher';
+import type { ChannelRule, ClaimTerm, StreamLike } from './matcher';
 import { matchKey, normalize } from './normalize';
 import { resolveOrdering } from './ordering';
 import type { ProbeResult } from './probe';
@@ -75,6 +75,44 @@ const grouped = (id: number, name: string, groupId: number): StreamLike => ({
 function matcherFor(channel: Record<string, unknown>, defaults: Record<string, unknown> = {}) {
   return loadRules({ schema: 2, defaults, channels: [{ enabled: true, ...channel }] }).matcher;
 }
+
+it('explains the winning term without admitting candidates excluded by provider or group', () => {
+  const matcher = matcherFor({ channel_id: 1, aliases: ['CNN'] });
+  const rule: ChannelRule = {
+    ...matcher.rules.get(1)!,
+    stepOrder: 2,
+    contains: ['CNN'],
+    patterns: [{ regex: /^CNN\b/i, providers: new Set([1]), stepOrder: 1 }],
+    providers: new Set([1]),
+  };
+  const index = matcher.buildIndex(
+    [
+      grouped(1, 'CNN', 1),
+      grouped(2, 'US: CNN', 1),
+      grouped(3, 'US: CNN International', 1),
+      stream(4, 'CNN', 2),
+      grouped(5, 'CNN', 2),
+    ],
+    new Map([
+      [1, 'News'],
+      [2, 'Excluded'],
+    ]),
+  );
+  const terms = new Map<number, ClaimTerm>();
+
+  expect(matcher.match(rule, index, { includeGroups: ['News'] }, terms)).toEqual([
+    [1, 1],
+    [2, 2],
+    [3, 3],
+  ]);
+  expect(terms).toEqual(
+    new Map([
+      [1, { kind: 'regex', text: '/^CNN\\b/i' }],
+      [2, { kind: 'alias', text: 'CNN' }],
+      [3, { kind: 'contains', text: 'CNN' }],
+    ]),
+  );
+});
 
 describe('normalize', () => {
   it('strips prefixes and quality suffixes', () => {
