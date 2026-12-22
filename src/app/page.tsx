@@ -2,6 +2,7 @@
 
 import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { AttentionKind } from '@/lib/attention';
 import {
   matchesReliability,
   RELIABILITY_METRICS,
@@ -28,7 +29,9 @@ import { describeSoakProgress } from '@/lib/soak-progress';
 import { describeSoakVideoCoverage, describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredSoakResult } from '@/lib/store';
 import { VERSION } from '@/lib/version';
+import { AttentionInbox } from './attention-inbox';
 import { BackupView } from './backup-view';
+import { ChangeHistory } from './change-history';
 import { ChannelPause } from './channel-pause';
 import { ChannelReliabilityView, useChannelReliability } from './channel-reliability-view';
 import { CheckPanel } from './check-panel';
@@ -301,8 +304,11 @@ const TAB_LABELS = {
   all: 'All channels',
   groups: 'Groups',
   rules: 'Rules',
+  streams: 'Stream search',
   progress: 'Live progress',
+  stability: 'Stability & loops',
   providers: 'Providers',
+  history: 'Change history',
   ranking: 'Ranking',
   quality: 'Quality insights',
   matching: 'Name matching',
@@ -311,8 +317,12 @@ const TAB_LABELS = {
 
 const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
   { id: 'overview', label: 'Overview', views: ['stats', 'dead'] },
-  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules'] },
-  { id: 'reliability', label: 'Reliability', views: ['progress', 'providers'] },
+  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules', 'streams'] },
+  {
+    id: 'reliability',
+    label: 'Reliability',
+    views: ['progress', 'stability', 'providers', 'history'],
+  },
   {
     id: 'optimization',
     label: 'Optimization',
@@ -323,6 +333,12 @@ const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
 
 const areaForTab = (tab: Tab) => AREAS.find((area) => area.views.includes(tab)) ?? AREAS[0]!;
 const DEFAULT_TAB: Tab = 'stats';
+const STABILITY_FINDINGS: ReadonlySet<AttentionKind> = new Set([
+  'stall',
+  'freeze',
+  'loop',
+  'holding-screen',
+]);
 
 const CHANNEL_ACTION_LABELS: Record<ChannelAction, string> = {
   check: 'Check',
@@ -333,7 +349,6 @@ const CHANNEL_ACTION_LABELS: Record<ChannelAction, string> = {
 
 export function tabFromUrl(params: URLSearchParams): Tab {
   const tab = params.get('tab');
-  if (tab === 'streams') return 'all'; // Bookmarks for the retired Stream search tab.
   if (tab && Object.hasOwn(TAB_LABELS, tab)) return tab as Tab;
   // Older links to a group or channel omitted the tab entirely.
   return ['group', 'channel'].some((key) => {
@@ -1566,6 +1581,29 @@ export default function Page() {
           <>
             {tab === 'progress' && <ProgressView />}
 
+            {tab === 'stability' && (
+              <section className="p-5">
+                <h1 className="text-xl font-semibold">Stability &amp; loops</h1>
+                <p className="mt-2 text-sm text-[var(--color-muted)]">
+                  Review playback stalls, freezes, loops and reported holding screens. See{' '}
+                  <a href="?tab=progress" className="underline">
+                    Live progress
+                  </a>{' '}
+                  for the soak queue and running checks.
+                </p>
+                <AttentionInbox
+                  revision={0}
+                  kinds={STABILITY_FINDINGS}
+                  onOpenChannel={(id, gid, action) =>
+                    navigate({ tab: 'groups', group: gid, channel: id, action })
+                  }
+                  onOpenRanking={() => openTab('ranking')}
+                />
+              </section>
+            )}
+
+            {tab === 'history' && <ChangeHistory />}
+
             {tab === 'stats' && (
               <>
                 <ChannelReliabilityView />
@@ -1600,6 +1638,12 @@ export default function Page() {
               <div className="p-5">
                 <StreamGroupsView />
               </div>
+            )}
+            {tab === 'streams' && (
+              <section className="space-y-3 p-5">
+                <h1 className="text-xl font-semibold">Stream search</h1>
+                <StreamSearch />
+              </section>
             )}
             {tab === 'settings' && (
               <>

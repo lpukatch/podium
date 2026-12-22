@@ -65,7 +65,12 @@ import {
 } from './playback-reports';
 import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
-import { isReorderOnly, type ReorderCause, type ReorderHistoryEntry } from './reorder-history';
+import {
+  isReorderOnly,
+  type RecentReorder,
+  type ReorderCause,
+  type ReorderHistoryEntry,
+} from './reorder-history';
 import {
   SOAK_BASELINE_EVENT_LIMIT,
   SOAK_BASELINE_HOUR_MS,
@@ -1226,6 +1231,7 @@ export const PROBE_HISTORY_PER_STREAM = 100;
 
 export const REORDER_HISTORY_MS = 30 * 86_400_000;
 export const REORDER_HISTORY_PER_CHANNEL = 20;
+export const RECENT_REORDERS_LIMIT = 100;
 // Longer than a Dispatcharr channel read (including retries and JWT refresh)
 // plus one write. Renew immediately before the write, in case the read stalled.
 const CHANNEL_ORDER_LOCK_MS = 15 * 60_000;
@@ -5586,6 +5592,25 @@ export class Store {
       REORDER_HISTORY_PER_CHANNEL,
     ) as ReorderHistoryRow[];
     return rows.map(reorderHistoryEntry);
+  }
+
+  recentReorders(channelKeys: ReadonlyMap<number, string>): RecentReorder[] {
+    if (!channelKeys.size) return [];
+    return this.sql(
+      `SELECT history.id, history.channel_id AS channelId, history.source, history.written_at AS at,
+              json_extract(history.before_order, '$[0]') AS beforePrimary,
+              json_extract(history.after_order, '$[0]') AS afterPrimary,
+              history.restored_at AS restoredAt
+         FROM json_each(?) AS current
+         JOIN reorder_history AS history
+           ON history.channel_id = CAST(current.key AS INTEGER) AND history.channel_key = current.value
+        WHERE history.written_at >= ?
+        ORDER BY history.written_at DESC, history.id DESC LIMIT ?`,
+    ).all(
+      JSON.stringify(Object.fromEntries(channelKeys)),
+      Date.now() - REORDER_HISTORY_MS,
+      RECENT_REORDERS_LIMIT,
+    ) as RecentReorder[];
   }
 
   latestReorderForChannel(channelId: number, channelKey: string): ReorderHistoryEntry | null {

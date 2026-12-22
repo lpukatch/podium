@@ -17,7 +17,9 @@ describe('navigation links', () => {
     ['channel=7&action=history', 'groups'],
     ['tab=all&channel=7', 'all'],
     ['tab=settings&section=backup', 'settings'],
-    ['tab=streams', 'all'],
+    ['tab=streams', 'streams'],
+    ['tab=stability', 'stability'],
+    ['tab=history', 'history'],
     ['tab=toString', 'stats'],
   ])('resolves %s to %s', (query, expected) => {
     expect(tabFromUrl(new URLSearchParams(query))).toBe(expected);
@@ -27,6 +29,9 @@ describe('navigation links', () => {
 describe('initial catalogue fetch', () => {
   it('defers it for independently backed monitoring and settings pages', () => {
     expect(needsCatalogue('progress')).toBe(false);
+    expect(needsCatalogue('streams')).toBe(false);
+    expect(needsCatalogue('stability')).toBe(false);
+    expect(needsCatalogue('history')).toBe(false);
     expect(needsCatalogue('settings')).toBe(false);
     expect(needsCatalogue('stats')).toBe(false);
     expect(needsCatalogue('groups')).toBe(true);

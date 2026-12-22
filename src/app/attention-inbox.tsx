@@ -5,6 +5,7 @@ import {
   ATTENTION_GROUPS,
   ATTENTION_KINDS,
   type AttentionFinding,
+  type AttentionKind,
   groupAttentionFindings,
 } from '@/lib/attention';
 import {
@@ -19,10 +20,12 @@ const button =
 
 export function AttentionInbox({
   revision,
+  kinds,
   onOpenChannel,
   onOpenRanking,
 }: {
   revision: number;
+  kinds?: ReadonlySet<AttentionKind>;
   onOpenChannel?: (channelId: number, groupId: number | null, action?: 'check') => void;
   onOpenRanking?: () => void;
 }) {
@@ -93,13 +96,19 @@ export function AttentionInbox({
 
   const active = findings.filter(
     (finding) =>
-      Boolean(finding.hidden) === hidden && (!finding.content || finding.content.expiresAt > now),
+      (!kinds || kinds.has(finding.kind)) &&
+      Boolean(finding.hidden) === hidden &&
+      (!finding.content || finding.content.expiresAt > now),
   );
   const grouped = groupAttentionFindings(active);
   const affected = new Set(active.map((finding) => finding.channelId)).size;
 
   return (
-    <section className="mt-4 space-y-4" aria-label="Attention findings" aria-busy={loading}>
+    <section
+      className="mt-4 space-y-4"
+      aria-label={kinds ? 'Playback findings' : 'Attention findings'}
+      aria-busy={loading}
+    >
       <div className="flex flex-wrap items-center gap-3">
         <p className="text-sm">
           {grouped.length} {hidden ? 'hidden' : 'active'} findings across {affected} channels.
@@ -129,6 +138,7 @@ export function AttentionInbox({
         !unavailable &&
         Object.entries(ATTENTION_GROUPS).map(([group, title]) => {
           const items = grouped.filter(([finding]) => finding?.group === group);
+          if (kinds && items.length === 0) return null;
           return (
             <div key={group} className="rounded-xl border border-[var(--color-line)] p-4">
               <h3 className="mb-2 font-semibold">
