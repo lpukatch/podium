@@ -35,6 +35,7 @@ import {
 } from '@/lib/server/state';
 import { SOAK_CONTENT_EXPIRY_MS } from '@/lib/soak-content';
 import { eventContentContext } from '@/lib/soak-eligibility';
+import { measuredSoakStalls } from '@/lib/soak-progress';
 import { Store } from '@/lib/store';
 import { verdictStatus } from '@/lib/variants';
 
@@ -131,7 +132,7 @@ export async function GET() {
                 : isUsable(verdict.result, weights, audioOnly)
                   ? 'usable'
                   : 'degraded',
-            stalls: soak?.diagnostics?.progress?.stalls,
+            stalls: measuredSoakStalls(soak?.diagnostics?.progress),
             content: audioOnly
               ? undefined
               : describeContent(contentSoak, now.getTime(), holdingScreens.get(channel.id)?.get(id))

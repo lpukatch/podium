@@ -104,7 +104,7 @@ import {
   targetedSoakCheck,
   targetedSoakPriority,
 } from './soak-plan';
-import { describeSoakProgress } from './soak-progress';
+import { describeSoakProgress, measuredSoakStalls } from './soak-progress';
 import {
   describeSoakVideoCoverage,
   describeSoakVisual,
@@ -4107,7 +4107,7 @@ export class Runner {
               promotion.at > (row.last?.completedAt ?? 0);
             return (
               2 * Number(newlyPromoted) +
-              Number(Boolean(row.last?.diagnostics?.progress?.stalls)) +
+              Number(Boolean(measuredSoakStalls(row.last?.diagnostics?.progress))) +
               Number(outliers.has(row.streamId))
             );
           };

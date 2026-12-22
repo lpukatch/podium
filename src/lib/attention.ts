@@ -92,7 +92,10 @@ export function attentionFindings(channel: AttentionChannel): AttentionFinding[]
   const stalls = channel.assigned
     .slice(0, 3)
     .filter((stream) => stream.stalls)
-    .map((stream) => `${stream.name}: ${stream.stalls} media gaps`);
+    .map(
+      (stream) =>
+        `${stream.name}: ${stream.stalls} playback stall${stream.stalls === 1 ? '' : 's'}`,
+    );
   if (stalls.length) add('reliability', 'stall', stalls.join('; '));
 
   const healthy = [...backups, ...channel.alternatives].some(

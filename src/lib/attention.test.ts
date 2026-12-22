@@ -30,12 +30,16 @@ describe('attention findings', () => {
       ...channel,
       assigned: [
         { name: 'Primary', domain: 'a', status: 'usable', stalls: 2 },
-        { name: 'Backup', domain: 'a', status: 'usable' },
+        { name: 'Backup', domain: 'a', status: 'usable', stalls: 1 },
       ],
       alternatives: [{ name: 'Independent', domain: 'b', status: 'usable' }],
     });
     expect(findings).toMatchObject([
-      { group: 'reliability', kind: 'stall' },
+      {
+        group: 'reliability',
+        kind: 'stall',
+        evidence: 'Primary: 2 playback stalls; Backup: 1 playback stall',
+      },
       { group: 'reliability', kind: 'one-provider' },
       { group: 'recommendations', kind: 'diversify' },
     ]);
