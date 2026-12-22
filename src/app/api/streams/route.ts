@@ -4,6 +4,7 @@ import { responseErrorText } from '@/lib/error-text';
 import { parseAlias } from '@/lib/matcher';
 import { catalogueSearchHaystack, leadingWord, matchKey, streamSearchKey } from '@/lib/normalize';
 import { formatQualifiedRule } from '@/lib/qualified-rule';
+import { withSharedClaimAcknowledgments } from '@/lib/server/shared-claim-acknowledgments';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
 import type { SharedStreamClaim } from '@/lib/shared-claims';
 import { wholeNumber } from '@/lib/whole-number';
@@ -148,12 +149,19 @@ export async function GET(request: Request) {
     const all = [...buckets.values()].sort(
       (a, b) => b.count - a.count || a.normalized.localeCompare(b.normalized),
     );
+    const visible = all.slice(0, limit);
+    const annotated = new Map(
+      withSharedClaimAcknowledgments(
+        snap,
+        visible.flatMap((bucket) => bucket.sharedStreams),
+      ).map((stream) => [stream.id, stream]),
+    );
 
     return NextResponse.json({
       query,
       total: all.length,
       truncated: all.length > limit,
-      groups: all.slice(0, limit).map((b) => ({
+      groups: visible.map((b) => ({
         normalized: b.normalized,
         count: b.count,
         providers: [...b.providers].sort(),
@@ -161,7 +169,7 @@ export async function GET(request: Request) {
         claimedBy: b.claimedBy,
         claimedByChannelIds: [...b.claimedByChannelIds],
         sharedStreamCount: b.sharedStreamCount,
-        sharedStreams: b.sharedStreams,
+        sharedStreams: b.sharedStreams.map((stream) => annotated.get(stream.id) ?? stream),
         // Commonest first: the choice being offered is "which of these feeds
         // do I mean", and the long tail of one-off prefixes is noise.
         prefixes: [...b.prefixes]

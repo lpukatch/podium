@@ -10,6 +10,7 @@ import { resolveOrdering } from '@/lib/ordering';
 import { groupFilter } from '@/lib/provider-groups';
 import { reorderChannelKey } from '@/lib/reorder-history';
 import { parseProviders } from '@/lib/rules';
+import { withSharedClaimAcknowledgments } from '@/lib/server/shared-claim-acknowledgments';
 import {
   claims,
   config,
@@ -244,8 +245,10 @@ export async function POST(request: Request) {
       .filter((stream) => stream !== null)
       .slice(0, 300);
     const sharedStreams: SharedStreamClaim[] = [];
+    let savedOwners: Awaited<ReturnType<typeof claims>>['claimedByStream'] | undefined;
     if (matched.length > 0) {
       const { claimedByStream } = await claims(snap);
+      savedOwners = claimedByStream;
       for (const stream of matched) {
         const others = claimedByStream.get(stream.id)?.filter(({ id }) => id !== body.channelId);
         if (!others?.length) continue;
@@ -337,7 +340,7 @@ export async function POST(request: Request) {
       total: hits.length,
       matched,
       sharedStreamCount: sharedStreams.length,
-      sharedStreams: sharedStreams.slice(0, 20),
+      sharedStreams: withSharedClaimAcknowledgments(snap, sharedStreams.slice(0, 20), savedOwners),
       aliasSources,
       groupCounts: Object.fromEntries(groupCounts),
       orphaned,
