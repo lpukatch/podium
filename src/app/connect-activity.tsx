@@ -1,7 +1,11 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import type { ConnectStatusResponse, LivePlaybackStatus } from '@/lib/connect-status';
+import type {
+  ConnectStatusResponse,
+  LivePlaybackStatus,
+  ViewerBufferingEvent,
+} from '@/lib/connect-status';
 
 function timestamp(at: number | null): string {
   return at === null ? 'None yet' : new Date(at).toLocaleString();
@@ -15,6 +19,12 @@ const LABELS = {
   listening: 'Subscriptions configured',
 };
 
+const EVENT_LABELS = {
+  stream_switch: 'Stream switch',
+  channel_error: 'Channel error',
+  channel_buffering: 'Channel buffering',
+};
+
 const DIAGNOSTIC_STATUS = {
   disabled: 'Connect subscriptions are not ready.',
   'needs-window': 'Set quiet soak hours to allow automatic diagnostics.',
@@ -23,7 +33,13 @@ const DIAGNOSTIC_STATUS = {
   confirmed: 'Dispatcharr provided a failure that matched recent viewer playback.',
 };
 
-function LivePlayback({ playback }: { playback: LivePlaybackStatus }) {
+function LivePlayback({
+  playback,
+  buffering,
+}: {
+  playback: LivePlaybackStatus;
+  buffering: ViewerBufferingEvent[];
+}) {
   return (
     <div className="mt-4 border-t border-[var(--color-line)] pt-4">
       <h5 className="text-sm font-semibold">Live playback diagnostics</h5>
@@ -81,6 +97,61 @@ function LivePlayback({ playback }: { playback: LivePlaybackStatus }) {
             </div>
           )}
         </>
+      )}
+      <h6 className="mt-4 text-sm font-medium">Recent buffering events</h6>
+      <p className="mt-1 text-xs text-[var(--color-muted)]">
+        Dispatcharr events matched to recent viewer playback on the same channel and stream. Speed
+        is relative to real time. These events do not affect reliability scores.
+      </p>
+      {buffering.length === 0 ? (
+        <p className="mt-1 text-sm text-[var(--color-muted)]">
+          No buffering events matched to viewer playback in retained history.
+        </p>
+      ) : (
+        <div className="mt-2 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="text-[var(--color-muted)]">
+                {[
+                  'Received',
+                  'Channel',
+                  'Stream ID',
+                  'Speed',
+                  'Empty for',
+                  'Since last buffering',
+                ].map((label) => (
+                  <th key={label} scope="col" className="p-2 font-medium">
+                    {label}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {buffering.map((row) => (
+                <tr key={row.id} className="border-t border-[var(--color-line)]">
+                  <td className="whitespace-nowrap p-2">{timestamp(row.receivedAt)}</td>
+                  <th scope="row" className="p-2 break-all font-normal" title={row.channelKey}>
+                    {row.channelName || row.channelKey}
+                  </th>
+                  <td className="p-2">{row.streamId}</td>
+                  <td className="whitespace-nowrap p-2 tabular-nums">
+                    {row.speed === null ? '—' : `${row.speed.toLocaleString()}×`}
+                  </td>
+                  <td className="whitespace-nowrap p-2 tabular-nums">
+                    {row.emptyForSeconds === null
+                      ? '—'
+                      : `${row.emptyForSeconds.toLocaleString()} s`}
+                  </td>
+                  <td className="whitespace-nowrap p-2 tabular-nums">
+                    {row.sinceLastBufferingSeconds === null
+                      ? '—'
+                      : `${row.sinceLastBufferingSeconds.toLocaleString()} s`}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </div>
   );
@@ -262,7 +333,7 @@ export function ConnectActivityPanel() {
                       <tr key={row.id} className="border-t border-[var(--color-line)]">
                         <td className="whitespace-nowrap p-2">{timestamp(row.receivedAt)}</td>
                         <td className="whitespace-nowrap p-2">
-                          {row.event === 'stream_switch' ? 'Stream switch' : 'Channel error'}
+                          {EVENT_LABELS[row.event] ?? row.event}
                         </td>
                         <td className="p-2 break-all" title={row.channelKey ?? undefined}>
                           {row.channelName || row.channelKey || '—'}
@@ -284,7 +355,7 @@ export function ConnectActivityPanel() {
               </div>
             )}
           </details>
-          <LivePlayback playback={data.livePlayback} />
+          <LivePlayback playback={data.livePlayback} buffering={data.viewerBuffering} />
         </>
       )}
     </section>

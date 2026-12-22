@@ -95,11 +95,36 @@ describe('the connect event receiver', () => {
   });
 
   it('answers 404 for an event it does not subscribe to', async () => {
-    const resp = await call('channel_buffering', 'channel_id=abc', {
+    const resp = await call('channel_reconnect', 'channel_id=abc', {
       'x-podium-connect-token': TOKEN,
     });
     expect(resp.status).toBe(404);
     expect(queued()).toBe(0);
+  });
+
+  it('accepts buffering into diagnostic history without queueing a failure or keeping client data', async () => {
+    const source = 'http://dispatcharr:9191';
+    const store = new Store(join(dir, 'podium.db'));
+    try {
+      store.setSettings({ DISPATCHARR_URL: source, PODIUM_STABILITY: 'true' });
+      const sampledAt = Date.now() - 1000;
+      const payload =
+        'channel_id=abc&stream_id=12&speed=0.72&empty_for=1.8&since_last_buffering=15&client_id=private-client';
+      expect((await call('channel_buffering', payload)).status).toBe(401);
+      expect(
+        (await call('channel_buffering', payload, { 'x-podium-connect-token': TOKEN })).status,
+      ).toBe(204);
+      expect(queued()).toBe(0);
+      expect((await GET().json()).viewerBuffering).toEqual([]);
+      store.matchViewerBuffering(source, sampledAt, Date.now(), () => true);
+      const text = await GET().text();
+      expect(JSON.parse(text).viewerBuffering).toMatchObject([
+        { streamId: 12, speed: 0.72, emptyForSeconds: 1.8, sinceLastBufferingSeconds: 15 },
+      ]);
+      expect(text).not.toContain('private-client');
+    } finally {
+      store.close();
+    }
   });
 
   it('refuses a delivery with no channel to charge', async () => {

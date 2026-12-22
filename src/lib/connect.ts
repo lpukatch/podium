@@ -19,6 +19,7 @@
  *
  *     Podium: stream switch  ->  <PODIUM_CONNECT_URL>/api/connect/events/stream_switch
  *     Podium: channel error  ->  <PODIUM_CONNECT_URL>/api/connect/events/channel_error
+ *     Podium: channel buffering  ->  <PODIUM_CONNECT_URL>/api/connect/events/channel_buffering
  *
  * The names are the contract between this module and the receiver route:
  * integrations are matched by exact name, so an operator renaming one in
@@ -43,8 +44,7 @@ export function connectEventPath(event: ConnectEventName): string {
 
 /** The integration name provisioning manages for one event type. */
 export function connectIntegrationName(event: ConnectEventName): string {
-  if (event === 'stream_switch') return 'Podium: stream switch';
-  return 'Podium: channel error';
+  return `Podium: ${event.replaceAll('_', ' ')}`;
 }
 
 /**

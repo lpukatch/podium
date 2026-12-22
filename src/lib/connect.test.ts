@@ -84,12 +84,13 @@ const INPUT = { podiumUrl: 'http://podium:3456', token: 'tok' };
 
 const STREAM_SWITCH = connectIntegrationName('stream_switch');
 const CHANNEL_ERROR = connectIntegrationName('channel_error');
+const CHANNEL_BUFFERING = connectIntegrationName('channel_buffering');
 
 describe('provisionConnectEvents', () => {
   it('creates one integration per event from nothing', async () => {
     const fake = fakeDispatcharr();
     const result = await provisionConnectEvents(fake.client, INPUT);
-    expect(result.created).toEqual([STREAM_SWITCH, CHANNEL_ERROR]);
+    expect(result.created).toEqual([STREAM_SWITCH, CHANNEL_ERROR, CHANNEL_BUFFERING]);
     const byName = new Map(fake.state.map((row) => [row.name, row]));
     expect(byName.get(STREAM_SWITCH)?.config.url).toBe(
       `http://podium:3456${connectEventPath('stream_switch')}`,
@@ -101,6 +102,10 @@ describe('provisionConnectEvents', () => {
     expect(byName.get(CHANNEL_ERROR)?.subscriptions).toEqual([
       { event: 'channel_error', enabled: true },
     ]);
+    expect(byName.get(CHANNEL_BUFFERING)).toMatchObject({
+      config: { url: 'http://podium:3456/api/connect/events/channel_buffering' },
+      subscriptions: [{ event: 'channel_buffering', enabled: true }],
+    });
   });
 
   it('is idempotent: the second pass touches nothing', async () => {
@@ -166,7 +171,11 @@ describe('provisionConnectEvents', () => {
     ]);
     const result = await provisionConnectEvents(fake.client, INPUT);
     expect(result.removed).toEqual(['Podium: channel failover']);
-    expect(fake.state.map((row) => row.name)).toEqual([STREAM_SWITCH, CHANNEL_ERROR]);
+    expect(fake.state.map((row) => row.name)).toEqual([
+      STREAM_SWITCH,
+      CHANNEL_ERROR,
+      CHANNEL_BUFFERING,
+    ]);
   });
 
   it('keeps an operator integration even when it looks almost managed', async () => {

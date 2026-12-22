@@ -252,6 +252,7 @@ const TOKEN_EXEMPT = new Set([
   '/api/health',
   '/api/connect/events/stream_switch',
   '/api/connect/events/channel_error',
+  '/api/connect/events/channel_buffering',
 ]);
 
 export function checkAccess(request: AccessRequest, policy: AccessPolicy): AccessVerdict {

@@ -35,12 +35,13 @@ import Database from 'better-sqlite3';
 import { createHash, randomUUID } from 'crypto';
 import { mkdirSync } from 'fs';
 import { dirname } from 'path';
-import type { ConnectEventName } from './connect-events';
+import type { BufferingMetrics, ConnectEventName } from './connect-events';
 import type {
   ConnectActivity,
   ConnectDelivery,
   ConnectSummary,
   LivePlaybackSnapshot,
+  ViewerBufferingEvent,
 } from './connect-status';
 import type { LiveChannel } from './dispatcharr';
 import { errorText } from './error-text';
@@ -821,7 +822,7 @@ CREATE INDEX IF NOT EXISTS stream_legs_ended_at ON stream_legs (ended_at);
 CREATE TABLE IF NOT EXISTS connect_events (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     -- 'stream_switch' | 'channel_error' -- the two event types the ledger
-    -- reads. See connect-events.ts for why the rest are not subscribed to.
+    -- reads. Diagnostic buffering events only go into delivery history.
     event              TEXT    NOT NULL,
     -- The channel uuid, spelled as /proxy/ts/status spells its keys, so the
     -- worker's tracker finds the open leg without a catalogue.
@@ -872,7 +873,11 @@ CREATE TABLE IF NOT EXISTS connect_delivery_history (
     reason TEXT NOT NULL DEFAULT '',
     received_at INTEGER NOT NULL,
     status INTEGER NOT NULL,
-    error TEXT
+    error TEXT,
+    speed REAL,
+    empty_for_seconds REAL,
+    since_last_buffering_seconds REAL,
+    viewer_source TEXT
 );
 CREATE INDEX IF NOT EXISTS connect_delivery_history_received
     ON connect_delivery_history (received_at);
@@ -987,7 +992,7 @@ interface StagedHoldingSample {
   streamHash: string;
 }
 
-/** One queued Connect delivery, between the webhook route and the ledger. */
+/** A sanitized delivery; only ledger events are queued for folding. */
 export interface ConnectEventRow {
   event: ConnectEventName;
   channelName?: string;
@@ -995,6 +1000,7 @@ export interface ConnectEventRow {
   streamId: number | null;
   previousStreamId: number | null;
   reason: string;
+  buffering?: BufferingMetrics;
   receivedAt: number;
 }
 
@@ -1859,6 +1865,10 @@ export class Store {
         ['soak_results', 'holding_reference_id INTEGER'],
         ['playback_reports', 'holding_sample TEXT'],
         ['playback_reports', 'holding_sample_at INTEGER'],
+        ['connect_delivery_history', 'speed REAL'],
+        ['connect_delivery_history', 'empty_for_seconds REAL'],
+        ['connect_delivery_history', 'since_last_buffering_seconds REAL'],
+        ['connect_delivery_history', 'viewer_source TEXT'],
         // Rules Podium itself last generated, kept separate from the merged
         // ruleset so stale-rule pruning never treats hand-written rules as its own.
         ['teamarr_rules', "generated TEXT NOT NULL DEFAULT '[]'"],
@@ -4228,7 +4238,7 @@ export class Store {
   }
 
   /**
-   * Queue a Connect delivery for the worker's ledger.
+   * Record a Connect delivery and queue only ledger events for the worker.
    *
    * Called from the webhook route, one insert per delivery, in the route's own
    * connection: the worker may be mid-drain of the same table, and SQLite's
@@ -4245,17 +4255,20 @@ export class Store {
          VALUES (?, ?, ?, ?, ?, ?)`,
       );
       for (const event of events) {
-        insert.run(
-          event.event,
-          event.channelKey,
-          event.streamId,
-          event.previousStreamId,
-          event.reason,
-          event.receivedAt,
-        );
+        if (event.event !== 'channel_buffering') {
+          insert.run(
+            event.event,
+            event.channelKey,
+            event.streamId,
+            event.previousStreamId,
+            event.reason,
+            event.receivedAt,
+          );
+        }
         this.sql(`INSERT INTO connect_delivery_history
-          (event, channel_key, channel_name, stream_id, previous_stream_id, reason, received_at, status)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 204)`).run(
+          (event, channel_key, channel_name, stream_id, previous_stream_id, reason, received_at,
+           status, speed, empty_for_seconds, since_last_buffering_seconds)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 204, ?, ?, ?)`).run(
           event.event,
           event.channelKey.slice(0, 200),
           event.channelName?.slice(0, 200) ?? null,
@@ -4263,6 +4276,9 @@ export class Store {
           event.previousStreamId,
           event.reason.slice(0, 200),
           event.receivedAt,
+          event.buffering?.speed ?? null,
+          event.buffering?.emptyForSeconds ?? null,
+          event.buffering?.sinceLastBufferingSeconds ?? null,
         );
         this.sql(`UPDATE connect_activity SET accepted = accepted + 1,
           last_received_at = MAX(COALESCE(last_received_at, 0), ?) WHERE id = 1`).run(
@@ -4271,6 +4287,42 @@ export class Store {
       }
       this.trimConnectHistory();
     })();
+  }
+
+  /** Only retain the source of the viewer match, never the client metadata. */
+  matchViewerBuffering(
+    source: string,
+    sampledAt: number,
+    now: number,
+    matches: (channelKey: string, streamId: number) => boolean,
+  ): void {
+    this.db
+      .transaction(() => {
+        const candidates = this.sql(`SELECT id, channel_key AS channelKey, stream_id AS streamId
+        FROM connect_delivery_history WHERE event = 'channel_buffering' AND status = 204
+        AND viewer_source IS NULL AND channel_key IS NOT NULL AND stream_id IS NOT NULL
+        AND received_at BETWEEN ? AND ?`).all(sampledAt, now) as Array<{
+          id: number;
+          channelKey: string;
+          streamId: number;
+        }>;
+        const mark = this.sql('UPDATE connect_delivery_history SET viewer_source = ? WHERE id = ?');
+        for (const { id, channelKey, streamId } of candidates) {
+          if (matches(channelKey, streamId)) mark.run(source, id);
+        }
+      })
+      .immediate();
+  }
+
+  viewerBuffering(source: string): ViewerBufferingEvent[] {
+    return this.sql(`SELECT id, channel_key AS channelKey, channel_name AS channelName,
+      stream_id AS streamId, received_at AS receivedAt, speed, empty_for_seconds AS emptyForSeconds,
+      since_last_buffering_seconds AS sinceLastBufferingSeconds FROM connect_delivery_history
+      WHERE event = 'channel_buffering' AND viewer_source = ? AND received_at >= ?
+      ORDER BY id DESC LIMIT 25`).all(
+      source,
+      Date.now() - STABILITY_HISTORY_MS,
+    ) as ViewerBufferingEvent[];
   }
 
   /** Refusals keep a fixed diagnostic, never the unauthenticated body or token. */

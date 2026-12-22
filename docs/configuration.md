@@ -356,10 +356,9 @@ it is why this is a switch rather than an unconditional behaviour.
 
 ### Dispatcharr's live stream events
 
-`PODIUM_CONNECT_EVENTS` adds a second, better-informed witness to the same
-ledger. Dispatcharr's Connect webhooks can report stream failures as they
-happen, and on builds with the richer live-stream events (#1564) those events
-name the stream involved. Two are worth hearing about:
+`PODIUM_CONNECT_EVENTS` lets Dispatcharr report stream failures and buffering
+as they happen. On builds with the richer live-stream events (#1564), these
+events name the stream involved:
 
 - **`stream_switch`** — which stream the channel moved off, which one it moved
   to, and why. Podium closes the leg at the instant of the switch instead of at
@@ -370,11 +369,14 @@ name the stream involved. Two are worth hearing about:
   the channel vanishes from `/proxy/ts/status`, and a vanished channel is
   charged to nobody because a viewer turning the TV off looks the same. The
   event names the stream that died, so the charge lands after all.
-
-The other live-proxy events are deliberately not subscribed to. `channel_failover`
-says less about the same instant `stream_switch` does, and `channel_buffering`
-and `channel_reconnect` describe the stall the byte counter already catches on
-the next sample — subscribing would count those episodes twice.
+- **`channel_buffering`** shows brief stalls under Settings → Checking streams →
+  Live playback diagnostics. Podium matches the channel and stream to the
+  latest prior sample with confirmed viewer playback, up to 30 seconds old.
+  Set a distinct `PODIUM_PROBE_CLIENT_USER_AGENT` so Podium can exclude its own
+  probes. Podium stores no client details. Dispatcharr v0.35.0 can include speed
+  relative to real time, seconds the buffer was empty, and seconds since the
+  last buffering event. Older deliveries can omit these values. Buffering
+  events do not change scores or queue soaks.
 
 The sampling above stays on underneath. Events say *when*; only the samples say
 *how long* — a delivery carries no watch time, so the poller remains what turns
@@ -384,10 +386,9 @@ inferred behaviour.
 Setting it up needs one address: `PODIUM_CONNECT_URL`, the base URL Dispatcharr
 can reach this install at (`http://podium:3456` between containers; inside
 Kubernetes that is usually the service DNS, not the name a browser uses). With
-the setting on, the worker subscribes itself — one webhook per event, named
-`Podium: stream switch` and `Podium: channel error` — and repairs that
-subscription whenever it drifts, including re-enabling one that was disabled by
-hand and removing ones left over from an older shape of this feature.
+the setting on, the worker manages one webhook per event: `Podium: stream switch`,
+`Podium: channel error`, and `Podium: channel buffering`. It repairs changes to
+these subscriptions, re-enables disabled ones, and removes obsolete ones.
 Integrations in Dispatcharr's Connections list that are *not* Podium-named are
 never touched. Turning the setting off (or clearing the address) takes Podium's
 webhooks back down, so the switch is the whole contract. Each webhook carries a

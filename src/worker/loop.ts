@@ -42,7 +42,7 @@ import {
   teamarrPenaltyRecovered,
 } from '../lib/teamarr-penalty-automation';
 import { DEFER_RETRY_MS, syncToTeamarr } from '../lib/teamarr-sync';
-import { viewerDiagnosticTargets } from '../lib/viewer-diagnostics';
+import { viewerDiagnosticTargets, viewerPlaybackMatcher } from '../lib/viewer-diagnostics';
 
 export type Log = (message: string) => void;
 
@@ -817,12 +817,11 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     try {
       const probeAgent = live.PODIUM_PROBE_CLIENT_USER_AGENT.trim();
       const evidenceSource = JSON.stringify([live.DISPATCHARR_URL, probeAgent]);
-      const scheduleViewerDiagnostics = Boolean(
-        live.PODIUM_CONNECT_EVENTS &&
-          live.PODIUM_CONNECT_URL.trim() &&
-          probeAgent &&
-          parseSoakWindow(live.PODIUM_SOAK_WINDOW),
+      const collectViewerEvidence = Boolean(
+        live.PODIUM_CONNECT_EVENTS && live.PODIUM_CONNECT_URL.trim() && probeAgent,
       );
+      const scheduleViewerDiagnostics =
+        collectViewerEvidence && Boolean(parseSoakWindow(live.PODIUM_SOAK_WINDOW));
       // Converge Dispatcharr's subscriptions first: a delivery that only
       // starts flowing after this poll is one sample later than it had to be,
       // where a subscription left broken is a ledger that never hears about
@@ -850,9 +849,24 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       }
       const poller = await sessionClient(live);
       const at = Date.now();
+      if (
+        holding &&
+        !stopping &&
+        collectViewerEvidence &&
+        viewerEvidence?.source === evidenceSource
+      ) {
+        const matches = viewerPlaybackMatcher(viewerEvidence, at);
+        if (matches) {
+          try {
+            store.matchViewerBuffering(live.DISPATCHARR_URL, viewerEvidence.at, at, matches);
+          } catch (error) {
+            log(`could not match viewer buffering events: ${errorText(error)}`);
+          }
+        }
+      }
       const channels = await poller.liveChannels(undefined, {
         ...activityOptions(live),
-        ...(scheduleViewerDiagnostics && { viewerEvidenceUserAgent: probeAgent }),
+        ...(collectViewerEvidence && { viewerEvidenceUserAgent: probeAgent }),
       });
       if (holding && !stopping) {
         try {
@@ -861,7 +875,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
           log(`could not record live playback diagnostics: ${errorText(error)}`);
         }
       }
-      viewerEvidence = scheduleViewerDiagnostics ? { at, channels, source: evidenceSource } : null;
+      viewerEvidence = collectViewerEvidence ? { at, channels, source: evidenceSource } : null;
       const samples: SessionSample[] = channels.map((channel) => ({
         at,
         channelKey: channel.key,
