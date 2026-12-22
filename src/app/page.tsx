@@ -665,11 +665,12 @@ export default function Page() {
     [tab, section, groupId, channelId],
   );
 
-  const changeChannelView = (view: ChannelView) => {
+  const changeChannelView = (view: ChannelView, replace = false) => {
     const url = new URL(window.location.href);
     url.searchParams.set('tab', 'all');
     writeChannelView(url.searchParams, view);
-    window.history.pushState(null, '', url);
+    if (replace) window.history.replaceState(null, '', url);
+    else window.history.pushState(null, '', url);
     setChannelView(view);
     setShowAllChannels(false);
   };
@@ -1212,7 +1213,8 @@ export default function Page() {
 
   const allChannels = useMemo(() => {
     if (!channelView) return [];
-    const { filter, group, backups, sort, showDisabled } = channelView;
+    const { query, filter, group, backups, sort, showDisabled } = channelView;
+    const nameQuery = query.trim().toLowerCase();
     const out: Array<ChannelRow & { groupName: string; groupId: number | null; groupMode: Mode }> =
       [];
     for (const g of groups) {
@@ -1228,6 +1230,7 @@ export default function Page() {
     }
     return out
       .filter((c) => {
+        if (nameQuery && !c.name.toLowerCase().includes(nameQuery)) return false;
         if (reliabilityIds !== null && !reliabilityIds.has(c.id)) return false;
         if (backups !== null && Math.max(0, c.assigned - 1) !== backups) return false;
         if (filter === 'regex') return c.regexCount > 0;
@@ -1990,6 +1993,17 @@ export default function Page() {
                     className="mt-3 border-t border-[var(--color-line)] pt-3"
                   >
                     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                      <label className="flex min-w-0 flex-col gap-1 text-sm">
+                        Channel name contains
+                        <input
+                          type="search"
+                          className={`${btn} w-full`}
+                          value={channelView.query}
+                          onChange={(event) =>
+                            changeChannelView({ ...channelView, query: event.target.value }, true)
+                          }
+                        />
+                      </label>
                       <label className="flex min-w-0 flex-col gap-1 text-sm">
                         Group
                         <select

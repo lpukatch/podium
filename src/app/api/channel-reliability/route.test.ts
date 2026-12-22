@@ -1,6 +1,11 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelReliabilityReport } from '@/lib/channel-reliability';
-import { AFTER_EPG_START, DEFAULT_POLICY } from '@/lib/eligibility';
+import { AFTER_EPG_START, ASSIGNED, DEFAULT_POLICY } from '@/lib/eligibility';
+import type { ProbeResult } from '@/lib/probe';
+import { Store } from '@/lib/store';
 import { GET } from './route';
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   guide: vi.fn(),
   url: 'https://dispatcharr.example',
   ttl: 60_000,
+  dbPath: ':memory:',
+  identityFixture: false,
 }));
 
 vi.mock('@/lib/dispatcharr', () => ({
@@ -20,15 +27,25 @@ vi.mock('@/lib/dispatcharr', () => ({
 vi.mock('@/lib/server/state', () => ({
   cachedCatalogue: () => ({
     fetchedAt: Date.now(),
-    channels: [{ id: 7, groupId: 10, tvgId: 'sports', streams: [] }],
+    channels: mocks.identityFixture
+      ? [
+          { id: 7, groupId: 10, streams: [11] },
+          { id: 8, groupId: 10, streams: [12] },
+        ]
+      : [{ id: 7, groupId: 10, tvgId: 'sports', streams: [] }],
     groups: [{ id: 10, name: 'Sports' }],
     providers: [],
-    streams: [],
+    streams: mocks.identityFixture
+      ? [
+          { id: 11, streamHash: 'replacement', providerId: 1 },
+          { id: 12, streamHash: 'unchanged', providerId: 1 },
+        ]
+      : [],
   }),
   channelCeilings: () => new Map(),
   channelFloors: () => new Map(),
   config: () => ({
-    dbPath: ':memory:',
+    dbPath: mocks.dbPath,
     DISPATCHARR_URL: mocks.url,
     hasCredentials: true,
     PODIUM_EPG_TTL_MS: mocks.ttl,
@@ -38,7 +55,10 @@ vi.mock('@/lib/server/state', () => ({
   groupPatterns: () => [],
   matcher: () => ({ rules: new Map() }),
   ordering: () => undefined,
-  policies: () => new Map([[10, { ...DEFAULT_POLICY, mode: AFTER_EPG_START }]]),
+  policies: () =>
+    new Map([
+      [10, { ...DEFAULT_POLICY, mode: mocks.identityFixture ? ASSIGNED : AFTER_EPG_START }],
+    ]),
 }));
 
 async function channelState() {
@@ -89,4 +109,53 @@ describe('reliability programme guide', () => {
     mocks.guide.mockResolvedValueOnce([]);
     expect(await channelState()).toBe('schedule-unavailable');
   });
+});
+
+it('counts probe and soak results only for the current stream identity', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-reliability-'));
+  mocks.dbPath = join(dir, 'podium.db');
+  mocks.identityFixture = true;
+  try {
+    const store = new Store(mocks.dbPath);
+    try {
+      const result = {
+        alive: true,
+        black: false,
+        width: 1920,
+        height: 1080,
+        bitrateKbps: 5000,
+      } as ProbeResult;
+      const soak = {
+        heldMs: 40_000,
+        drops: 0,
+        failedDials: 0,
+        unreachable: false,
+        stopped: false,
+        legs: [],
+      };
+      store.put(11, 'previous', result);
+      store.finishSoak(11, soak, undefined, 'previous');
+      store.put(12, 'unchanged', result);
+      store.finishSoak(12, soak, undefined, 'unchanged');
+    } finally {
+      store.close();
+    }
+
+    const response = await GET();
+    expect(response.status).toBe(200);
+    const report: ChannelReliabilityReport = await response.json();
+    expect(report.channels).toMatchObject([
+      { id: 7, state: 'awaiting', measuredPrimary: false, metrics: ['unmeasured'] },
+      {
+        id: 8,
+        state: 'degraded',
+        measuredPrimary: true,
+        metrics: ['healthy-primary', 'single-feed', 'fresh-primary', 'long-check'],
+      },
+    ]);
+  } finally {
+    mocks.dbPath = ':memory:';
+    mocks.identityFixture = false;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

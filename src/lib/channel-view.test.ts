@@ -23,6 +23,7 @@ describe('channel view links', () => {
   it('round trips combined criteria and leaves navigation parameters alone', () => {
     const view = {
       ...DEFAULT_CHANNEL_VIEW,
+      query: 'Sports',
       group: 42,
       backups: 0,
       filter: 'dead',
@@ -39,12 +40,13 @@ describe('channel view links', () => {
     expect(params.toString()).toBe('tab=all&channel=7');
   });
 
-  it('ignores a retired name filter while keeping other criteria', () => {
+  it('preserves an existing name filter alongside other criteria', () => {
     const params = new URLSearchParams('tab=all&q=Sports&backups=0');
-    const view = { ...DEFAULT_CHANNEL_VIEW, backups: 0 };
+    const view = { ...DEFAULT_CHANNEL_VIEW, query: 'Sports', backups: 0 };
     expect(readChannelView(params)).toEqual(view);
+    expect(countChannelOptions(view)).toBe(2);
     writeChannelView(params, view);
-    expect(params.toString()).toBe('tab=all&backups=0');
+    expect(params.toString()).toBe('tab=all&q=Sports&backups=0');
   });
 
   it.each([
