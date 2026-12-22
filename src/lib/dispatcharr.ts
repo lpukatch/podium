@@ -94,6 +94,29 @@ export interface Stream {
   /** The stream profile Dispatcharr applies at playback, when the API provides one. */
   streamProfileId?: number | null;
   is_stale?: boolean;
+  /** Dispatcharr's last measurement of the provider's initial burst. */
+  joinPrebufferSeconds?: number;
+}
+
+export function readJoinPrebufferSeconds(stats: Record<string, unknown>): number | undefined {
+  const value = stats.join_prebuffer_seconds;
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function parseStreamStats(raw: unknown): Record<string, unknown> {
+  let parsed = raw;
+  try {
+    // Older writers could leave a double-encoded object in this field.
+    if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+    if (typeof parsed === 'string') parsed = JSON.parse(parsed);
+  } catch {
+    throw new Error('Unexpected stream stats format');
+  }
+  if (parsed == null) return {};
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Unexpected stream stats format');
+  }
+  return parsed as Record<string, unknown>;
 }
 
 /**
@@ -1052,11 +1075,20 @@ export class DispatcharrClient {
       stream_profile?: number | { id?: number | string | null } | null;
       stream_profile_id?: number | string | null;
       is_stale?: boolean;
+      stream_stats?: unknown;
     };
     const rows = await this.paged<Row>('/api/channels/streams/');
     const out: Stream[] = [];
     for (const row of rows) {
       if (!row.url) continue;
+      let joinPrebufferSeconds: number | undefined;
+      if (row.stream_hash && !row.is_stale && row.stream_stats != null) {
+        try {
+          joinPrebufferSeconds = readJoinPrebufferSeconds(parseStreamStats(row.stream_stats));
+        } catch {
+          // Optional display metadata must not prevent discovery of the stream.
+        }
+      }
       out.push({
         id: row.id,
         name: row.name ?? '',
@@ -1067,6 +1099,7 @@ export class DispatcharrClient {
         groupId: row.channel_group ?? null,
         streamProfileId: streamProfileId(row),
         ...(typeof row.is_stale === 'boolean' ? { is_stale: row.is_stale } : {}),
+        ...(joinPrebufferSeconds === undefined ? {} : { joinPrebufferSeconds }),
       });
     }
     return out;
@@ -1321,7 +1354,7 @@ export class DispatcharrClient {
     );
   }
 
-  /** Read the current identity and stats before changing only the content fields. */
+  /** Read the current identity and stats before replacing or merging stats. */
   async streamStats(streamId: number): Promise<{
     streamHash: string;
     stats: Record<string, unknown>;
@@ -1335,20 +1368,9 @@ export class DispatcharrClient {
       is_stale?: boolean;
       stream_stats?: unknown;
     };
-    let parsed = row.stream_stats;
-    try {
-      // Older writers could leave a double-encoded object in this field.
-      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-      if (typeof parsed === 'string') parsed = JSON.parse(parsed);
-    } catch {
-      throw new Error('Unexpected stream stats format');
-    }
-    if (parsed != null && (typeof parsed !== 'object' || Array.isArray(parsed))) {
-      throw new Error('Unexpected stream stats format');
-    }
     return {
       streamHash: row.is_stale ? '' : (row.stream_hash ?? ''),
-      stats: (parsed as Record<string, unknown> | null | undefined) ?? {},
+      stats: parseStreamStats(row.stream_stats),
     };
   }
 

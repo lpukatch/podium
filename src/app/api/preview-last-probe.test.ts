@@ -88,6 +88,7 @@ describe('preview currentOrder exposes the last probe', () => {
         name: `S${id}`,
         providerId: 1,
         groupId: null,
+        ...(id === UNPROBED ? { joinPrebufferSeconds: 2.75 } : {}),
       })),
     });
     state.index.mockResolvedValue({ normalized: new Map() });
@@ -154,6 +155,12 @@ describe('preview currentOrder exposes the last probe', () => {
     ]) {
       expect(row?.[key], key).toBeNull();
     }
+  });
+
+  it('reports Dispatcharr join prebuffer independently of Podium probe results', async () => {
+    const rows = await currentOrder();
+    expect(rows.find((r) => r.id === UNPROBED)?.joinPrebufferSeconds).toBe(2.75);
+    expect(rows.find((r) => r.id === PROBED)?.joinPrebufferSeconds).toBeNull();
   });
 
   it('does not call an unmeasured bitrate low, nor an undeclared transfer SDR', async () => {

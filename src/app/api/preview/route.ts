@@ -224,6 +224,7 @@ export async function POST(request: Request) {
         assigned: assigned.has(id),
         matched: matchedIds.has(id),
         currentRank: currentOrder.get(id) ?? null,
+        joinPrebufferSeconds: stream.is_stale ? null : (stream.joinPrebufferSeconds ?? null),
         // The channel's radio classification participates, exactly as a pass
         // would resolve it -- see `channelIsAudioOnly`.
         ...lastProbeFields(verdicts.get(id), weights, channelIsAudioOnly(groupPolicy, channel)),

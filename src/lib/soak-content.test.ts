@@ -491,6 +491,35 @@ describe('global content stats', () => {
     }
   });
 
+  it('keeps the current Dispatcharr join prebuffer without retaining unrelated probe fields', async () => {
+    const store = new Store(':memory:');
+    const client = {
+      streamStats: vi.fn(async () => ({
+        streamHash: 'current',
+        stats: { join_prebuffer_seconds: 3.25, quality_score: 0.9 },
+      })),
+      setStreamStats: vi.fn(),
+    };
+    try {
+      await publishProbeStats(client, store, source, 4, 'current', { alive: true });
+      expect(client.setStreamStats).toHaveBeenCalledWith(4, {
+        alive: true,
+        join_prebuffer_seconds: 3.25,
+      });
+      client.setStreamStats.mockClear();
+
+      await publishProbeStats(client, store, source, 4, 'replaced', { alive: true });
+      client.streamStats.mockResolvedValueOnce({
+        streamHash: '', // Dispatcharr marks a stale row as having no usable identity.
+        stats: { join_prebuffer_seconds: 3.25, quality_score: 0.9 },
+      });
+      await publishProbeStats(client, store, source, 4, 'current', { alive: true });
+      expect(client.setStreamStats).not.toHaveBeenCalled();
+    } finally {
+      store.close();
+    }
+  });
+
   it('publishes only fresh evidence with a matching identity envelope', () => {
     const evidence = record([sample(Array(40).fill(85), 2), sample(Array(40).fill(85), 8)]);
     const at = BASE + 8 * MINUTE;
