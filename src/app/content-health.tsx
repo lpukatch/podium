@@ -11,7 +11,7 @@ import {
 import type { StoredSoakResult } from '@/lib/store';
 
 const button =
-  'rounded border border-[var(--color-line)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-50';
+  'min-h-11 rounded-lg border border-[var(--color-line)] px-3 py-2 hover:border-[var(--color-accent)] disabled:opacity-50';
 
 export function useContentClock() {
   const [now, setNow] = useState(Date.now);
@@ -22,7 +22,7 @@ export function useContentClock() {
   return now;
 }
 
-function Time({ value }: { value: number }) {
+export function Time({ value }: { value: number }) {
   const date = new Date(value);
   return <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>;
 }
