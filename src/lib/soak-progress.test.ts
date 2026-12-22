@@ -29,12 +29,44 @@ describe('soak media progress', () => {
           [0, 0],
           [1_000, 1_000],
           [6_000, 2_000],
-          [7_000, 7_000],
-          [13_000, 8_000],
+          [7_000, 3_000],
+          [13_000, 4_000],
         ],
         14_000,
       ),
     ).toEqual({ version: 2, observedMs: 13_000, stalledMs: 9_000, longestGapMs: 5_000, stalls: 2 });
+  });
+
+  it('counts two stalls separated by steady real-time playback without a catch-up burst', () => {
+    expect(
+      measure(
+        [
+          [0, 0],
+          [1_000, 1_000],
+          [2_000, 2_000],
+          [7_000, 3_000],
+          ...Array.from({ length: 10 }, (_, i) => [8_000 + i * 1_000, 4_000 + i * 1_000]),
+          [22_000, 14_000],
+        ],
+        23_000,
+      ),
+    ).toMatchObject({ stalls: 2, stalledMs: 8_000, longestGapMs: 4_000 });
+  });
+
+  it('does not combine a recovered shortfall with a short gap at the deadline', () => {
+    expect(
+      measure(
+        [
+          [0, 0],
+          [1_000, 1_000],
+          [2_000, 2_000],
+          [5_500, 2_500],
+          [6_500, 3_500],
+          [7_500, 4_500],
+        ],
+        9_500,
+      ),
+    ).toMatchObject({ stalls: 0, stalledMs: 0, longestGapMs: 3_000 });
   });
 
   it('counts steady under-delivery as one stall without counting the same shortfall twice', () => {

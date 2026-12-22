@@ -15,8 +15,8 @@ const REPORT_JITTER_MS = 1_000;
 export class SoakProgressMonitor {
   private previous: { mediaMs: number; at: number } | undefined;
   private observing = false;
-  private balanceMs = 0;
-  private stalling = false;
+  private bufferedMs = 0;
+  private shortfallMs = 0;
   private reportIntervalMs = 0;
   private result: SoakProgress = {
     version: 2,
@@ -45,16 +45,14 @@ export class SoakProgressMonitor {
     } else {
       // Segmented feeds can update the clock in bursts. A gap in reports is
       // not evidence of starvation if the reports account for the media time.
-      const balance = this.balanceMs + advance - elapsed;
+      const balance = this.bufferedMs + advance - elapsed;
       if (this.observing) {
-        if (balance >= -REPORT_JITTER_MS) {
+        if (advance >= elapsed - REPORT_JITTER_MS) {
           this.reportIntervalMs = Math.max(this.reportIntervalMs, elapsed);
         }
-        this.record(elapsed, balance);
-      } else {
-        // Credit early media, but do not start with a debt from startup.
-        this.balanceMs = Math.max(0, balance);
+        this.record(elapsed, Math.max(0, -balance));
       }
+      this.bufferedMs = Math.max(0, balance);
     }
     this.observing = true;
     this.previous = { mediaMs, at };
@@ -65,32 +63,32 @@ export class SoakProgressMonitor {
       const elapsed = at - this.previous.at;
       // We stopped before the next report. Allow at least as long as an
       // observed healthy interval, or longer if earlier media still covers it.
-      const extra = Math.max(0, elapsed - Math.max(this.balanceMs, this.reportIntervalMs));
-      this.record(elapsed, Math.min(0, this.balanceMs) - extra);
+      const extra = Math.max(0, elapsed - Math.max(this.bufferedMs, this.reportIntervalMs));
+      this.record(elapsed, extra);
     }
     return this.result.observedMs > 0 ? this.result : undefined;
   }
 
   private resetBalance(): void {
-    this.balanceMs = 0;
-    this.stalling = false;
+    this.bufferedMs = 0;
+    this.shortfallMs = 0;
     this.reportIntervalMs = 0;
   }
 
-  private record(elapsed: number, balance: number): void {
-    const previousGap = Math.max(0, Math.round(-this.balanceMs));
-    const gap = Math.max(0, Math.round(-balance));
-    this.balanceMs = balance;
+  private record(elapsed: number, uncovered: number): void {
     this.result.observedMs += Math.max(0, Math.round(elapsed));
+    // Consecutive shortfalls can add up to a stall. Once the feed sustains
+    // real time again, it need not repay old missing media to end the episode.
+    const previousGap = Math.round(this.shortfallMs);
+    this.shortfallMs = uncovered > 0 ? this.shortfallMs + uncovered : 0;
+    const gap = Math.round(this.shortfallMs);
     this.result.longestGapMs = Math.max(this.result.longestGapMs, gap);
-    if (this.stalling) {
-      // Count only new missing media until the feed catches up.
-      this.result.stalledMs += Math.max(0, gap - previousGap);
-      if (balance >= 0) this.stalling = false;
-    } else if (gap >= GAP_MS) {
-      this.stalling = true;
+    if (gap < GAP_MS) return;
+    if (previousGap < GAP_MS) {
       this.result.stalledMs += gap;
       this.result.stalls += 1;
+    } else {
+      this.result.stalledMs += gap - previousGap;
     }
   }
 }
