@@ -1,5 +1,54 @@
 # Phase 5 soak baseline (#674, #657)
 
+## Overnight production baseline: December 22, 2026
+
+At 09:34 Eastern, the web and worker both returned HTTP 200 on
+`1.20.0+gf5a1aef`. The report covers UTC buckets from December 21 15:00
+through December 22 14:34. No diagnostic ran to collect this report.
+
+| Work | Eligible / attempts / adequate | Median / p95 delay bucket ceiling | Opens / reopens | Connection-seconds |
+| --- | ---: | ---: | ---: | ---: |
+| Confirmation | 50 / 6 / 5 | 30 min / 60 min | 6 / 0 | 1,440 |
+| Event | 302 / 22 / 20 | 30 min / 30 min | 28 / 6 | 5,000 |
+| Routine | 70,569 / 1,410 / 165 | >60 min / >60 min | 1,749 / 339 | 238,715 |
+| Recovery | 0 / 0 / 0 | No starts | 0 / 0 | 0 |
+
+Twenty of 172 distinct eligible event programmes received adequate coverage
+(11.6%). Reservations blocked 43 confirmation and 237 event opportunities.
+Routine work recorded 802 busy and 200 reserved sampler outcomes. The deployed
+planner admitted at most one targeted check per pass. It gave screening priority
+over confirmation and released routine media work to compete after the reservation.
+
+Across 34 passes, the worker averaged 11.6 free slots, 8.8 usable slots and
+1,445 MiB of available memory. Two passes had no usable capacity. The pod
+snapshot showed 58m CPU and 582 MiB working set. Peak cgroup memory since pod
+start was 817 MiB against 2 GiB. The 69,084 routine provider deferrals include
+per-pass lane quotas. They do not measure provider refusals or establish how
+much capacity a specific provider had when a candidate was ready.
+
+USA 4K (217330, channel 24502) was still waiting on a 180-second catalogue-wide
+check queued at 17:28 Eastern the previous day. Its separate targeted diagnostic
+completed December 20 at 21:22 Eastern with a suspected loop. Of 2,009 remaining
+bulk requests, 514 catalogued streams shared its provider and 275 had lower
+stream IDs. Equal timestamps drain by stream ID. The catalogue showed 81029 first
+and 217330 second. The deployed history table was empty, with no automatic
+recovery attempts recorded. Neither the order nor expiry proves recovery.
+
+### Scheduler comparison
+
+The local replay runs three targeted diagnostics in one overnight pass with a
+peak of one media sampler. The previous planner admitted one. The USA replay
+uses the stored due time after restart. A 180-second bulk request shares the
+confirmation's 240-second connection if the stream and programme agree. A busy
+sampler leaves the evidence suspected.
+
+The scheduler admits serial media checks only when they fit the pass and
+individual deadlines. It reserves a provider lane slot for pending serial work
+while letting reliability checks use spare slots. It records `blocked_lane_quota`
+separately from `blocked_provider`. Compare these counters on the approved
+deployment before attributing further delays to providers. The replay does not
+establish live coverage or a resource savings percentage.
+
 ## Deployed check: 2026-12-21 UTC
 
 `kubectl` showed one ready `iptv/podium` replica, zero restarts, and a healthy web
@@ -48,6 +97,8 @@ slots per pass. `mean_available_memory_bytes` is already averaged per pass.
 A phase with no slots counts as a capacity-blocked pass without
 enumerating the catalogue. An interruption can lose the current phase's
 aggregate, but cannot discard previously saved hours.
+`blocked_deadline` means there was too little time for a complete check.
+It does not record a recovery or a partial verdict.
 
 ## Local 2160p HEVC pair
 
@@ -96,6 +147,7 @@ for mode in copy sample; do
     SOAK_RESOURCE_FILE="$1/$2.resources" \
       node_modules/.bin/tsx src/scripts/soak-baseline.ts \
       "$1/loop.ts" "$1/measure" "$2" 3840 2160 50 &&
+    sleep 0.4 &&
     cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak"
   ' _ "$work" "$mode"
 done
@@ -104,6 +156,30 @@ done
 The resource files list sampled FFmpeg CPU-seconds and peak RSS in KiB.
 Use a dedicated, identically limited container for subsequent comparisons and
 record its peak memory separately.
+
+### December 22 paired duration experiment (#680)
+
+Repeat the copy and sample runs at 50 and 35 seconds on each clip above.
+This run used the same CPU model, FFmpeg version, pacing, and 2 GiB cgroup limit.
+Each run used one loopback connection, no reopens and one decoder for sampling.
+
+| 15 s fixture | Connection | FFmpeg copy / sample CPU | Incremental FFmpeg CPU | Sample peak RSS / cgroup | Sample result |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Low-motion loop | 50.019 s | 0.25 / 19.27 s | 19.02 s | 169.0 / 190.6 MiB | Freeze candidate |
+| Low-motion loop | 35.015 s | 0.21 / 11.48 s | 11.27 s | 168.9 / 190.3 MiB | Freeze candidate |
+| Luminance control | 50.018 s | 0.23 / 13.37 s | 13.14 s | 164.3 / 181.3 MiB | 15 s loop candidate |
+| Luminance control | 35.018 s | 0.19 / 10.38 s | 10.19 s | 163.2 / 177.9 MiB | 15 s loop candidate |
+
+The 35-second control used 22.5% less incremental CPU and 30% less connection
+time. It generated one correct candidate. It did not measure independent
+confirmation. The low-motion loop saved 40.7% CPU but still had zero correct
+loop classifications. Peak memory fell slightly in both sampled runs.
+
+The shorter run tested periods only through 18 seconds. Do not shorten general
+loop checks or count a shorter negative as clean. A candidate for further
+testing is an early exit only after an adequate fresh observation matches a prior
+cycle. If there is no match, continue the full observation on the same
+connection. The 25% savings gate stays open, and decoder defaults stay in place.
 
 ## Gates for #679–#682
 
@@ -128,9 +204,10 @@ cap. A changed stream hash or programme invalidates the entry even before
 pruning. Pre-existing results remain readable; history starts with new
 independent confirmations. Record fresh agreement before acting.
 
-Keep the current scheduling and ranking defaults until #657 has field evidence
-and #674 has a comparable baseline. #680 requires at least 25% lower incremental
-CPU per verified 4K repeat with no peak-memory or accuracy regression. #681
+Use the #674 baseline to compare the scheduler on the approved deployment.
+Keep decoder and ranking defaults until #657 has field evidence. #680 requires
+at least 25% lower incremental CPU per verified 4K repeat with no peak-memory
+or accuracy regression. #681
 requires #678 and #679, fresh positive evidence to extend a hold and two
 independent adequate clean samples to recover. #682 must expose those decisions
 and rollback before wider rollout.

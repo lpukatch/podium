@@ -27,6 +27,21 @@ export interface SoakLoopHistory {
   nextDueAt: number | null;
 }
 
+/** A fresh recurrence can wake confirmation after the old finding expired. */
+export function loopRecurrenceDue(
+  history: SoakLoopHistory | undefined,
+  observationId: string | undefined,
+): number | undefined {
+  if (
+    history &&
+    history.observationId === observationId &&
+    history.cleanChecks === 0 &&
+    history.endedAt >= history.lastConfirmedAt + SOAK_CONTENT_EXPIRY_MS
+  ) {
+    return history.nextDueAt ?? undefined;
+  }
+}
+
 export function observeLoopHistory(
   previous: SoakLoopHistory | undefined,
   observation: SoakContentObservation,

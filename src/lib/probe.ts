@@ -1241,7 +1241,7 @@ export async function soakStream(
 
 let samplingSoakMedia = false;
 type SoakVideoRequest = boolean | Pick<ProbeResult, 'width' | 'height'>;
-const SOAK_VIDEO_MEMORY_RESERVE = 512 * 1024 * 1024;
+export const SOAK_VIDEO_MEMORY_RESERVE = 512 * 1024 * 1024;
 const SOAK_VIDEO_DECODE_ERROR =
   /error (?:while |during )?decoding|error submitting (?:a )?packet to decoder|(?:error|failed|could not) (?:while )?(?:opening|open|initialize)(?: video)? decoder/i;
 const SOAK_AUDIO_LOG_PREFIX = /^\[(?:aist|aost|af)#/;

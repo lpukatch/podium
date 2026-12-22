@@ -53,6 +53,7 @@ import {
   deadReason,
   type ProbeResult,
   probe,
+  SOAK_VIDEO_MEMORY_RESERVE,
   type SoakResult,
   soakStream,
 } from './probe';
@@ -83,7 +84,9 @@ import { describeSoakBlackout } from './soak-blackout';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { describeSoakSamplerFailure } from './soak-diagnostics';
 import { eventContentContext, soakEligibility } from './soak-eligibility';
+import { loopRecurrenceDue } from './soak-loop-history';
 import {
+  CONFIRMATION_SOAK_REASON,
   contentFollowUps,
   EVENT_SOAK_REASON,
   eventSoakWindow,
@@ -3833,6 +3836,8 @@ export class Runner {
       [...gentle.values()].reduce((sum, n) => sum + n, 0),
     );
     const cooldownMs = Math.max(0, config.PODIUM_SOAK_COOLDOWN_MS);
+    const staggerMs = Math.max(0, config.PODIUM_LANE_STAGGER_MS);
+    const targetedMs = TARGETED_SOAK_SECONDS * 1_000 + cooldownMs + staggerMs;
     const kicks = makeKickDetector();
     const warned = new Set<number>();
 
@@ -3890,7 +3895,9 @@ export class Runner {
         oneRoundBudgetMs(
           soakSeconds,
           requested.map((row) => row.seconds),
-        ) + cooldownMs;
+        ) +
+        cooldownMs +
+        staggerMs;
     }
 
     const pauseNotices = new Set<number | 'shared'>();
@@ -3944,7 +3951,8 @@ export class Runner {
         ReturnType<typeof eventSoakWindow> & { content: string }
       >();
       const managed = new Set<number>();
-      const demotions = new Map<number, { streamId: number; holdKey: string }>();
+      const recentLoops = store.recentSoakLoopStreams(contentSource, now);
+      const demotions = new Map<number, { streamId: number; holdKey: string; expiresAt: number }>();
       for (const channel of context.managedChannels) {
         const groupName =
           channel.groupId === null ? undefined : context.groupNames.get(channel.groupId);
@@ -3970,6 +3978,7 @@ export class Runner {
           ) {
             demotions.set(channel.id, {
               streamId: history.cause.decision.demotedId,
+              expiresAt: history.cause.decision.expiresAt,
               holdKey: reorderChannelKey(
                 config.DISPATCHARR_URL,
                 channel.uuid || `id:${channel.id}`,
@@ -3988,15 +3997,16 @@ export class Runner {
         if (event.start <= now && now < event.end)
           eventWindows.set(channel.id, { ...event, content: eventContentContext(programme) });
       }
-      if (windowOpen || eventWindows.size > 0 || demotions.size > 0) {
+      if (windowOpen || eventWindows.size > 0 || demotions.size > 0 || recentLoops.size > 0) {
         const rows = store
           .catalogue()
           .rows.filter(
             (row) =>
               managed.has(row.channelId) &&
-              !asked.has(row.streamId) &&
+              !requestFor.get(row.streamId)?.reportedLoop &&
               (windowOpen ||
                 (row.slot <= 1 && eventWindows.has(row.channelId)) ||
+                recentLoops.has(row.streamId) ||
                 demotions.get(row.channelId)?.streamId === row.streamId),
           );
         const ids = [...new Set(rows.map((row) => row.streamId))];
@@ -4049,8 +4059,8 @@ export class Runner {
                   : 0,
               );
               const wake = Math.max(now, dueAt);
-              const end = Math.min(gate.end, fault.expiresAt);
-              if (wake + TARGETED_SOAK_SECONDS * 1_000 + cooldownMs > end) {
+              const end = Math.min(gate.end, fault.expiresAt, demotion.expiresAt);
+              if (wake + targetedMs > end) {
                 if (dueAt <= now) {
                   baseline.add('recovery', 'eligible');
                   baseline.blocked('recovery', 'deadline');
@@ -4059,7 +4069,10 @@ export class Runner {
               }
               recoveryWakes.set(
                 row.streamId,
-                Math.min(recoveryWakes.get(row.streamId) ?? Infinity, wake),
+                Math.min(
+                  recoveryWakes.get(row.streamId) ?? Infinity,
+                  wake === now ? now + SOAK_CONTENT_RETRY_MS : wake,
+                ),
               );
               if (wake === now) {
                 recoveryEnd = Math.min(recoveryEnd, end);
@@ -4068,29 +4081,80 @@ export class Runner {
             }
           }
           const recovery = Number.isFinite(recoveryEnd);
-          if (!recovery && !windowOpen && !event) return [];
+          const loop = last?.contentHealth?.loop;
+          const recurrenceDue =
+            loop?.state === 'suspected' &&
+            recentLoops.has(row.streamId) &&
+            stream?.streamHash &&
+            !stream.is_stale &&
+            (windowOpen || content === null || config.PODIUM_SOAK_EVENT_CHECKS)
+              ? loopRecurrenceDue(
+                  store.soakLoopHistory(
+                    contentSource,
+                    row.streamId,
+                    stream.streamHash,
+                    content,
+                    now,
+                  ),
+                  last?.contentHealth?.lastObservationId,
+                )
+              : undefined;
+          const recurrenceRetry =
+            recurrenceDue === undefined
+              ? Infinity
+              : Math.max(
+                  recurrenceDue,
+                  loop?.retryAt ?? Infinity,
+                  last?.diagnostics?.selection?.reason === CONFIRMATION_SOAK_REASON
+                    ? last.completedAt + SOAK_CONTENT_RETRY_MS
+                    : 0,
+                );
+          const recurrenceEnd = Math.min(gate.end, loop?.expiresAt ?? Infinity);
+          const recurrenceFits =
+            Number.isFinite(recurrenceRetry) &&
+            Math.max(recurrenceRetry, now) + targetedMs <= recurrenceEnd;
+          if (recurrenceFits) {
+            const wake = recurrenceRetry > now ? recurrenceRetry : now + SOAK_CONTENT_RETRY_MS;
+            recoveryWakes.set(
+              row.streamId,
+              Math.min(recoveryWakes.get(row.streamId) ?? Infinity, wake),
+            );
+          }
+          const recurrence = recurrenceFits && recurrenceRetry <= now;
+          if (!recovery && !recurrence && !windowOpen && !event) return [];
           const check = recovery
-            ? { reason: RECOVERY_SOAK_REASON, dueAt: recoveryDueAt }
-            : targetedSoakCheck(
-                last,
-                now,
-                event?.start,
-                windowOpen,
-                event !== undefined && now < event.screeningEnd,
-              );
+            ? { reason: RECOVERY_SOAK_REASON, dueAt: recoveryDueAt, expiresAt: recoveryEnd }
+            : recurrence
+              ? {
+                  reason: CONFIRMATION_SOAK_REASON,
+                  dueAt: recurrenceRetry,
+                  expiresAt: recurrenceEnd,
+                }
+              : targetedSoakCheck(
+                  last,
+                  now,
+                  event?.start,
+                  windowOpen,
+                  event !== undefined && now < event.screeningEnd,
+                );
           if (!check) return [];
           const { reason, dueAt } = check;
-          if (!recovery && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
+          if (!recovery && !recurrence && !windowOpen && !config.PODIUM_SOAK_EVENT_CHECKS) {
             eventChecksDeferred = true;
             return [];
           }
           if (reason === EVENT_SOAK_REASON && content) baseline.programme(content, 'eligible');
-          const end = recovery
-            ? recoveryEnd
-            : reason === EVENT_SOAK_REASON
-              ? event?.screeningEnd
-              : event?.end;
-          return [{ ...row, reason, end: end ?? gate.end, content, last, recovery, dueAt }];
+          const end = reason === EVENT_SOAK_REASON ? event?.screeningEnd : event?.end;
+          return [
+            {
+              ...row,
+              reason,
+              end: Math.min(end ?? gate.end, gate.end, check.expiresAt ?? Infinity),
+              content,
+              last,
+              dueAt,
+            },
+          ];
         });
         if (eventChecksDeferred) {
           deferVideo('Automatic live event video checks are disabled outside the soak window.');
@@ -4111,13 +4175,17 @@ export class Runner {
               Number(outliers.has(row.streamId))
             );
           };
+          const urgentEnd = now + 2 * targetedMs;
+          const urgency = (row: (typeof candidates)[number]) =>
+            row.end <= urgentEnd ? row.end : Infinity;
           candidates.sort(
             (a, b) =>
-              Number(b.recovery) - Number(a.recovery) ||
-              (a.recovery && b.recovery ? a.end - b.end : 0) ||
+              urgency(a) - urgency(b) ||
               targetedSoakPriority(a.reason) - targetedSoakPriority(b.reason) ||
+              a.dueAt - b.dueAt ||
               a.slot - b.slot ||
               risk(b) - risk(a) ||
+              a.end - b.end ||
               (a.last?.completedAt ?? 0) - (b.last?.completedAt ?? 0) ||
               a.streamId - b.streamId,
           );
@@ -4217,7 +4285,10 @@ export class Runner {
       }
     }
     if (!generous && targeted.size > 0) {
-      budgetMs = Math.max(budgetMs, oneRoundBudgetMs(TARGETED_SOAK_SECONDS, []) + cooldownMs);
+      budgetMs = Math.max(
+        budgetMs,
+        oneRoundBudgetMs(TARGETED_SOAK_SECONDS, []) + cooldownMs + staggerMs,
+      );
     }
     if (wanted.length === 0 && targeted.size === 0) {
       publishRecoveryWakes();
@@ -4227,13 +4298,18 @@ export class Runner {
 
     const regular = wanted.map((streamId) => ({ streamId, target: undefined }));
     const afterReports = wanted.findIndex((id) => requestFor.get(id)?.source !== 'diagnostic');
-    // Preserve the planner's reserved routine turn in a single-slot pass.
+    const urgentTarget = [...targeted.values()].some(
+      ({ end }) => end <= phaseStart.getTime() + 2 * targetedMs,
+    );
+    // Preserve the single-slot routine turn unless a target is about to expire.
     const index =
       afterReports < 0
         ? wanted.length
         : afterReports +
           Number(
-            capacity === 1 && plannedReasons.get(wanted[afterReports]!) === 'Routine coverage',
+            capacity === 1 &&
+              !urgentTarget &&
+              plannedReasons.get(wanted[afterReports]!) === 'Routine coverage',
           );
     const schedule = [
       ...regular.slice(0, index),
@@ -4258,18 +4334,31 @@ export class Runner {
     // empty fetch cannot read as "everything is gone" and wipe the queue.
     const canJudge = streamById.size > 0 && loginsByProvider.size > 0;
     const orphaned: number[] = [];
+    const deadline = (windowOpen ? phaseStart.getTime() : Date.now()) + budgetMs;
 
     // The same variant machinery the probe jobs use, so a soak occupies the
     // login it would really have occupied and an Xtream account's URL is
     // rewritten the way playback rewrites it.
     const drawSeq = new Map<number, number>();
+    const providerQuotas = new Map<number, number>();
+    for (const [lane, quota] of quotas) {
+      const providerId = Number(lane.split(':')[0]);
+      providerQuotas.set(providerId, (providerQuotas.get(providerId) ?? 0) + quota);
+    }
     const seen = new Set<number>();
-    let reservedVideo: number | undefined;
+    let reservedMs = 0;
     const activeTargets = new Map<number, Target>();
+    const serialJobs = new Set<ProbeJob>();
     const jobs: ProbeJob[] = [];
     for (const { streamId, target } of schedule) {
       if (seen.has(streamId)) continue;
-      const request = requestFor.get(streamId);
+      const queuedRequest = requestFor.get(streamId);
+      const request =
+        target &&
+        (contexts.get(streamId)?.content !== target.content ||
+          (secondsFor.get(streamId) ?? soakSeconds) > TARGETED_SOAK_SECONDS)
+          ? undefined
+          : queuedRequest;
       const work = soakWork(target?.reason ?? '', request?.reportedLoop);
       baseline.add(work, 'eligible');
       if (jobs.length === capacity) {
@@ -4284,20 +4373,31 @@ export class Runner {
         continue;
       }
       const reportedLoop = request?.reportedLoop;
-      if (reportedLoop && reservedVideo !== undefined) {
-        baseline.blocked(work, 'sampler_reserved');
-        continue;
-      }
+      const serial = Boolean(target || reportedLoop);
       const duration =
         (target ? TARGETED_SOAK_SECONDS : (secondsFor.get(streamId) ?? soakSeconds)) * 1_000 +
-        cooldownMs;
-      const contextEnd = target?.end ?? contexts.get(streamId)?.end ?? Infinity;
-      if (duration > budgetMs || Date.now() + duration > contextEnd) {
+        cooldownMs +
+        staggerMs;
+      const requestEnd = contexts.get(streamId)?.end ?? Infinity;
+      const contextEnd = target
+        ? Math.min(target.end, request ? requestEnd : Infinity)
+        : requestEnd;
+      const now = Date.now();
+      if (now + duration > Math.min(deadline, contextEnd)) {
         baseline.blocked(work, 'deadline');
         continue;
       }
-      if (target && reservedVideo !== undefined) {
+      if (serial && now + reservedMs + duration > contextEnd) {
+        baseline.blocked(work, 'deadline');
+        continue;
+      }
+      if (serial && now + reservedMs + duration > deadline) {
         baseline.blocked(work, 'sampler_reserved');
+        continue;
+      }
+      const providerQuota = providerQuotas.get(stream.providerId) ?? 0;
+      if (!providerQuota) {
+        baseline.blocked(work, 'lane_quota');
         continue;
       }
       const menu =
@@ -4306,30 +4406,37 @@ export class Runner {
           : [{ variantId: POOLED_VARIANT, profileId: 0, url: stream.url }];
       const seq = drawSeq.get(stream.providerId) ?? 0;
       drawSeq.set(stream.providerId, seq + 1);
-      const variant = drawVariant(menu, stream.providerId, gentle, seq);
+      let variant = drawVariant(menu, stream.providerId, gentle, seq);
+      if (!quotas.get(laneKey(stream.providerId, variant.profileId))) {
+        variant = drawVariant(menu, stream.providerId, quotas, seq);
+      }
       const lane = laneKey(stream.providerId, variant.profileId);
       const remaining = quotas.get(lane) ?? 0;
       if (!remaining) {
-        baseline.blocked(work, 'provider');
+        baseline.blocked(work, 'lane_quota');
         continue;
       }
       quotas.set(lane, remaining - 1);
+      providerQuotas.set(stream.providerId, providerQuota - 1);
       seen.add(streamId);
       if (target) {
-        activeTargets.set(streamId, target);
+        activeTargets.set(streamId, { ...target, end: contextEnd });
         secondsFor.set(streamId, TARGETED_SOAK_SECONDS);
-        reservedVideo = streamId;
-      } else if (reportedLoop) {
-        reservedVideo = streamId;
+        if (!request) requestFor.delete(streamId);
       }
-      jobs.push({
+      const job = {
         streamId,
         channelId: 0,
         url: probeTargetUrl(variant, stream.streamHash, proxyBase),
         providerId: stream.providerId,
         profileId: variant.profileId,
         stepOrder: 0,
-      });
+      };
+      jobs.push(job);
+      if (serial) {
+        reservedMs += duration;
+        serialJobs.add(job);
+      }
     }
     if (targeted.size > activeTargets.size) {
       deferVideo(
@@ -4375,8 +4482,7 @@ export class Runner {
         channel.groupId !== null && exemptGroups.has(channel.groupId) ? exemptAudio : expectedAudio;
       for (const id of channel.streams) streams.add(id);
     }
-    const deadline = (windowOpen ? phaseStart.getTime() : Date.now()) + budgetMs;
-    let videoReservedFor = reservedVideo;
+    let reservedVideoChecks = serialJobs.size;
     let spent = 0;
     let drops = 0;
     let videoObserved = false;
@@ -4458,7 +4564,8 @@ export class Runner {
         limits: gentle,
         abort,
         maxConcurrent: config.PODIUM_MAX_CONCURRENT_PROBES,
-        staggerMs: config.PODIUM_LANE_STAGGER_MS,
+        staggerMs,
+        serialJobs,
         log,
         probe: async (job) => {
           pending.delete(job.streamId);
@@ -4549,6 +4656,10 @@ export class Runner {
               }
             }
 
+            if (target && process.availableMemory() < SOAK_VIDEO_MEMORY_RESERVE) {
+              baseline.blocked(work, 'memory_pressure');
+              return skipped;
+            }
             const laneId = laneKey(job.providerId, job.profileId);
             let inflight = soakCurrent.get(laneId);
             if (!inflight) {
@@ -4568,8 +4679,7 @@ export class Runner {
             );
             if (request) store.markSoakRunning(request, true);
             const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
-            const samplerReserved =
-              videoReservedFor !== undefined && videoReservedFor !== job.streamId;
+            const samplerReserved = reservedVideoChecks > 0 && !serialJobs.has(job);
             const stream = streamById.get(job.streamId);
             let opened = false;
             const result = await soakStream(job.url, {
@@ -4702,7 +4812,7 @@ export class Runner {
             const spend = !result.stopped;
             try {
               if (
-                !target &&
+                (!target || request) &&
                 request?.source !== 'diagnostic' &&
                 request?.source !== 'viewer_failure'
               ) {
@@ -4743,6 +4853,24 @@ export class Runner {
                   // sampler produced no observation. Keep other streams' wakes.
                   recoveryWakes.set(job.streamId, Date.now() + SOAK_CONTENT_RETRY_MS);
                 }
+                if (stream?.streamHash && result.contentObservation?.candidates.loop) {
+                  const programme = selected?.content ?? null;
+                  const next = loopRecurrenceDue(
+                    store.soakLoopHistory(
+                      contentSource,
+                      job.streamId,
+                      stream.streamHash,
+                      programme,
+                    ),
+                    result.contentObservation.id,
+                  );
+                  if (
+                    next !== undefined &&
+                    (programme === null || windowOpen || config.PODIUM_SOAK_EVENT_CHECKS)
+                  ) {
+                    recoveryWakes.set(job.streamId, next);
+                  }
+                }
                 if (result.contentObservation) videoObserved = true;
               }
             } catch (error) {
@@ -4781,7 +4909,7 @@ export class Runner {
             });
             return result;
           } finally {
-            if (videoReservedFor === job.streamId) videoReservedFor = undefined;
+            if (serialJobs.has(job)) reservedVideoChecks -= 1;
           }
         },
         onChannelComplete: async () => {

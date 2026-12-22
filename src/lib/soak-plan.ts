@@ -212,6 +212,7 @@ export function targetedSoakCheck(
         | typeof CONFIRMATION_SOAK_REASON
         | typeof RECOVERY_SOAK_REASON;
       dueAt: number;
+      expiresAt?: number;
     }
   | undefined {
   const coverage = last?.diagnostics?.videoCoverage;
@@ -234,17 +235,20 @@ export function targetedSoakCheck(
   if (due.length) {
     const suspected = due.filter((finding) => finding.state === 'suspected');
     const confirmation = suspected.length > 0;
+    const relevant = confirmation ? suspected : due;
     return {
       reason: confirmation ? CONFIRMATION_SOAK_REASON : RECOVERY_SOAK_REASON,
-      dueAt: Math.max(
-        retryAfter,
-        Math.min(...(confirmation ? suspected : due).map((f) => f.retryAt)),
-      ),
+      dueAt: Math.max(retryAfter, Math.min(...relevant.map((f) => f.retryAt))),
+      expiresAt: Math.min(...relevant.map((f) => f.expiresAt)),
     };
   }
   const holding = eventStart === undefined ? undefined : holdingScreenFollowUp(last, eventStart);
   if (holding && now >= holding.retryAt && now < holding.expiresAt) {
-    return { reason: CONFIRMATION_SOAK_REASON, dueAt: Math.max(retryAfter, holding.retryAt) };
+    return {
+      reason: CONFIRMATION_SOAK_REASON,
+      dueAt: Math.max(retryAfter, holding.retryAt),
+      expiresAt: holding.expiresAt,
+    };
   }
   if (
     evidence !== undefined &&
@@ -254,7 +258,11 @@ export function targetedSoakCheck(
     !(recheck && (visual || complete)) &&
     !(complete && !visual)
   ) {
-    return { reason: CONFIRMATION_SOAK_REASON, dueAt: Math.max(retryAfter, evidence) };
+    return {
+      reason: CONFIRMATION_SOAK_REASON,
+      dueAt: Math.max(retryAfter, evidence),
+      expiresAt: evidence + SOAK_CONTENT_EXPIRY_MS,
+    };
   }
   if (
     screenEvent &&
@@ -267,8 +275,8 @@ export function targetedSoakCheck(
 }
 
 export function targetedSoakPriority(reason: string): number {
-  if (reason === EVENT_SOAK_REASON) return 0;
-  return reason === CONFIRMATION_SOAK_REASON ? 1 : 2;
+  if (reason === CONFIRMATION_SOAK_REASON) return 0;
+  return reason === EVENT_SOAK_REASON ? 1 : 2;
 }
 
 export interface SoakPlanOptions {

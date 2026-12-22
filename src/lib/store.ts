@@ -80,6 +80,7 @@ import {
 } from './soak-baseline';
 import {
   observeSoakContent,
+  SOAK_CONTENT_EXPIRY_MS,
   type SoakContentEvidence,
   type SoakContentSummary,
   summarizeSoakContent,
@@ -5045,6 +5046,14 @@ export class Store {
       | { summary: string }
       | undefined;
     return row && (JSON.parse(row.summary) as SoakLoopHistory);
+  }
+
+  recentSoakLoopStreams(source: string, now: number): Set<number> {
+    const rows = this.sql(
+      `SELECT stream_id FROM soak_loop_history
+       WHERE source = ? AND observed_at > ? AND observed_at <= ?`,
+    ).all(source, now - SOAK_CONTENT_EXPIRY_MS, now) as { stream_id: number }[];
+    return new Set(rows.map((row) => row.stream_id));
   }
 
   /** Save the display summary for a soak that was allowed to finish. */

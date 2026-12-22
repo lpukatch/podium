@@ -107,6 +107,8 @@ export interface SchedulerOptions<T> {
   log?: (message: string) => void;
   onSlotAcquire?: (lane: string) => void;
   onSlotRelease?: (lane: string) => void;
+  /** Run these jobs in input order, with one slot reserved on their pending lanes. */
+  serialJobs?: ReadonlySet<ProbeJob>;
 }
 
 /** A counting semaphore. One per provider lane. */
@@ -263,7 +265,7 @@ export async function runLanes<T>(
     }
   }
 
-  async function runJob(job: ProbeJob): Promise<void> {
+  async function runJob(job: ProbeJob, reserved = false): Promise<void> {
     const key = laneKey(job.providerId, job.profileId);
     const lane = lanes.get(key)!;
     const semaphore = semaphores.get(key)!;
@@ -280,7 +282,7 @@ export async function runLanes<T>(
       return;
     }
 
-    await semaphore.acquire();
+    if (!reserved) await semaphore.acquire();
     options.onSlotAcquire?.(key);
     let result: T | null = null;
     let declined = false;
@@ -297,8 +299,8 @@ export async function runLanes<T>(
         return;
       }
 
-      await overall?.acquire();
-      acquiredOverall = Boolean(overall);
+      if (!reserved) await overall?.acquire();
+      acquiredOverall = !reserved && Boolean(overall);
       if (abort.aborted) {
         if (acquiredOverall) {
           overall?.release();
@@ -327,14 +329,50 @@ export async function runLanes<T>(
       }
     } finally {
       options.onSlotRelease?.(key);
-      semaphore.release();
+      if (!reserved) semaphore.release();
     }
 
     if (declined) await skip();
     else await settle(job, result);
   }
 
-  await Promise.all(jobs.map(runJob));
+  const serialJobs = options.serialJobs;
+  if (!serialJobs?.size) {
+    await Promise.all(jobs.map((job) => runJob(job)));
+  } else {
+    const serial = jobs.filter((job) => serialJobs.has(job));
+    const reservations = new Map<string, number>();
+    for (const job of serial) {
+      const key = laneKey(job.providerId, job.profileId);
+      reservations.set(key, (reservations.get(key) ?? 0) + 1);
+    }
+    // Reserve before ordinary jobs queue so a deadline check never sits behind
+    // an entire lane's backlog. Ordinary jobs can still use every spare slot.
+    await Promise.all([...reservations.keys()].map((key) => semaphores.get(key)!.acquire()));
+    await overall?.acquire();
+    const runSerial = async () => {
+      try {
+        for (const job of serial) {
+          await runJob(job, true);
+          const key = laneKey(job.providerId, job.profileId);
+          const remaining = reservations.get(key)! - 1;
+          if (remaining > 0) {
+            reservations.set(key, remaining);
+          } else {
+            reservations.delete(key);
+            semaphores.get(key)!.release();
+          }
+        }
+      } finally {
+        for (const key of reservations.keys()) semaphores.get(key)!.release();
+        overall?.release();
+      }
+    };
+    await Promise.all([
+      runSerial(),
+      ...jobs.filter((job) => !serialJobs.has(job)).map((job) => runJob(job)),
+    ]);
+  }
 
   if (abort.aborted) log?.(`run aborted: ${stats.skipped} probes skipped`);
   for (const [id, lane] of lanes) {
