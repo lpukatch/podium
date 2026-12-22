@@ -24,6 +24,7 @@ export function GET() {
       enabled: config.PODIUM_CONNECT_EVENTS,
       stabilityEnabled: config.PODIUM_STABILITY,
       callbackUrl: config.PODIUM_CONNECT_URL,
+      viewerBuffering: pollEnabled ? store.viewerBuffering(config.DISPATCHARR_URL) : [],
       livePlayback: snapshot
         ? {
             ...snapshot,

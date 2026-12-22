@@ -10,8 +10,7 @@
  * speaks -- so this module turns webhook deliveries into rows the worker can
  * fold into the tracker.
  *
- * Two event types are worth a subscription, and the other live-proxy events
- * are deliberately not subscribed to:
+ * Two event types feed the ledger:
  *
  *   - `stream_switch` carries `previous_stream_id`, the new `stream_id` and
  *     the switch `reason`, which is everything a leg ending wants. The
@@ -24,10 +23,8 @@
  *     -- would let the stream off uncharged. This is the one event that closes
  *     that gap.
  *
- *   `channel_buffering` and `channel_reconnect` describe the same-URL stall
- *   the byte counter already sees on the next poll; subscribing would count
- *   episodes the poller also counts, so the two sources would have to be
- *   reconciled before either could be trusted. Left out of this first pass.
+ * `channel_buffering` is diagnostic only. A stall may recover between polls,
+ * or it may already be counted by a byte-counter stall or failover.
  *
  * ## What a delivery looks like
  *
@@ -49,9 +46,15 @@
 import type { StreamEvent } from './stability';
 
 /** The events Podium subscribes to, and the only paths the receiver accepts. */
-export const CONNECT_EVENTS = ['stream_switch', 'channel_error'] as const;
+export const CONNECT_EVENTS = ['stream_switch', 'channel_error', 'channel_buffering'] as const;
 
 export type ConnectEventName = (typeof CONNECT_EVENTS)[number];
+
+export interface BufferingMetrics {
+  speed: number | null;
+  emptyForSeconds: number | null;
+  sinceLastBufferingSeconds: number | null;
+}
 
 export function isConnectEventName(raw: string): raw is ConnectEventName {
   return (CONNECT_EVENTS as readonly string[]).includes(raw);
@@ -87,6 +90,7 @@ export interface ConnectEvent {
   previousStreamId: number | null;
   /** The switch reason verbatim (`buffering_timeout`, `manual`, ...). */
   reason: string;
+  buffering?: BufferingMetrics;
   /** When the delivery arrived, in milliseconds. The leg timestamps come from this. */
   receivedAt: number;
 }
@@ -97,6 +101,11 @@ function eventNumber(val: unknown): number | null {
   if (typeof val !== 'string' || val.trim() === '') return null;
   const n = Number(val);
   return Number.isFinite(n) ? n : null;
+}
+
+function nonnegativeEventNumber(value: unknown): number | null {
+  const number = eventNumber(value);
+  return number !== null && number >= 0 ? number : null;
 }
 
 function firstString(val: unknown): string {
@@ -122,10 +131,7 @@ export const MAX_CONNECT_EVENT_AGE_MS = 60_000;
 /**
  * Queued deliveries, in the tracker's terms, in arrival order.
  *
- * Rows whose event names nobody here speaks -- a downgrade, or a newer build
- * that subscribed to something else -- are dropped rather than passed: the
- * tracker treats an unknown event as noise, and guessing a kind would charge
- * a stream on a guess.
+ * Buffering and unknown events never become ledger entries.
  */
 export function toLedgerEvents(
   rows: Array<{
@@ -208,8 +214,17 @@ export function parseConnectEvent(
     streamId: eventNumber(fields.stream_id),
     previousStreamId: eventNumber(fields.previous_stream_id),
     reason:
-      firstString(fields.reason) ||
-      (event === 'channel_error' ? firstString(fields.error_type) : ''),
+      event === 'channel_buffering'
+        ? ''
+        : firstString(fields.reason) ||
+          (event === 'channel_error' ? firstString(fields.error_type) : ''),
+    ...(event === 'channel_buffering' && {
+      buffering: {
+        speed: nonnegativeEventNumber(fields.speed),
+        emptyForSeconds: nonnegativeEventNumber(fields.empty_for),
+        sinceLastBufferingSeconds: nonnegativeEventNumber(fields.since_last_buffering),
+      },
+    }),
     receivedAt,
   };
 }

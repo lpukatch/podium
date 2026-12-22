@@ -11,19 +11,14 @@ export const dynamic = 'force-dynamic';
 /**
  * Where Dispatcharr's live-stream events land.
  *
- * One path per event type -- `/api/connect/events/stream_switch` and
- * `/api/connect/events/channel_error`, provisioned by `lib/connect.ts` --
+ * One path per event type, provisioned by `lib/connect.ts`,
  * because a real delivery does not name its event: the body is the event's
  * own fields alone, form-encoded, with an event name appearing only in the
  * payload Dispatcharr's "test" button sends. The type has to travel in the
  * URL.
  *
- * Writes a row and returns. The stability tracker lives in the worker, and
- * the two halves of Podium share this database and nothing else, so the
- * route's whole job is to get the delivery into `connect_events` intact and
- * let the worker's drain fold it -- the same bargain the soak queue strikes,
- * for the same reason: doing the work here would mean a second scheduler
- * with none of the gates.
+ * Records the delivery and returns. The worker handles ledger updates and
+ * matches diagnostic buffering events to its recent viewer evidence.
  *
  * Authentication is the token provisioning set in the integration's headers
  * (`X-Podium-Connect-Token`), checked before the body is read. The endpoint

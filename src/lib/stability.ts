@@ -171,11 +171,8 @@ interface OpenLeg {
 /**
  * One Dispatcharr live-stream event, in the tracker's terms.
  *
- * The shape the webhook receiver's rows map onto -- see `connect-events.ts`
- * for why only `stream_switch` and `channel_error` are subscribed to. The
- * tracker stays ignorant of the wire spelling: what it needs to know is that
- * the stream serving a channel changed (`switch`) or that a stall had nowhere
- * left to switch to (`error`).
+ * The tracker consumes stream switches and channel errors. Buffering events
+ * are diagnostic-only and do not map to a tracker event.
  */
 export interface StreamEvent {
   /** When the delivery arrived, in milliseconds. Leg timestamps come from this. */

@@ -1,5 +1,5 @@
 import type { Config } from './config';
-import type { ConnectEventName } from './connect-events';
+import type { BufferingMetrics, ConnectEventName } from './connect-events';
 import type { LiveChannel } from './dispatcharr';
 
 /** Receiver totals survive queue drains and history retention. No payloads or headers are kept. */
@@ -67,6 +67,14 @@ export interface LivePlaybackSnapshot {
   channels: LivePlaybackRow[];
 }
 
+export interface ViewerBufferingEvent extends BufferingMetrics {
+  id: number;
+  channelKey: string;
+  channelName: string | null;
+  streamId: number;
+  receivedAt: number;
+}
+
 export type LivePlaybackStatus =
   { state: 'disabled' | 'waiting' } | ({ state: 'current' | 'stale' } & LivePlaybackSnapshot);
 
@@ -76,6 +84,7 @@ export interface ConnectStatusResponse extends ConnectActivity {
   stabilityEnabled: boolean;
   callbackUrl: string;
   livePlayback: LivePlaybackStatus;
+  viewerBuffering: ViewerBufferingEvent[];
   viewerDiagnostics: {
     state: 'disabled' | 'needs-window' | 'needs-probe-agent' | 'waiting-for-evidence' | 'confirmed';
     lastMatchedAt: number | null;

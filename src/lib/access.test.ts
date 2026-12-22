@@ -222,7 +222,11 @@ describe('checkAccess', () => {
 
   it('exempts only known Connect receiver paths from the front-door token', () => {
     const guarded: AccessPolicy = { allowedHosts: [], token: 'sekret' };
-    for (const path of ['/api/connect/events/stream_switch', '/api/connect/events/channel_error']) {
+    for (const path of [
+      '/api/connect/events/stream_switch',
+      '/api/connect/events/channel_error',
+      '/api/connect/events/channel_buffering',
+    ]) {
       expect(checkAccess(write({ path, credentials: [] }), guarded)).toEqual({ ok: true });
       expect(
         checkAccess(write({ path, secFetchSite: 'cross-site', credentials: [] }), guarded).ok,

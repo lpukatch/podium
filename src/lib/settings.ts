@@ -699,7 +699,7 @@ export const FIELDS: FieldSpec[] = [
     kind: 'string',
     label: 'Podium address for Dispatcharr to call',
     help: 'The base URL Dispatcharr reaches this install at, e.g. “http://podium:3456”. Empty turns the events off.',
-    more: 'Podium subscribes itself — two webhooks under this address, one for stream switches and one for a channel giving up on a stream — and repairs that subscription whenever it drifts. The address must be one Dispatcharr can resolve; inside Kubernetes that is usually the service DNS or a pod address, not the name you type into a browser.',
+    more: 'Podium manages webhooks under this address for stream switches, channel errors, and buffering. Use an address that Dispatcharr can reach, such as the service DNS name inside Kubernetes.',
     section: 'probing',
     group: 'connect-events',
   },

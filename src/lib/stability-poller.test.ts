@@ -283,6 +283,69 @@ describe('the session poller', () => {
     }
   });
 
+  it('shows between-poll viewer buffering without a soak window or a ledger failure', async () => {
+    stubWithConnect([]);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 14, 12));
+    const cfg = config();
+    const source = 'http://dispatcharr:9191';
+    storeSettings(cfg, {
+      DISPATCHARR_URL: source,
+      PODIUM_STABILITY: 'true',
+      PODIUM_STABILITY_POLL_MS: '10000',
+      PODIUM_CONNECT_EVENTS: 'true',
+      PODIUM_CONNECT_URL: 'http://podium:3456',
+      PODIUM_PROBE_CLIENT_USER_AGENT: 'Podium-Probe/1',
+      PODIUM_SOAK_WINDOW: '',
+    });
+    const viewerKey = '8a678579-3333-4455-8765-bafabafabafa';
+    const probeKey = '1e561567-3333-4455-8765-bafabafabafa';
+    status = [
+      live({ channel_id: viewerKey, clients: [{ user_agent: 'TV player' }] }),
+      live({ channel_id: probeKey, clients: [{ user_agent: 'Podium-Probe/1' }] }),
+    ];
+    stop = await startWorker(cfg, () => {});
+    await vi.advanceTimersByTimeAsync(10_000);
+
+    const writer = new Store(cfg.dbPath);
+    try {
+      const buffering = {
+        event: 'channel_buffering',
+        channelKey: viewerKey.toUpperCase(),
+        streamId: 77013,
+        previousStreamId: null,
+        reason: '',
+        receivedAt: Date.now() + 1000,
+        buffering: { speed: 0.5, emptyForSeconds: 1.5, sinceLastBufferingSeconds: null },
+      } as const;
+      writer.recordConnectEvents([
+        buffering,
+        { ...buffering, channelKey: probeKey },
+        { ...buffering, streamId: 77177 },
+        { ...buffering, receivedAt: Date.now() - 1000 },
+      ]);
+      status = [live({ channel_id: viewerKey, total_bytes: 5_000_000 })];
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(writer.viewerBuffering(source)).toMatchObject([
+        {
+          streamId: 77013,
+          receivedAt: buffering.receivedAt,
+          speed: 0.5,
+          emptyForSeconds: 1.5,
+          sinceLastBufferingSeconds: null,
+        },
+      ]);
+      expect(writer.viewerBuffering('http://other:9191')).toEqual([]);
+      expect(writer.pendingSoaks()).toEqual([]);
+      expect(writer.lastViewerDiagnosticAt()).toBeNull();
+      await stop();
+      stop = null;
+      expect(writer.stabilityRecords().get(77013)?.breaks).toBe(0);
+    } finally {
+      writer.close();
+    }
+  });
+
   it('folds a queued switch into the ledger at the instant the delivery arrived', async () => {
     stubWithConnect([]);
     vi.useFakeTimers();
@@ -353,8 +416,8 @@ describe('the session poller', () => {
     stop = await startWorker(cfg, () => {});
     await vi.advanceTimersByTimeAsync(10_000);
 
-    expect(log.filter((entry) => entry === 'create')).toHaveLength(2);
-    expect(log.filter((entry) => entry.startsWith('subscribe'))).toHaveLength(2);
+    expect(log.filter((entry) => entry === 'create')).toHaveLength(3);
+    expect(log.filter((entry) => entry.startsWith('subscribe'))).toHaveLength(3);
     // The token provisioning generated landed in the settings, where the
     // receiver route -- a different process in the split deployment -- reads it.
     const store = new Store(cfg.dbPath);

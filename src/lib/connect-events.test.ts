@@ -17,6 +17,23 @@ function form(fields: Record<string, string>): string {
 }
 
 describe('parseConnectEvent', () => {
+  it('accepts older buffering deliveries and validates optional metrics', () => {
+    expect(parseConnectEvent('channel_buffering', FORM, 'channel_id=abc', 1000)?.buffering).toEqual(
+      {
+        speed: null,
+        emptyForSeconds: null,
+        sinceLastBufferingSeconds: null,
+      },
+    );
+    expect(
+      parseConnectEvent(
+        'channel_buffering',
+        'application/json',
+        '{"channel_id":"abc","speed":0,"empty_for":-1,"since_last_buffering":"Infinity"}',
+        1000,
+      )?.buffering,
+    ).toEqual({ speed: 0, emptyForSeconds: null, sinceLastBufferingSeconds: null });
+  });
   it('parses the form-encoded spelling Dispatcharr sends', () => {
     const event = parseConnectEvent(
       'stream_switch',
@@ -221,6 +238,6 @@ describe('CONNECT_EVENTS', () => {
   // The receiver routes on the URL path, so the names here and the paths
   // provisioning registers have to be the same strings.
   it('are exactly the names the ledger knows how to fold', () => {
-    expect(CONNECT_EVENTS).toEqual(['stream_switch', 'channel_error']);
+    expect(CONNECT_EVENTS).toEqual(['stream_switch', 'channel_error', 'channel_buffering']);
   });
 });
