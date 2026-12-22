@@ -821,11 +821,24 @@ describe('the soak phase', () => {
       fourthSlot: false,
       deferred: 105,
     },
+    {
+      channelId: 1,
+      preferred: 102,
+      demoted: 101,
+      backups: [103, 104],
+      fourthSlot: false,
+      screening: 105,
+    },
   ])(
-    'replays an outside-window recovery on channel $channelId (second recovery: $deferred)',
-    async ({ channelId, preferred, demoted, backups, fourthSlot, deferred }) => {
+    'replays an outside-window recovery on channel $channelId (second recovery: $deferred, screening: $screening)',
+    async ({ channelId, preferred, demoted, backups, fourthSlot, deferred, screening }) => {
       store.clearSoaks();
       writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
+      const minute = 60_000;
+      const started = Date.now();
+      const confirmedAt = started + 6 * minute;
+      const retryAt = confirmedAt + 5 * minute;
+      const expiresAt = confirmedAt + 30 * minute;
       const channel = {
         id: channelId,
         uuid: 'linear-channel',
@@ -841,14 +854,38 @@ describe('the soak phase', () => {
         channel_group_id: 1,
         streams: [106, deferred],
       };
-      const channels = otherChannel ? [channel, otherChannel] : [channel];
-      const streamIds = otherChannel ? [...before, ...otherChannel.streams] : before;
+      const liveChannel = screening && {
+        id: 3,
+        name: 'Live event',
+        uuid: 'live-channel',
+        channel_group_id: 1,
+        tvg_id: 'live',
+        streams: [screening],
+      };
+      const channels = [
+        channel,
+        ...(otherChannel ? [otherChannel] : []),
+        ...(liveChannel ? [liveChannel] : []),
+      ];
+      const streamIds = channels.flatMap(({ streams }) => streams);
       let watching = false;
       const originalStub = globalThis.fetch;
       globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
         const url = new URL(String(input));
         if (url.pathname.endsWith('/channels/channels/')) {
           return Response.json({ count: channels.length, next: null, results: channels });
+        }
+        if (liveChannel && url.pathname.endsWith('/epg/grid/')) {
+          return Response.json({
+            data: [
+              {
+                tvg_id: 'live',
+                start_time: new Date(retryAt).toISOString(),
+                end_time: new Date(expiresAt + 60 * minute).toISOString(),
+                is_live: true,
+              },
+            ],
+          });
         }
         const detail = channels.find(({ id }) =>
           url.pathname.endsWith(`/channels/channels/${id}/`),
@@ -874,11 +911,6 @@ describe('the soak phase', () => {
         if (streamId) return Response.json({ stream_hash: `h${streamId}` });
         return originalStub(input);
       }) as typeof fetch;
-      const minute = 60_000;
-      const started = Date.now();
-      const confirmedAt = started + 6 * minute;
-      const retryAt = confirmedAt + 5 * minute;
-      const expiresAt = confirmedAt + 30 * minute;
       const coverage: SoakVideoCoverage = {
         sampledSeconds: 126,
         usableFrames: 127,
@@ -962,6 +994,37 @@ describe('the soak phase', () => {
         expect(sample).not.toHaveBeenCalled();
 
         vi.setSystemTime(retryAt);
+        if (screening) {
+          const contended = runner({
+            ...env,
+            PODIUM_SOAK_EVENT_CHECKS: 'true',
+            PODIUM_MAX_CONCURRENT_PROBES: '1',
+            PODIUM_LANE_STAGGER_MS: '0',
+          });
+          for (let at = retryAt; at < expiresAt - 8 * minute; at += 5 * minute) {
+            vi.setSystemTime(at);
+            await contended.runOnce();
+          }
+          expect(sample.mock.calls.map(([url]) => url)).toEqual(
+            Array(4).fill(`http://provider.example/live/${screening}.ts`),
+          );
+          expect(store.soakBaseline(retryAt + 15 * minute)).toEqual(
+            expect.arrayContaining([
+              { measure: 'event:attempted', value: 4 },
+              { measure: 'recovery:blocked_sampler_reserved', value: 4 },
+            ]),
+          );
+          vi.setSystemTime(expiresAt - 5 * minute);
+          await contended.runOnce();
+          expect(sample.mock.lastCall?.[0]).toMatch(new RegExp(`/${demoted}\\.ts$`));
+          expect(store.soakResults([demoted]).get(demoted)?.contentHealth?.loop?.state).toBe(
+            'confirmed',
+          );
+          vi.setSystemTime(expiresAt);
+          await contended.runOnce();
+          expect(store.soakResults([demoted]).get(demoted)?.contentHealth?.state).toBe('unknown');
+          return;
+        }
         if (!deferred) {
           watching = true;
           expect((await runner(env).runOnce()).paused).toBe(true);
