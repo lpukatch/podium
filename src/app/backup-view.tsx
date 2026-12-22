@@ -44,7 +44,7 @@ export function BackupView() {
 
   return (
     <div className={`${card} p-5`}>
-      <h3 className="text-sm font-semibold uppercase tracking-wide">Backup</h3>
+      <h3 className="text-sm font-semibold uppercase tracking-wide">Backup &amp; restore</h3>
       <p className={`mt-1 text-sm ${muted}`}>
         Everything you configured — rules, settings, Teamarr rules, assignment blocks — in one file.
         Measured data and history are not included; those re-accumulate.

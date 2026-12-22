@@ -118,7 +118,7 @@ export function StreamGroupsView() {
     <div className={`${card} p-5`}>
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-          Provider stream groups
+          Provider groups
         </h3>
         <span className="text-sm tabular-nums text-[var(--color-muted)]">
           {loading

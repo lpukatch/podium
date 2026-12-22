@@ -154,7 +154,7 @@ export function NameNoiseView() {
   return (
     <div className={`${card} p-5`}>
       <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-        Name noise
+        Name cleanup
       </h3>
       <p className="mt-1.5 text-sm text-[var(--color-muted)]">
         Words removed from every stream name before matching, like{' '}
