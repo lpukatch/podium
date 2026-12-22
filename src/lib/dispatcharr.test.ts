@@ -449,6 +449,37 @@ describe('resource mapping', () => {
     expect(streams.map((stream) => stream.streamProfileId)).toEqual([4, 5, null]);
   });
 
+  it('reads join prebuffer without treating stale, missing or malformed stats as measurements', async () => {
+    const values = [
+      { join_prebuffer_seconds: 0 },
+      JSON.stringify(JSON.stringify({ join_prebuffer_seconds: 3.25 })),
+      { join_prebuffer_seconds: 9 },
+      { join_prebuffer_seconds: -1 },
+      { join_prebuffer_seconds: '4' },
+      '{broken',
+      undefined,
+    ];
+    stubFetch(() => ({
+      body: values.map((stream_stats, index) => ({
+        id: index + 1,
+        url: 'http://a',
+        stream_hash: `hash-${index}`,
+        is_stale: index === 2,
+        stream_stats,
+      })),
+    }));
+    const streams = await new DispatcharrClient('http://d', { apiKey: 'k' }).streams();
+    expect(streams.map((stream) => stream.joinPrebufferSeconds)).toEqual([
+      0,
+      3.25,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('resolves active profile user agents and ignores unusable relations', async () => {
     stubFetch((call) => {
       const path = new URL(call.url).pathname;

@@ -4,7 +4,7 @@ import {
   readPublishedContentStats,
   UNKNOWN_CONTENT,
 } from './content-stats';
-import type { DispatcharrClient } from './dispatcharr';
+import { type DispatcharrClient, readJoinPrebufferSeconds } from './dispatcharr';
 import { currentProgrammes, type Eligibility, type EpgRow } from './eligibility';
 import { responseErrorText } from './error-text';
 import { reorderChannelKey } from './reorder-history';
@@ -48,7 +48,7 @@ async function contentCatalogue(client: ContentClient): Promise<Catalogue> {
   return catalogue;
 }
 
-/** Publish a replacement probe result without dropping Podium's advisory fields. */
+/** Publish a replacement probe result while keeping current advisory and join measurements. */
 export async function publishProbeStats(
   client: StatsClient,
   store: Store,
@@ -66,13 +66,19 @@ export async function publishProbeStats(
   }
   if (!release) throw new Error('Timed out waiting for the stream stats writer');
   try {
-    if (store.hasContentPublication(sourceKey, id)) {
-      const row = await client.streamStats(id);
-      if (!row?.streamHash || row.streamHash !== streamHash) return;
-      const content = readPublishedContentStats(row.stats, streamHash, Date.now());
-      stats = { ...stats, ...content };
-    }
-    await client.setStreamStats(id, stats);
+    const row = await client.streamStats(id);
+    if (!row?.streamHash || row.streamHash !== streamHash) return;
+    const content = store.hasContentPublication(sourceKey, id)
+      ? readPublishedContentStats(row.stats, streamHash, Date.now())
+      : {};
+    const joinPrebufferSeconds = readJoinPrebufferSeconds(row.stats);
+    await client.setStreamStats(id, {
+      ...stats,
+      ...content,
+      ...(joinPrebufferSeconds === undefined
+        ? {}
+        : { join_prebuffer_seconds: joinPrebufferSeconds }),
+    });
   } finally {
     release();
   }

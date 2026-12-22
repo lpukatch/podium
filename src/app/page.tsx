@@ -160,6 +160,7 @@ interface StreamRow {
   lastAlive: boolean | null;
   lastHeight: number | null;
   lastBitrateKbps: number | null;
+  joinPrebufferSeconds: number | null;
   lastBlack: boolean | null;
   lastSoak: StoredSoakResult | null;
   audioOnly?: boolean;
@@ -3593,6 +3594,12 @@ function StreamList({
         {title}
       </h3>
       {hint && <p className="mt-1.5 text-sm text-[var(--color-muted)]">{hint}</p>}
+      {rows.length > 0 && (
+        <p className="mt-1.5 text-sm text-[var(--color-muted)]">
+          Join prebuffer is how many seconds of media the provider sends ahead of real time when the
+          stream opens. Dispatcharr measures this initial burst separately from tune-in latency.
+        </p>
+      )}
       {contentChannelId !== undefined && rows.some((row) => !row.audioOnly) && (
         <div className="mt-2 text-sm">
           <p>{CONTENT_QUEUE_NOTE}</p>
@@ -3677,6 +3684,12 @@ function StreamList({
                     ) : (
                       <span className="text-[var(--color-muted)]">never checked</span>
                     )}
+                    <span className="mt-1 block text-[var(--color-muted)]">
+                      Join prebuffer:{' '}
+                      {r.joinPrebufferSeconds == null
+                        ? 'unavailable'
+                        : `${r.joinPrebufferSeconds.toLocaleString()} s`}
+                    </span>
                     {r.lastSoak && (
                       <span className="mt-1 block text-[var(--color-muted)]">
                         {r.lastSoak.unreachable
