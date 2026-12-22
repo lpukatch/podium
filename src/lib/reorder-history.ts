@@ -23,6 +23,13 @@ export interface ReorderHistoryEntry {
   restoredAt: number | null;
 }
 
+export interface RecentReorder
+  extends Pick<ReorderHistoryEntry, 'id' | 'source' | 'at' | 'restoredAt'> {
+  channelId: number;
+  beforePrimary: number;
+  afterPrimary: number;
+}
+
 /** Only a change in order of the same distinct stream IDs can be restored. */
 export function isReorderOnly(before: number[], after: number[]): boolean {
   if (before.length !== after.length || !before.some((id, i) => id !== after[i])) return false;

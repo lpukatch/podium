@@ -10,6 +10,7 @@ import { reorderChannelKey } from '@/lib/reorder-history';
 import { noteStreamOrder, policies, snapshot } from '@/lib/server/state';
 import { REORDER_HISTORY_MS, REORDER_HISTORY_PER_CHANNEL, Store } from '@/lib/store';
 import { GET, POST } from './[channelId]/route';
+import { GET as listRecent } from './route';
 
 vi.mock('@/lib/server/state', async (original) => ({
   ...(await original<typeof import('@/lib/server/state')>()),
@@ -230,6 +231,48 @@ describe('channel reorder history and restore', () => {
     live.streams = [1, 2, 3];
     expect((await restore(id)).status).toBe(409);
     expect(DispatcharrClient.prototype.setStreamOrder).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists recent changes across current channels without contacting Dispatcharr', async () => {
+    const second = { ...live, id: 8, uuid: 'channel-eight', name: 'Second channel' };
+    const at = Date.now();
+    writeFileSync(
+      join(dir, 'catalogue.json'),
+      JSON.stringify({
+        fetchedAt: at,
+        channels: [live, second],
+        groups: [],
+        providers: [],
+        streams: [],
+      }),
+    );
+    vi.spyOn(Date, 'now').mockReturnValueOnce(at - REORDER_HISTORY_MS - 1);
+    store.rememberReorder(8, reorderChannelKey(upstream, second.uuid), 'worker', [1, 2], [2, 1]);
+    const id = historyFixture();
+    store.rememberReorder(7, reorderChannelKey(upstream, 'replaced'), 'worker', [1, 2], [2, 1]);
+    store.rememberReorder(
+      8,
+      reorderChannelKey(upstream, second.uuid),
+      'apply',
+      [1, 2, 3],
+      [1, 3, 2],
+    );
+    const response = listRecent();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      entries: [
+        {
+          channelId: 8,
+          channelName: 'Second channel',
+          source: 'apply',
+          beforePrimary: 1,
+          afterPrimary: 1,
+        },
+        { id, channelId: 7, channelName: 'Example', beforePrimary: 2, afterPrimary: 1 },
+      ],
+    });
+    expect(DispatcharrClient.prototype.login).not.toHaveBeenCalled();
+    expect(DispatcharrClient.prototype.setStreamOrder).not.toHaveBeenCalled();
   });
 
   it.each([{ edited: [2, 1, 3] }, { edited: [2, 3] }, { edited: [4, 1, 2, 3] }])(
