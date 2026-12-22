@@ -31,7 +31,6 @@ function readViews(): SavedView[] {
 
 function readCriteria(criteria: string) {
   const params = new URLSearchParams(criteria);
-  params.delete('q'); // Keep views saved before the name filter was removed.
   for (const key of params.keys()) {
     if (!CHANNEL_VIEW_KEYS.includes(key)) return null;
   }
@@ -114,7 +113,7 @@ export function SavedChannelViews({
   return (
     <section aria-label="Saved views">
       <p className="mb-2 text-xs text-[var(--color-muted)]">
-        Save your filters and sort order in this browser.
+        Save your channel name filter, other filters and sort order in this browser.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <select
