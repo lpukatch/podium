@@ -43,7 +43,7 @@ import { errorText } from './error-text';
 import type { Matcher, StreamIndex } from './matcher';
 import type { StreamRef, WebhookEvent } from './notify';
 import { resolveOrdering, withChannelRanking } from './ordering';
-import { Pacer, type PacerConfig, viewersByProvider } from './pacer';
+import { expandServerGroups, Pacer, type PacerConfig, viewersByProvider } from './pacer';
 import { PASS_FAILURE_LABELS, type PassFailureReason } from './pass-reliability';
 import { TARGETED_SOAK_SECONDS } from './playback-reports';
 import { primaryPolicyKey, primaryRulesKey } from './primary-policy';
@@ -1342,6 +1342,7 @@ export interface RunnerDeps {
 export class Runner {
   lastRun: RunSummary | null = null;
   private running = false;
+  private serverGroupTurn = 0;
   private catalogueContext: {
     key: string;
     activityKey: string;
@@ -1714,6 +1715,7 @@ export class Runner {
           provider.name,
           provider.maxStreams,
           provider.accountType,
+          provider.serverGroupId,
           provider.profiles.map((profile) => [
             profile.id,
             profile.name,
@@ -1864,6 +1866,11 @@ export class Runner {
         activity,
       );
       const loginsByProvider = new Map(providers.map((p) => [p.id, providerLogins(p)]));
+      const serverGroupOf = new Map(
+        providers.flatMap((provider) =>
+          provider.serverGroupId === undefined ? [] : [[provider.id, provider.serverGroupId]],
+        ),
+      );
       const {
         base: laneBase,
         viewers: laneViewers,
@@ -1882,6 +1889,8 @@ export class Runner {
       const yielding = {
         providerOf: laneProvider,
         attributedByLane: laneAttributed,
+        serverGroupOf,
+        serverGroupTurn: this.serverGroupTurn++,
         allSessionsPlaced:
           activity.unplacedSessions === 0 &&
           [...activity.viewersByProfile.keys()].every((id) => knownProfiles.has(id)),
@@ -2530,10 +2539,13 @@ export class Runner {
           ? {
               providerOfProfile,
               baseline: sessionBaseline,
-              open: new Set(
-                [...limits.keys()]
-                  .map((lane) => laneProvider.get(lane))
-                  .filter((id): id is number => id !== undefined),
+              open: expandServerGroups(
+                new Set(
+                  [...limits.keys()]
+                    .map((lane) => laneProvider.get(lane))
+                    .filter((id): id is number => id !== undefined),
+                ),
+                serverGroupOf,
               ),
             }
           : undefined;

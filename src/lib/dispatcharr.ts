@@ -142,6 +142,7 @@ export interface Provider {
   id: number;
   name: string;
   maxStreams: number;
+  serverGroupId?: number;
   /**
    * `XC` for an Xtream Codes account, `STD` for a plain M3U one. It decides
    * how a profile's pattern reaches playback: an XC account rebuilds the URL
@@ -1181,6 +1182,7 @@ export class DispatcharrClient {
       max_streams?: number | null;
       is_active?: boolean;
       account_type?: string;
+      server_group?: unknown;
       profiles?: ProfileRow[];
     };
     const rows = await this.paged<Row>('/api/m3u/accounts/');
@@ -1193,6 +1195,7 @@ export class DispatcharrClient {
         // unbounded lane just moves the bottleneck onto the network.
         maxStreams: row.max_streams ? Number(row.max_streams) : 4,
         accountType: row.account_type ?? 'STD',
+        serverGroupId: relatedId(row.server_group) ?? undefined,
         profiles: (row.profiles ?? []).map((profile) => ({
           id: profile.id,
           name: profile.name || String(profile.id),

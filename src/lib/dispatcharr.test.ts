@@ -512,13 +512,14 @@ describe('resource mapping', () => {
     // bottleneck onto the network.
     stubFetch(() => ({
       body: [
-        { id: 1, name: 'A', max_streams: 3 },
-        { id: 2, name: 'B', max_streams: 0 },
+        { id: 1, name: 'A', max_streams: 3, server_group: 12 },
+        { id: 2, name: 'B', max_streams: 0, server_group: { id: 12 } },
         { id: 3, name: 'C' },
       ],
     }));
     const providers = await new DispatcharrClient('http://d', { apiKey: 'k' }).providers();
     expect(providers.map((p) => p.maxStreams)).toEqual([3, 4, 4]);
+    expect(providers.map((p) => p.serverGroupId)).toEqual([12, 12, undefined]);
   });
 
   it('maps the profiles an account carries -- its extra logins', async () => {

@@ -57,6 +57,76 @@ const yielding = (
   allSessionsPlaced = true,
 ) => ({ providerOf: providers, attributedByLane: new Map(attributed), allSessionsPlaced });
 
+describe('Dispatcharr Server Groups', () => {
+  const lanes = new Map([
+    ['7:0', 3],
+    ['8:0', 5],
+    ['9:0', 1],
+  ]);
+  const providers = new Map([
+    ['7:0', 7],
+    ['8:0', 8],
+    ['9:0', 9],
+  ]);
+  const serverGroupOf = new Map([
+    [7, 21],
+    [8, 21],
+  ]);
+  const groupYielding = (viewers: Array<[string, number]>, serverGroupTurn = 0) => ({
+    ...yielding(viewers, providers),
+    serverGroupOf,
+    serverGroupTurn,
+  });
+
+  it('uses the strictest cap and alternates which lane gets the extra slot', () => {
+    expect(pacer().laneLimits(lanes, idle, new Map(), groupYielding([], 0))).toEqual(
+      new Map([
+        ['7:0', 2],
+        ['8:0', 1],
+        ['9:0', 1],
+      ]),
+    );
+    expect(pacer().laneLimits(lanes, idle, new Map(), groupYielding([], 1))).toEqual(
+      new Map([
+        ['7:0', 1],
+        ['8:0', 2],
+        ['9:0', 1],
+      ]),
+    );
+  });
+
+  it('subtracts a sibling viewer and one reserve from the entire pool', () => {
+    const counts = new Map([['8:0', 1]]);
+    const known = groupYielding([['8:0', 1]]);
+    expect(pacer({ watchedFreeSlots: 1 }).laneLimits(lanes, watching, counts, known)).toEqual(
+      new Map([
+        ['7:0', 1],
+        ['9:0', 1],
+      ]),
+    );
+    expect(pacer().laneLimits(lanes, watching, counts, known)).toEqual(new Map([['9:0', 1]]));
+    expect(
+      pacer({ probeWatchedProvider: false }).laneLimits(lanes, watching, counts, known),
+    ).toEqual(new Map([['9:0', 1]]));
+    expect(pacer({ pauseWhenWatching: false }).laneLimits(lanes, watching, counts, known)).toEqual(
+      new Map([
+        ['7:0', 1],
+        ['9:0', 1],
+      ]),
+    );
+  });
+
+  it('keeps grouped lanes off when activity cannot be attributed and global pausing is off', () => {
+    const limits = pacer({ pauseWhenWatching: false, minFreeSlots: 0 }).laneLimits(
+      lanes,
+      busyUnknown(),
+      new Map(),
+      { ...groupYielding([]), allSessionsPlaced: false },
+    );
+    expect(limits).toEqual(new Map([['9:0', 1]]));
+  });
+});
+
 describe('laneLimits with probeWatchedProvider', () => {
   it('trims the watched account instead of closing it', () => {
     // 7 keeps 5 - 1 viewer - 2 reserve = 2. 8 is untouched by this and stays
@@ -279,7 +349,7 @@ describe('a shared pass, end to end', () => {
   });
 
   /** One VOD viewer on provider 5, which sells five connections. 6 is untouched. */
-  function stubDispatcharr() {
+  function stubDispatcharr(sharedServerGroup?: number) {
     globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
       const url = String(input);
       const body = url.includes('/accounts/token/')
@@ -292,21 +362,26 @@ describe('a shared pass, end to end', () => {
             }
           : url.includes('/m3u/accounts/')
             ? {
-                count: 2,
+                count: sharedServerGroup === undefined ? 2 : 3,
                 next: null,
                 results: [
                   {
                     id: 5,
                     name: 'Watched',
                     max_streams: 5,
+                    server_group: sharedServerGroup,
                     profiles: [{ id: 12, name: 'Default', is_default: true, is_active: true }],
                   },
                   {
                     id: 6,
                     name: 'Spare',
                     max_streams: 3,
+                    server_group: sharedServerGroup,
                     profiles: [{ id: 13, name: 'Default', is_default: true, is_active: true }],
                   },
+                  ...(sharedServerGroup === undefined
+                    ? []
+                    : [{ id: 7, name: 'Independent', max_streams: 1 }]),
                 ],
               }
             : { count: 0, next: null, results: [] };
@@ -356,5 +431,18 @@ describe('a shared pass, end to end', () => {
     const lanes = messages.find((m) => m.includes('lanes ')) ?? '';
     expect(lanes).toContain('yielded Watched');
     expect(lanes).not.toContain('"5:0"');
+  });
+
+  it('leaves a watched Server Group closed and keeps an unrelated provider open', async () => {
+    const messages: string[] = [];
+    stubDispatcharr(21);
+    const result = await runner({ PODIUM_PROBE_WATCHED_PROVIDER: 'true' }, (message) =>
+      messages.push(message),
+    ).runOnce();
+
+    expect(result.paused).toBe(false);
+    const lanes = messages.find((message) => message.includes('lanes '));
+    expect(lanes).toContain('lanes {"7:0":1}');
+    expect(lanes).toContain('yielded Watched, Spare');
   });
 });

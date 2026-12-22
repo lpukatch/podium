@@ -25,6 +25,7 @@ import {
   transformUrl,
   xtreamPlaybackUrl,
 } from './dispatcharr';
+import { capServerGroupLanes } from './pacer';
 import type { ProbeResult } from './probe';
 import { laneKey } from './scheduler';
 import {
@@ -344,18 +345,28 @@ export function checkLaneLimits(
   reserveFor: (providerId: number) => number,
   holdsByLane: Map<string, number>,
   yieldToWorker: boolean,
+  serverGroups?: {
+    groupOf: ReadonlyMap<number, number>;
+    block: boolean;
+    eligibleProviders: ReadonlySet<number>;
+  },
 ): Map<string, number> {
   const out = new Map<string, number>();
+  const base = new Map<string, number>();
+  const providerOf = new Map<string, number>();
+  const occupied = new Map<string, number>();
   for (const [providerId, logins] of loginsByProvider) {
-    const headroom = logins.map((login) => ({
-      key: laneKey(providerId, login.id),
-      free: Math.max(
-        0,
-        login.maxStreams -
-          (viewersByLane.get(laneKey(providerId, login.id)) ?? 0) -
-          (holdsByLane.get(laneKey(providerId, login.id)) ?? 0),
-      ),
-    }));
+    const headroom = logins.map((login) => {
+      const key = laneKey(providerId, login.id);
+      const used = (viewersByLane.get(key) ?? 0) + (holdsByLane.get(key) ?? 0);
+      if (serverGroups?.groupOf.has(providerId)) {
+        base.set(key, login.maxStreams);
+        providerOf.set(key, providerId);
+        occupied.set(key, used);
+        if (!serverGroups.eligibleProviders.has(providerId)) return { key, free: 0 };
+      }
+      return { key, free: Math.max(0, login.maxStreams - used) };
+    });
     let spare = headroom.reduce((sum, lane) => sum + lane.free, 0) - reserveFor(providerId);
     if (yieldToWorker && spare > 1) spare -= 1;
 
@@ -376,7 +387,13 @@ export function checkLaneLimits(
     }
     for (const [key, grant] of grants) out.set(key, grant);
   }
-  return out;
+  return serverGroups
+    ? capServerGroupLanes(out, base, providerOf, serverGroups.groupOf, {
+        occupied,
+        reserveFor,
+        block: serverGroups.block,
+      })
+    : out;
 }
 
 /**
