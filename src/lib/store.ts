@@ -810,6 +810,12 @@ CREATE TABLE IF NOT EXISTS attention_holds (
     until       INTEGER,
     PRIMARY KEY (channel_key, kind)
 );
+CREATE TABLE IF NOT EXISTS shared_claim_acknowledgments (
+    source    TEXT NOT NULL,
+    stream_id INTEGER NOT NULL,
+    claim_key TEXT NOT NULL,
+    PRIMARY KEY (source, stream_id)
+);
 CREATE INDEX IF NOT EXISTS stream_legs_ended_at ON stream_legs (ended_at);
 
 -- Dispatcharr's own account of a stream failure, between webhook and ledger.
@@ -4925,6 +4931,33 @@ export class Store {
       `INSERT INTO attention_holds (channel_key, kind, until) VALUES (?, ?, ?)
        ON CONFLICT(channel_key, kind) DO UPDATE SET until = excluded.until`,
     ).run(channelKey, kind, until);
+  }
+
+  sharedClaimAcknowledgments(source: string, streamIds: number[]): Map<number, string> {
+    if (streamIds.length === 0) return new Map();
+    const rows = this.sql(
+      `SELECT stream_id, claim_key FROM shared_claim_acknowledgments
+       WHERE source = ? AND stream_id IN (SELECT value FROM json_each(?))`,
+    ).all(source, JSON.stringify(streamIds)) as Array<{ stream_id: number; claim_key: string }>;
+    return new Map(rows.map((row) => [row.stream_id, row.claim_key]));
+  }
+
+  setSharedClaimAcknowledgment(
+    source: string,
+    streamId: number,
+    key: string,
+    intentional: boolean,
+  ): void {
+    if (intentional) {
+      this.sql(
+        `INSERT INTO shared_claim_acknowledgments (source, stream_id, claim_key) VALUES (?, ?, ?)
+         ON CONFLICT(source, stream_id) DO UPDATE SET claim_key = excluded.claim_key`,
+      ).run(source, streamId, key);
+    } else {
+      this.sql(
+        'DELETE FROM shared_claim_acknowledgments WHERE source = ? AND stream_id = ? AND claim_key = ?',
+      ).run(source, streamId, key);
+    }
   }
 
   recordSoakBaseline(at: number, baseline: SoakBaseline, source: string): void {

@@ -12,4 +12,5 @@ export interface SharedStreamClaim {
   provider: string;
   providerGroup: string | null;
   owners: ClaimOwner[];
+  acknowledgment?: { key: string; intentional: boolean };
 }
