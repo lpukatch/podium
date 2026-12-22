@@ -15,7 +15,8 @@ const REPORT_JITTER_MS = 1_000;
 export class SoakProgressMonitor {
   private previous: { mediaMs: number; at: number } | undefined;
   private observing = false;
-  private bufferedMs = 0;
+  private balanceMs = 0;
+  private stalling = false;
   private reportIntervalMs = 0;
   private result: SoakProgress = {
     version: 2,
@@ -31,8 +32,7 @@ export class SoakProgressMonitor {
     if (!previous || mediaMs < previous.mediaMs - RESET_MS) {
       this.previous = { mediaMs, at };
       this.observing = false;
-      this.bufferedMs = 0;
-      this.reportIntervalMs = 0;
+      this.resetBalance();
       return;
     }
     if (mediaMs <= previous.mediaMs) return;
@@ -41,19 +41,20 @@ export class SoakProgressMonitor {
     const elapsed = Math.max(0, at - previous.at);
     const advance = mediaMs - previous.mediaMs;
     if (advance > elapsed + GAP_MS) {
-      this.bufferedMs = 0;
-      this.reportIntervalMs = 0;
+      this.resetBalance();
     } else {
       // Segmented feeds can update the clock in bursts. A gap in reports is
       // not evidence of starvation if the reports account for the media time.
-      const balance = this.bufferedMs + advance - elapsed;
+      const balance = this.balanceMs + advance - elapsed;
       if (this.observing) {
-        this.record(elapsed, -balance);
         if (balance >= -REPORT_JITTER_MS) {
           this.reportIntervalMs = Math.max(this.reportIntervalMs, elapsed);
         }
+        this.record(elapsed, balance);
+      } else {
+        // Credit early media, but do not start with a debt from startup.
+        this.balanceMs = Math.max(0, balance);
       }
-      this.bufferedMs = Math.max(0, balance);
     }
     this.observing = true;
     this.previous = { mediaMs, at };
@@ -64,18 +65,33 @@ export class SoakProgressMonitor {
       const elapsed = at - this.previous.at;
       // We stopped before the next report. Allow at least as long as an
       // observed healthy interval, or longer if earlier media still covers it.
-      this.record(elapsed, elapsed - Math.max(this.bufferedMs, this.reportIntervalMs));
+      const extra = Math.max(0, elapsed - Math.max(this.balanceMs, this.reportIntervalMs));
+      this.record(elapsed, Math.min(0, this.balanceMs) - extra);
     }
     return this.result.observedMs > 0 ? this.result : undefined;
   }
 
-  private record(elapsed: number, uncovered: number): void {
-    const gap = Math.max(0, Math.round(uncovered));
+  private resetBalance(): void {
+    this.balanceMs = 0;
+    this.stalling = false;
+    this.reportIntervalMs = 0;
+  }
+
+  private record(elapsed: number, balance: number): void {
+    const previousGap = Math.max(0, Math.round(-this.balanceMs));
+    const gap = Math.max(0, Math.round(-balance));
+    this.balanceMs = balance;
     this.result.observedMs += Math.max(0, Math.round(elapsed));
     this.result.longestGapMs = Math.max(this.result.longestGapMs, gap);
-    if (gap < GAP_MS) return;
-    this.result.stalledMs += gap;
-    this.result.stalls += 1;
+    if (this.stalling) {
+      // Count only new missing media until the feed catches up.
+      this.result.stalledMs += Math.max(0, gap - previousGap);
+      if (balance >= 0) this.stalling = false;
+    } else if (gap >= GAP_MS) {
+      this.stalling = true;
+      this.result.stalledMs += gap;
+      this.result.stalls += 1;
+    }
   }
 }
 

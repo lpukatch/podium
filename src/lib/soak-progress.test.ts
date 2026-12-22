@@ -29,12 +29,30 @@ describe('soak media progress', () => {
           [0, 0],
           [1_000, 1_000],
           [6_000, 2_000],
-          [7_000, 3_000],
-          [13_000, 4_000],
+          [7_000, 7_000],
+          [13_000, 8_000],
         ],
         14_000,
       ),
     ).toEqual({ version: 2, observedMs: 13_000, stalledMs: 9_000, longestGapMs: 5_000, stalls: 2 });
+  });
+
+  it('counts steady under-delivery as one stall without counting the same shortfall twice', () => {
+    expect(
+      measure(
+        [
+          [0, 0],
+          [8_000, 6_000],
+          [16_000, 12_000],
+          [24_000, 18_000],
+          [32_000, 24_000],
+          [40_000, 30_000],
+          [48_000, 36_000],
+          [56_000, 44_000],
+        ],
+        56_000,
+      ),
+    ).toMatchObject({ stalls: 1, stalledMs: 10_000, longestGapMs: 10_000 });
   });
 
   it('does not flag real-time media delivered in ten-second segments, including at the deadline', () => {
