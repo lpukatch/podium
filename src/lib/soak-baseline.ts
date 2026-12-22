@@ -3,7 +3,8 @@ import { CONFIRMATION_SOAK_REASON, EVENT_SOAK_REASON, RECOVERY_SOAK_REASON } fro
 import { SOAK_CONTENT_MIN_WINDOW_SECONDS, type SoakVideoReason } from './soak-visual';
 
 export type SoakWork = 'routine' | 'event' | 'confirmation' | 'recovery';
-type Blocked = SoakVideoReason | 'provider' | 'deadline' | 'viewer_or_stop' | 'capacity';
+type Blocked =
+  SoakVideoReason | 'provider' | 'lane_quota' | 'deadline' | 'viewer_or_stop' | 'capacity';
 type Measure =
   | `blocked_${Blocked}`
   | `delay_le_${number}`

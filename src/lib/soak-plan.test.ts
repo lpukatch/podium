@@ -104,7 +104,11 @@ describe('targeted video observations', () => {
         loop: { ...freeze, retryAt: NOW + 60_000 },
       },
     };
-    const confirmation = { reason: CONFIRMATION_SOAK_REASON, dueAt: freeze.retryAt };
+    const confirmation = {
+      reason: CONFIRMATION_SOAK_REASON,
+      dueAt: freeze.retryAt,
+      expiresAt: freeze.expiresAt,
+    };
     expect(targetedSoakCheck(last, NOW, start, false)).toEqual(confirmation);
     expect(
       targetedSoakCheck(

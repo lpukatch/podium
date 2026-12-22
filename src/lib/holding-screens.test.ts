@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { describeContent } from './content-display';
 import { HOLDING_SAMPLE_TTL_MS, holdingFingerprint, matchesHoldingScreen } from './holding-screens';
 import type { SoakResult } from './probe';
-import { SOAK_CONTENT_RETRY_MS } from './soak-content';
+import { SOAK_CONTENT_EXPIRY_MS, SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { CONFIRMATION_SOAK_REASON, targetedSoakCheck } from './soak-plan';
 import { SoakVisualMonitor } from './soak-visual';
 import { Store } from './store';
@@ -165,6 +165,7 @@ describe('holding screen review and follow-up', () => {
       expect(targetedSoakCheck(match, kickoff, kickoff, false)).toEqual({
         reason: CONFIRMATION_SOAK_REASON,
         dueAt: kickoff,
+        expiresAt: now + SOAK_CONTENT_EXPIRY_MS,
       });
       const transitioned = finished([...still(slate, 7), artwork(380)], kickoff + 10_000);
       store.recordSoakResult(ESPN, transitioned, 'espn');
