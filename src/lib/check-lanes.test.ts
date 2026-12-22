@@ -34,6 +34,29 @@ const noHolds = new Map<string, number>();
 const noReserve = () => 0;
 
 describe('checkLaneLimits', () => {
+  it('charges a group sibling viewer even when the check only needs the other account', () => {
+    const grouped = new Map([
+      [7, [login(0, 3)]],
+      [8, [login(0, 5)]],
+    ]);
+    const serverGroups = {
+      groupOf: new Map([
+        [7, 21],
+        [8, 21],
+      ]),
+      eligibleProviders: new Set([8]),
+      block: false,
+    };
+    const viewers = new Map([['7:0', 1]]);
+    const reserve = (provider: number) => (provider === 7 ? 1 : 0);
+    expect(checkLaneLimits(grouped, viewers, reserve, noHolds, false, serverGroups)).toEqual(
+      new Map([['8:0', 1]]),
+    );
+    expect(
+      checkLaneLimits(grouped, viewers, reserve, noHolds, false, { ...serverGroups, block: true }),
+    ).toEqual(new Map());
+  });
+
   it('the spare login of a two-login account stays checkable while one is watched', () => {
     // The report behind this: one provider selling two connections, one of
     // them in use, and a manual check told there were no free connections.

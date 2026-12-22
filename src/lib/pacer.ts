@@ -48,6 +48,76 @@ export interface LaneYielding {
    * from "who is accounted for".
    */
   allSessionsPlaced: boolean;
+  serverGroupOf?: ReadonlyMap<number, number>;
+  serverGroupTurn?: number;
+}
+
+/** Include every account that could share an upstream login with a named account. */
+export function expandServerGroups(
+  providers: Set<number>,
+  groupOf?: ReadonlyMap<number, number>,
+): Set<number> {
+  if (!groupOf?.size) return providers;
+  const groups = new Set([...providers].map((provider) => groupOf.get(provider)));
+  return new Set([
+    ...providers,
+    ...[...groupOf].filter(([, group]) => groups.has(group)).map(([provider]) => provider),
+  ]);
+}
+
+/**
+ * Dispatcharr reports Server Group membership but no safe pool identifier per login.
+ * Budget the group at its smallest lane cap: different credentials may have more room,
+ * but summing caps would oversubscribe accounts that use the same credentials.
+ */
+export function capServerGroupLanes(
+  limits: Map<string, number>,
+  base: ReadonlyMap<string, number>,
+  providerOf: ReadonlyMap<string, number>,
+  groupOf: ReadonlyMap<number, number>,
+  options: {
+    occupied: ReadonlyMap<string, number>;
+    reserveFor: (provider: number) => number;
+    block: boolean;
+    turn?: number;
+  },
+): Map<string, number> {
+  const groups = new Map<number, Array<{ lane: string; provider: number; cap: number }>>();
+  for (const [lane, cap] of base) {
+    const provider = providerOf.get(lane);
+    if (provider === undefined) continue;
+    const group = groupOf.get(provider);
+    if (group === undefined) continue;
+    const member = { lane, provider, cap };
+    const members = groups.get(group);
+    if (members) members.push(member);
+    else groups.set(group, [member]);
+  }
+  for (const members of groups.values()) {
+    members.sort((a, b) => a.lane.localeCompare(b.lane));
+    const offset = (options.turn ?? 0) % members.length;
+    const ordered = [...members.slice(offset), ...members.slice(0, offset)];
+    const candidates = ordered.map(({ lane }) => ({ lane, free: limits.get(lane) ?? 0 }));
+    for (const { lane } of ordered) limits.delete(lane);
+    if (options.block) continue;
+
+    const cap = Math.min(...members.map((member) => member.cap));
+    const occupied = members.reduce((sum, { lane }) => sum + (options.occupied.get(lane) ?? 0), 0);
+    const reserve = Math.max(...members.map(({ provider }) => options.reserveFor(provider)));
+    let spare = cap - occupied - reserve;
+    for (let dealt = true; spare > 0 && dealt; ) {
+      dealt = false;
+      for (const { lane, free } of candidates) {
+        if (spare <= 0) break;
+        const grant = limits.get(lane) ?? 0;
+        if (grant >= free) continue;
+        limits.set(lane, grant + 1);
+        spare -= 1;
+        dealt = true;
+      }
+    }
+  }
+  return limits;
 }
 
 export interface PacerConfig {
@@ -183,12 +253,31 @@ export class Pacer {
     };
     const yielded = this.yieldedProviders(activity, yielding);
     if (yielded === 'all') return out;
+    const applyServerGroups = () => {
+      if (!yielding?.serverGroupOf?.size) return out;
+      return capServerGroupLanes(out, base, yielding.providerOf, yielding.serverGroupOf, {
+        occupied: activity.idle ? viewersByLane : yielding.attributedByLane,
+        reserveFor: (provider) => {
+          if (activity.idle) return 0;
+          if (yielded !== 'none' && yielded.has(provider)) return this.config.watchedFreeSlots;
+          return watched?.has(provider) ? this.config.minFreeSlots : 0;
+        },
+        block: !activity.idle && watched === null,
+        turn: yielding.serverGroupTurn,
+      });
+    };
     if (yielded === 'none' || !yielding) {
       for (const [lane, limit] of base) {
-        const free = limit - (viewersByLane.get(lane) ?? 0) - reserve(lane);
+        const provider = yielding?.providerOf.get(lane);
+        const grouped = provider !== undefined && yielding?.serverGroupOf?.has(provider);
+        const viewers =
+          grouped && watched !== null
+            ? (yielding?.attributedByLane ?? viewersByLane)
+            : viewersByLane;
+        const free = limit - (viewers.get(lane) ?? 0) - reserve(lane);
         if (free > 0) out.set(lane, free);
       }
-      return out;
+      return applyServerGroups();
     }
 
     for (const [lane, limit] of base) {
@@ -210,7 +299,7 @@ export class Pacer {
     for (const [lane, free] of this.sharedLanes(base, yielded, yielding)) {
       out.set(lane, free);
     }
-    return out;
+    return applyServerGroups();
   }
 
   /**
@@ -338,7 +427,7 @@ export class Pacer {
       if (provider === undefined) return null;
       busy.add(provider);
     }
-    return busy.size === 0 ? null : busy;
+    return busy.size === 0 ? null : expandServerGroups(busy, yielding.serverGroupOf);
   }
 
   /**

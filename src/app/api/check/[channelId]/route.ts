@@ -260,6 +260,11 @@ export async function POST(request: Request, context: { params: Promise<{ channe
       .catch(() => null);
     const watching = sessions === null || sessions.length > 0;
     const loginsByProvider = new Map(snap.providers.map((p) => [p.id, providerLogins(p)]));
+    const serverGroupOf = new Map(
+      snap.providers.flatMap((provider) =>
+        provider.serverGroupId === undefined ? [] : [[provider.id, provider.serverGroupId]],
+      ),
+    );
     const providerOfProfile = new Map<number, number>();
     const loginByProfile = new Map<number, { providerId: number; login: ProviderLogin }>();
     for (const [providerId, logins] of loginsByProvider) {
@@ -313,18 +318,36 @@ export async function POST(request: Request, context: { params: Promise<{ channe
     const holdsByLane = workerBusy
       ? new Map<string, number>(Object.entries(progress.laneHolds ?? {}))
       : new Map<string, number>();
+    const maxCheckStreams = 50;
+    const boundedHits = hits.slice(0, maxCheckStreams);
+    const truncated = hits.length > boundedHits.length;
+    const eligibleProviders = new Set(
+      boundedHits.flatMap(([streamId]) => {
+        const stream = streamById.get(streamId);
+        return stream ? [stream.providerId] : [];
+      }),
+    );
     const limits = checkLaneLimits(
       loginsByProvider,
       viewersByLane,
       reserveFor,
       holdsByLane,
       workerBusy,
+      {
+        groupOf: serverGroupOf,
+        eligibleProviders,
+        // A pass can move between lanes in the group after the holds snapshot.
+        block:
+          (!isStale &&
+            (workerBusy ||
+              progress.phase === 'soaking' ||
+              progress.phase === 'planning' ||
+              progress.phase === 'fetching')) ||
+          watchedProviders === null,
+      },
     );
 
     const jobs: ProbeJob[] = [];
-    const maxCheckStreams = 50;
-    const boundedHits = hits.slice(0, maxCheckStreams);
-    const truncated = hits.length > boundedHits.length;
 
     const drawSeq = new Map<number, number>();
     for (const [streamId, stepOrder] of boundedHits) {
