@@ -10,7 +10,6 @@
 import { LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { DeadEntry, DeadResponse } from '@/lib/dead';
-import { AttentionInbox } from './attention-inbox';
 import { type ProbeProgress, probeChannels, probeNote } from './probe-loop';
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
@@ -75,17 +74,14 @@ function ChannelChip({ c }: { c: DeadEntry['channels'][number] }) {
 
 export function DeadView({
   onOpenChannel,
-  onOpenRanking,
   onChanged,
 }: {
   onOpenChannel?: (channelId: number, groupId: number | null, action?: 'check') => void;
-  onOpenRanking?: () => void;
   onChanged?: () => Promise<void> | void;
 }) {
   const [data, setData] = useState<DeadResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [attentionRevision, setAttentionRevision] = useState(0);
 
   // Probing state for the channels carrying dead streams
   const [probing, setProbing] = useState(false);
@@ -121,7 +117,6 @@ export function DeadView({
       } else {
         setError(null);
         setData(body);
-        setAttentionRevision((revision) => revision + 1);
       }
     } catch {
       setError('Cannot reach Podium');
@@ -268,7 +263,7 @@ export function DeadView({
     <div className="p-5">
       <div className={`${card} p-5`}>
         <div className="flex flex-wrap items-center gap-3">
-          <h2 className="text-xl font-semibold">Needs attention</h2>
+          <h2 className="text-lg font-semibold">Dead stream verdicts</h2>
           <span className="text-sm text-[var(--color-muted)]">
             channel data as of {ago(data.fetchedAt)}
           </span>
@@ -277,12 +272,9 @@ export function DeadView({
             {loading && (
               <LoaderCircle className="mr-1 inline h-4 w-4 animate-spin" aria-hidden="true" />
             )}
-            {loading ? 'Refreshing' : 'Refresh'}
+            {loading ? 'Refreshing verdicts…' : 'Refresh verdicts'}
           </button>
         </div>
-        <p className="mt-1.5 text-sm text-[var(--color-muted)]">
-          Use findings to check playback, review coverage, and compare backups.
-        </p>
         {data.cacheUnavailable && (
           <p className="mt-2 text-sm text-[var(--color-warn)]">
             The probe cache could not be read: nothing is listed because nothing is known.
@@ -290,14 +282,8 @@ export function DeadView({
         )}
       </div>
 
-      <AttentionInbox
-        revision={attentionRevision}
-        onOpenChannel={onOpenChannel}
-        onOpenRanking={onOpenRanking}
-      />
-      <h3 className="mt-6 text-lg font-semibold">Dead stream verdicts</h3>
       {data.guideUnavailable && (
-        <p className="mt-1 text-sm text-[var(--color-warn)]">
+        <p className="mt-2 text-sm text-[var(--color-warn)]">
           The programme guide is unavailable. Cached event verdicts are included.
         </p>
       )}

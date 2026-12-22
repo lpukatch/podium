@@ -2,7 +2,7 @@
 
 import { ChevronDown, ChevronUp, LoaderCircle } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { AttentionKind } from '@/lib/attention';
+import { type AttentionFilter, readAttentionFilter } from '@/lib/attention';
 import {
   matchesReliability,
   RELIABILITY_METRICS,
@@ -58,7 +58,6 @@ import { WorkerStatus } from './worker-status';
 
 type Mode = 'always' | 'never' | 'after_epg_start' | 'assigned';
 type Tab = keyof typeof TAB_LABELS;
-type SettingsSection = 'general' | 'ordering' | 'stream-groups' | 'name-noise' | 'backup';
 
 interface PolicyPatch {
   pattern?: string;
@@ -307,41 +306,41 @@ const TAB_LABELS = {
   dead: 'Needs attention',
   all: 'All channels',
   groups: 'Groups',
-  rules: 'Rules',
+  rules: 'Group rules',
   streams: 'Stream search',
   progress: 'Live progress',
-  stability: 'Stability & loops',
-  providers: 'Providers',
+  providers: 'Provider groups',
   history: 'Change history',
   ranking: 'Ranking',
   quality: 'Quality insights',
-  matching: 'Name matching',
-  settings: 'Settings',
+  matching: 'Name cleanup',
+  settings: 'App settings',
+  backup: 'Backup & restore',
 };
 
 const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
   { id: 'overview', label: 'Overview', views: ['stats', 'dead'] },
-  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules', 'streams'] },
+  { id: 'channels', label: 'Channels', views: ['all', 'groups', 'rules', 'streams', 'providers'] },
   {
     id: 'reliability',
     label: 'Reliability',
-    views: ['progress', 'stability', 'providers', 'history'],
+    views: ['progress', 'history'],
   },
   {
     id: 'optimization',
     label: 'Optimization',
     views: ['ranking', 'quality', 'matching'],
   },
-  { id: 'settings', label: 'Settings', views: ['settings'] },
+  { id: 'settings', label: 'Settings', views: ['settings', 'backup'] },
 ];
 
 const areaForTab = (tab: Tab) => AREAS.find((area) => area.views.includes(tab)) ?? AREAS[0]!;
 const DEFAULT_TAB: Tab = 'stats';
-const STABILITY_FINDINGS: ReadonlySet<AttentionKind> = new Set([
-  'stall',
-  'freeze',
-  'loop',
-  'holding-screen',
+const LEGACY_SETTINGS_TABS: ReadonlyMap<string, Tab> = new Map([
+  ['ordering', 'ranking'],
+  ['stream-groups', 'providers'],
+  ['name-noise', 'matching'],
+  ['backup', 'backup'],
 ]);
 
 const CHANNEL_ACTION_LABELS: Record<ChannelAction, string> = {
@@ -351,38 +350,36 @@ const CHANNEL_ACTION_LABELS: Record<ChannelAction, string> = {
   history: 'Change history',
 };
 
+const linkedId = (params: URLSearchParams, key: 'group' | 'channel'): number | null => {
+  const id = Number(params.get(key));
+  return Number.isInteger(id) && id > 0 ? id : null;
+};
+
 export function tabFromUrl(params: URLSearchParams): Tab {
   const tab = params.get('tab');
+  if (tab === 'settings') return LEGACY_SETTINGS_TABS.get(params.get('section') ?? '') ?? tab;
+  if (tab === 'stability') return 'dead';
+  const hasSelection = linkedId(params, 'group') !== null || linkedId(params, 'channel') !== null;
+  if (tab === 'dead' && hasSelection) return 'groups';
   if (tab && Object.hasOwn(TAB_LABELS, tab)) return tab as Tab;
   // Older links to a group or channel omitted the tab entirely.
-  return ['group', 'channel'].some((key) => {
-    const id = Number(params.get(key));
-    return Number.isInteger(id) && id > 0;
-  })
-    ? 'groups'
-    : DEFAULT_TAB;
+  return hasSelection ? 'groups' : DEFAULT_TAB;
+}
+
+export function canonicalizeNavigation(params: URLSearchParams): boolean {
+  const oldTab = params.get('tab');
+  const tab = tabFromUrl(params);
+  if (oldTab === tab || !['settings', 'stability', 'dead'].includes(oldTab ?? '')) return false;
+  params.set('tab', tab);
+  if (oldTab === 'stability') params.set('finding', 'playback');
+  else params.delete('section');
+  return true;
 }
 
 /** Views backed entirely by their own API need no stream catalogue at mount. */
 export function needsCatalogue(tab: Tab): boolean {
-  return (
-    tab === 'groups' || tab === 'all' || tab === 'rules' || tab === 'dead' || tab === 'quality'
-  );
+  return tab === 'groups' || tab === 'all' || tab === 'rules' || tab === 'quality';
 }
-
-// Five views used to stack down one page, so Backup sat below 8,000 pixels of
-// probe timers -- and the settings form's pinned Save bar let go of the screen
-// halfway down, on a card it did not belong to.
-const SETTINGS_SECTIONS: Array<[SettingsSection, string]> = [
-  ['general', 'App settings'],
-  ['ordering', 'Ranking'],
-  ['stream-groups', 'Provider groups'],
-  ['name-noise', 'Name cleanup'],
-  ['backup', 'Backup & restore'],
-];
-
-const isSettingsSection = (s: string | null): s is SettingsSection =>
-  SETTINGS_SECTIONS.some(([id]) => id === s);
 
 const lines = (text: string) =>
   text
@@ -454,7 +451,8 @@ export default function Page() {
   const catalogueLoaded = useRef(false);
 
   const [tab, setTab] = useState<Tab>(DEFAULT_TAB);
-  const [section, setSection] = useState<SettingsSection>('general');
+  const [findingFilter, setFindingFilter] = useState<AttentionFilter>('');
+  const [attentionRevision, setAttentionRevision] = useState(0);
   // Whether the settings form has ever been shown, so its keep-alive container
   // mounts lazily: a session that never opens Settings pays for neither the
   // fetch nor the DOM, and one that has keeps its unsaved edits.
@@ -466,7 +464,6 @@ export default function Page() {
   useEffect(() => {
     if (error) setSettingsEverOpened(true);
   }, [error]);
-  const sectionRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
   const [groupId, setGroupId] = useState<number | null>(null);
   const [channelId, setChannelId] = useState<number | null>(null);
   const [paletteQuery, setPaletteQuery] = useState<string | null>(null);
@@ -594,25 +591,28 @@ export default function Page() {
     setChannelView(view);
     setChannelPanel(tab === 'all' && view && countChannelOptions(view) > 0 ? 'filters' : null);
     setShowAllChannels(false);
-    const s = params.get('section');
-    setSection(isSettingsSection(s) ? s : 'general');
-    const g = Number(params.get('group'));
-    const c = Number(params.get('channel'));
-    setGroupId(Number.isInteger(g) && g > 0 ? g : null);
-    setChannelId(Number.isInteger(c) && c > 0 ? c : null);
+    setFindingFilter(tab === 'dead' ? readAttentionFilter(params.get('finding')) : '');
+    setGroupId(linkedId(params, 'group'));
+    setChannelId(linkedId(params, 'channel'));
     setPaletteQuery(params.get('search')?.slice(0, PALETTE_QUERY_LIMIT) ?? null);
     const target = CHANNEL_ACTIONS.find((action) => action === params.get('action'));
     setChannelAction(target ? { target } : null);
   }, []);
 
   useEffect(() => {
-    applyUrl(new URLSearchParams(window.location.search));
+    const readLocation = () => {
+      const url = new URL(window.location.href);
+      if (canonicalizeNavigation(url.searchParams)) {
+        window.history.replaceState(window.history.state, '', url);
+      }
+      applyUrl(url.searchParams);
+    };
+    readLocation();
     // Monitoring and Settings have their own endpoints. Defer the expensive
     // catalogue request until a catalogue-backed view is actually opened.
     setInitialNavigationReady(true);
-    const onPop = () => applyUrl(new URLSearchParams(window.location.search));
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
+    window.addEventListener('popstate', readLocation);
+    return () => window.removeEventListener('popstate', readLocation);
   }, [applyUrl]);
 
   useEffect(() => {
@@ -644,7 +644,6 @@ export default function Page() {
   const navigate = useCallback(
     (next: {
       tab?: Tab;
-      section?: SettingsSection;
       group?: number | null;
       channel?: number | null;
       action?: ChannelAction;
@@ -659,10 +658,6 @@ export default function Page() {
           if (value !== null) params.set(key, value);
         }
       }
-      // Another tab starts Settings back at the top rather than wherever it
-      // was left, which is what a link to ?tab=settings would do too.
-      const s = next.section ?? (next.tab === undefined ? section : 'general');
-      if (t === 'settings' && s !== 'general') params.set('section', s);
       const g = next.group === undefined ? groupId : next.group;
       const c = next.channel === undefined ? channelId : next.channel;
       if (g) params.set('group', String(g));
@@ -675,13 +670,13 @@ export default function Page() {
         setChannelView(DEFAULT_CHANNEL_VIEW);
         setShowAllChannels(false);
       }
-      setSection(s);
+      setFindingFilter('');
       if (next.group !== undefined) setGroupId(next.group);
       if (next.channel !== undefined) setChannelId(next.channel);
       setPaletteQuery(null);
       setChannelAction(next.action ? { target: next.action } : null);
     },
-    [tab, section, groupId, channelId],
+    [tab, groupId, channelId],
   );
 
   const changeChannelView = (view: ChannelView, replace = false) => {
@@ -694,20 +689,17 @@ export default function Page() {
     setShowAllChannels(false);
   };
 
-  // A deep link to Backup should not leave its selected tab outside the
-  // narrow settings strip. Keep the page's vertical position unchanged.
   useEffect(() => {
-    if (tab !== 'settings') return;
-    setSettingsEverOpened(true);
-    const selected = sectionRefs.current[section];
-    const strip = selected?.parentElement;
-    if (!selected || !strip) return;
-    const start = selected.offsetLeft - strip.offsetLeft;
-    if (start < strip.scrollLeft) strip.scrollLeft = start;
-    else if (start + selected.offsetWidth > strip.scrollLeft + strip.clientWidth) {
-      strip.scrollLeft = start + selected.offsetWidth - strip.clientWidth;
-    }
-  }, [tab, section]);
+    if (tab === 'settings') setSettingsEverOpened(true);
+  }, [tab]);
+
+  const changeFindingFilter = (value: AttentionFilter) => {
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set('finding', value);
+    else url.searchParams.delete('finding');
+    window.history.replaceState(window.history.state, '', url);
+    setFindingFilter(value);
+  };
 
   const { group, channel } = useMemo(
     () => resolveChannelSelection(groups, ungrouped, groupId, channelId),
@@ -834,20 +826,8 @@ export default function Page() {
     seedRules(c);
   };
 
-  /** A dead-list channel chip: opens the editor as if the row were clicked. */
-  const openDeadChannel = (id: number, gid: number | null, action?: ChannelAction) => {
-    for (const g of groups) {
-      const row = g.rows.find((c) => c.id === id);
-      if (row) {
-        openChannel(row, g.id, action);
-        return;
-      }
-    }
-    // Not in the loaded rows -- a disabled group's channel, or state has
-    // refreshed since the dead data was fetched. Go straight there; the
-    // editor seeds itself from the URL once the row arrives.
-    navigate({ group: gid, channel: id, action });
-  };
+  const openAttentionChannel = (id: number, gid: number | null, action?: ChannelAction) =>
+    navigate({ tab: 'groups', group: gid, channel: id, action });
 
   const runPreview = useCallback(async () => {
     if (channelId === null) return;
@@ -1514,24 +1494,22 @@ export default function Page() {
             </button>
           ))}
         </nav>
-        {area.views.length > 1 && (
-          <nav
-            aria-label={`${area.label} views`}
-            className="flex flex-wrap gap-2 border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 sm:px-5"
-          >
-            {area.views.map((view) => (
-              <button
-                type="button"
-                key={view}
-                aria-current={tab === view && !group && channelId === null ? 'page' : undefined}
-                onClick={() => openTab(view)}
-                className={`${chip(tab === view)} whitespace-nowrap`}
-              >
-                {TAB_LABELS[view]}
-              </button>
-            ))}
-          </nav>
-        )}
+        <nav
+          aria-label={`${area.label} views`}
+          className="flex flex-wrap gap-2 border-b border-[var(--color-line)] bg-[var(--color-panel)] px-4 py-2 sm:px-5"
+        >
+          {area.views.map((view) => (
+            <button
+              type="button"
+              key={view}
+              aria-current={tab === view && !group && channelId === null ? 'page' : undefined}
+              onClick={() => openTab(view)}
+              className={`${chip(tab === view)} whitespace-nowrap`}
+            >
+              {TAB_LABELS[view]}
+            </button>
+          ))}
+        </nav>
         {loadingCatalogue && (
           <p
             role="status"
@@ -1585,27 +1563,6 @@ export default function Page() {
           <>
             {tab === 'progress' && <ProgressView />}
 
-            {tab === 'stability' && (
-              <section className="p-5">
-                <h1 className="text-xl font-semibold">Stability &amp; loops</h1>
-                <p className="mt-2 text-sm text-[var(--color-muted)]">
-                  Review playback stalls, freezes, loops and reported holding screens. See{' '}
-                  <a href="?tab=progress" className="underline">
-                    Live progress
-                  </a>{' '}
-                  for the soak queue and running checks.
-                </p>
-                <AttentionInbox
-                  revision={0}
-                  kinds={STABILITY_FINDINGS}
-                  onOpenChannel={(id, gid, action) =>
-                    navigate({ tab: 'groups', group: gid, channel: id, action })
-                  }
-                  onOpenRanking={() => openTab('ranking')}
-                />
-              </section>
-            )}
-
             {tab === 'history' && <ChangeHistory />}
 
             {tab === 'stats' && (
@@ -1616,14 +1573,33 @@ export default function Page() {
             )}
 
             {tab === 'dead' && (
-              <DeadView
-                onOpenChannel={openDeadChannel}
-                onOpenRanking={() => openTab('ranking')}
-                onChanged={async () => {
-                  setDeadSummary(null);
-                  await load();
-                }}
-              />
+              <>
+                <section className="px-5 pt-5">
+                  <h1 className="text-xl font-semibold">Needs attention</h1>
+                  <p className="mt-2 text-sm text-[var(--color-muted)]">
+                    Review playback issues and backup coverage. See{' '}
+                    <a href="?tab=progress" className="underline">
+                      Live progress
+                    </a>{' '}
+                    for queued and running checks.
+                  </p>
+                  <AttentionInbox
+                    revision={attentionRevision}
+                    filter={findingFilter}
+                    onFilterChange={changeFindingFilter}
+                    onOpenChannel={openAttentionChannel}
+                    onOpenRanking={() => openTab('ranking')}
+                  />
+                </section>
+                <DeadView
+                  onOpenChannel={openAttentionChannel}
+                  onChanged={async () => {
+                    setAttentionRevision((revision) => revision + 1);
+                    setDeadSummary(null);
+                    await load();
+                  }}
+                />
+              </>
             )}
 
             {tab === 'quality' && <QualityView />}
@@ -1649,47 +1625,10 @@ export default function Page() {
                 <StreamSearch />
               </section>
             )}
-            {tab === 'settings' && (
-              <>
-                <nav
-                  aria-label="Settings pages"
-                  className="no-scrollbar flex gap-4 overflow-x-auto border-b border-[var(--color-line)] px-5"
-                >
-                  {SETTINGS_SECTIONS.map(([id, label]) => (
-                    <button
-                      type="button"
-                      key={id}
-                      ref={(el) => {
-                        sectionRefs.current[id] = el;
-                      }}
-                      onClick={() => navigate({ section: id })}
-                      aria-current={section === id ? 'page' : undefined}
-                      className={`-mb-px flex-none whitespace-nowrap border-b-2 py-2.5 text-sm ${
-                        section === id
-                          ? 'border-[var(--color-accent)] font-semibold text-[var(--color-ink)]'
-                          : 'border-transparent text-[var(--color-muted)] hover:text-[var(--color-ink)]'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </nav>
-                {/* The general section's form is kept alive by the block above,
-                    which un-hides it here and keeps it mounted on the other
-                    sub-tabs. */}
-                {section !== 'general' && (
-                  <div className="p-5">
-                    {section === 'ordering' && <OrderingView />}
-                    {/* Which provider streams are candidates at all sits with
-                        the rest of the global config, not on any one channel. */}
-                    {section === 'stream-groups' && <StreamGroupsView />}
-                    {/* Same altitude: what every rule in the file reads, rather
-                        than what any one channel says. */}
-                    {section === 'name-noise' && <NameNoiseView />}
-                    {section === 'backup' && <BackupView />}
-                  </div>
-                )}
-              </>
+            {tab === 'backup' && (
+              <div className="p-5">
+                <BackupView />
+              </div>
             )}
 
             {tab === 'groups' && (
@@ -1782,7 +1721,7 @@ export default function Page() {
                 {policyControls}
                 <div className={`${card} p-5`}>
                   <h3 className="text-sm font-semibold uppercase tracking-wide text-[var(--color-muted)]">
-                    Name rules
+                    Group rules
                   </h3>
                   <p className="mt-1.5 text-sm text-[var(--color-muted)]">
                     Match group names with <code>*</code>, e.g. <code>Auto | *</code>. Also applies
@@ -3568,16 +3507,14 @@ export default function Page() {
             className={
               catalogueError
                 ? 'mx-auto max-w-3xl px-8 pb-8'
-                : !group && tab === 'settings' && section === 'general'
+                : !group && tab === 'settings'
                   ? undefined
                   : 'hidden'
             }
           >
             <SettingsView
               onCredentialsChange={setHasCredentials}
-              active={Boolean(
-                catalogueError || (!group && tab === 'settings' && section === 'general'),
-              )}
+              active={Boolean(catalogueError || (!group && tab === 'settings'))}
             />
           </div>
         )}

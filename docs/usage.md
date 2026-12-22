@@ -99,7 +99,7 @@ deleted from every stream name before anything else reads it — so the tokens
 behind it are still parsed and the alias stays a plain name. A word-shaped entry
 only matches a whole word: `"HD"` will not eat the end of `GOLD`.
 
-**Settings → Name cleanup** is the same list with the answer attached: type a word
+**Optimization → Name cleanup** is the same list with the answer attached: type a word
 and it says how many stream names it changes and what four of them become,
 before you save it. Worth using, because a strip entry is the one rule that acts
 on every channel at once.
@@ -264,7 +264,7 @@ reaches them. Names, with `*`/`?` globs, rather than ids: providers churn their
 M3U and Dispatcharr rebuilds the groups, so an id list quietly lets them back
 in. This is the same reason the channel-side policy grew `Auto | *`.
 
-**Settings → Provider groups** lists the groups your providers actually
+**Channels → Provider groups** lists the groups your providers actually
 import, how many streams each holds and how many are currently claimed —
 claimed first, since a group nothing matches is not worth reading — with a
 toggle per group.
@@ -654,7 +654,7 @@ install starts that weight at 0.1: enough to decide between feeds whose video
 already ties, never enough to promote a 720p stream over a 1080p one on the
 strength of its soundtrack. An install that predates the setting keeps it at 0,
 so upgrading never reshuffles a lineup nobody asked to change; raise it in
-**Settings → Ranking** to opt in.
+**Optimization → Ranking** to opt in.
 
 A channel whose 5.1 only appears during live coverage will change position
 between passes. That is the measurement being honest about a stream that
@@ -710,7 +710,7 @@ colour in its own metadata rather than the fields ffprobe reads, so `is_unknown`
 catches both, and a DV feed ranks like an unprobed one until someone teaches
 the probe to read it.
 
-Podium can rank on it too, if asked. **Settings → Ranking → Advanced**
+Podium can rank on it too, if asked. **Optimization → Ranking → Advanced**
 has a *Preferred HDR format* of no preference, HLG or HDR10 (PQ), and an *HDR*
 weight beside the others. With a flavour chosen, a stream carrying it scores
 full marks on that term, the other flavour scores nothing, and SDR or unknown
@@ -731,7 +731,7 @@ rather than two.
 
 ### Provider-diverse backups
 
-In **Settings → Ranking**, set **Provider-diverse backups** to **First backup**
+In **Optimization → Ranking**, set **Provider-diverse backups** to **First backup**
 or **First two backups**. The feature is off by default.
 
 The first stream stays in place. Podium can move a backup forward if its
@@ -750,7 +750,7 @@ Select **Preview ranking impact** to see which channel orders change.
 
 ### Retaining a healthy primary
 
-In **Settings → Ranking**, turn on **Retain a healthy primary** to reduce
+In **Optimization → Ranking**, turn on **Retain a healthy primary** to reduce
 switches between streams with similar scores. It is off by default.
 
 With the default settings, a challenger needs a score at least 4% higher in two
@@ -790,9 +790,10 @@ Podium still checks a stream if it is also assigned to a channel in a group with
 
 ### Needs attention
 
-Open **Needs attention** to see playback problems, missing evidence, and backup
-recommendations. One channel can have several findings. Use the actions on a
-finding to open the channel, queue a soak, or review ranking.
+Open **Overview → Needs attention** to see playback problems, missing evidence,
+and backup recommendations. Select **All playback issues** under **Finding type**
+to see stalls, freezes, loops, and holding screens. One channel can have several
+findings. Use the actions on a finding to open the channel, queue a soak, or review ranking.
 
 If the programme guide has a next event, you can snooze a finding until that
 event starts. Suppression hides only that type of finding on that channel.
@@ -1122,7 +1123,7 @@ scales with the bitrate itself. At the default weights the bonus is worth 0.05,
 where being encoded at half the rate costs 0.15 — so the better-encoded stream
 loses by 0.10 and stays there.
 
-Two fields under **Settings → Ranking → Advanced** handle this.
+Two fields under **Optimization → Ranking → Advanced** handle this.
 
 | Field | New installs | Upgrades | What it does |
 | --- | --- | --- | --- |
@@ -1218,7 +1219,7 @@ earlier sample with its own timestamp.
 
 ![Stream ordering settings: mode, preferred providers, and quality weights](images/stream-ordering.png)
 
-Mode and weights live in **Settings → Ranking**. Preferred providers
+Mode and weights live in **Optimization → Ranking**. Preferred providers
 only apply in `provider` mode; in `quality` mode the best measured source wins
 outright, whoever carries it.
 
@@ -2089,7 +2090,7 @@ the same streams.
 
 ## Backup and restore
 
-**Settings → Backup** downloads everything you configured — your rules,
+**Settings → Backup & restore** downloads everything you configured — your rules,
 settings, Teamarr rules and assignment blocks — as one JSON file. Import the
 same kind of file there to put it back.
 

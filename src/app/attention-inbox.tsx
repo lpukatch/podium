@@ -5,10 +5,13 @@ import { type ReactNode, useEffect, useState } from 'react';
 import {
   ATTENTION_GROUPS,
   ATTENTION_KINDS,
+  type AttentionFilter,
   type AttentionFinding,
   type AttentionGroup,
   type AttentionKind,
   groupAttentionFindings,
+  matchesAttentionFilter,
+  readAttentionFilter,
 } from '@/lib/attention';
 import {
   CONTENT_ORDERING_NOTE,
@@ -68,12 +71,14 @@ function FindingCard({
 
 export function AttentionInbox({
   revision,
-  kinds,
+  filter,
+  onFilterChange,
   onOpenChannel,
   onOpenRanking,
 }: {
   revision: number;
-  kinds?: ReadonlySet<AttentionKind>;
+  filter: AttentionFilter;
+  onFilterChange: (value: AttentionFilter) => void;
   onOpenChannel?: (channelId: number, groupId: number | null, action?: 'check') => void;
   onOpenRanking?: () => void;
 }) {
@@ -85,7 +90,6 @@ export function AttentionInbox({
   const [guideUnavailable, setGuideUnavailable] = useState(false);
   const [hidden, setHidden] = useState(false);
   const [query, setQuery] = useState('');
-  const [kind, setKind] = useState('');
   const [limits, setLimits] = useState<Partial<Record<AttentionGroup, number>>>({});
   const [updates, setUpdates] = useState(0);
   const now = useContentClock();
@@ -146,7 +150,7 @@ export function AttentionInbox({
 
   const active = findings.filter(
     (finding) =>
-      (!kinds || kinds.has(finding.kind)) &&
+      matchesAttentionFilter(finding.kind, filter) &&
       Boolean(finding.hidden) === hidden &&
       (!finding.content || finding.content.expiresAt > now),
   );
@@ -154,57 +158,51 @@ export function AttentionInbox({
   const grouped = groupAttentionFindings(active).filter((entries) =>
     entries.some(
       (entry) =>
-        (!kind || entry.kind === kind) &&
-        (!search ||
-          entry.channel.toLowerCase().includes(search) ||
-          entry.content?.stream.toLowerCase().includes(search)),
+        !search ||
+        entry.channel.toLowerCase().includes(search) ||
+        entry.content?.stream.toLowerCase().includes(search),
     ),
   );
   const affected = new Set(grouped.flatMap((entries) => entries.map((entry) => entry.channelId)))
     .size;
 
   return (
-    <section
-      className="mt-4 space-y-4"
-      aria-label={kinds ? 'Playback findings' : 'Attention findings'}
-      aria-busy={loading}
-    >
+    <section className="mt-4 space-y-4" aria-label="Attention findings" aria-busy={loading}>
       <div className="space-y-3">
-        {kinds && (
-          <div className="grid gap-3 text-sm sm:grid-cols-[minmax(0,24rem)_12rem]">
-            <label className="grid gap-1">
-              <span className="font-medium">Search findings</span>
-              <input
-                className={field}
-                type="search"
-                placeholder="Channel or stream name"
-                value={query}
-                onChange={(event) => {
-                  setQuery(event.target.value);
-                  setLimits({});
-                }}
-              />
-            </label>
-            <label className="grid gap-1">
-              <span className="font-medium">Finding type</span>
-              <select
-                className={field}
-                value={kind}
-                onChange={(event) => {
-                  setKind(event.target.value);
-                  setLimits({});
-                }}
-              >
-                <option value="">All types</option>
-                {[...kinds].map((value) => (
-                  <option key={value} value={value}>
-                    {filterLabels[value] ?? ATTENTION_KINDS[value]}
-                  </option>
-                ))}
-              </select>
-            </label>
-          </div>
-        )}
+        <div className="grid gap-3 text-sm sm:grid-cols-[minmax(0,24rem)_12rem]">
+          <label className="grid gap-1">
+            <span className="font-medium">Search findings</span>
+            <input
+              className={field}
+              type="search"
+              placeholder="Channel or stream name"
+              value={query}
+              onChange={(event) => {
+                setQuery(event.target.value);
+                setLimits({});
+              }}
+            />
+          </label>
+          <label className="grid gap-1">
+            <span className="font-medium">Finding type</span>
+            <select
+              className={field}
+              value={filter}
+              onChange={(event) => {
+                onFilterChange(readAttentionFilter(event.target.value));
+                setLimits({});
+              }}
+            >
+              <option value="">All types</option>
+              <option value="playback">All playback issues</option>
+              {(Object.keys(ATTENTION_KINDS) as AttentionKind[]).map((value) => (
+                <option key={value} value={value}>
+                  {filterLabels[value] ?? ATTENTION_KINDS[value]}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -240,9 +238,9 @@ export function AttentionInbox({
       <p role="status" className={message ? undefined : 'sr-only'}>
         {message}
       </p>
-      {!loading && !unavailable && kinds && grouped.length === 0 && (
+      {!loading && !unavailable && grouped.length === 0 && (
         <p className="rounded-xl border border-[var(--color-line)] p-4 text-sm">
-          {search || kind
+          {search || filter
             ? 'No findings match your filters.'
             : `No ${hidden ? 'hidden' : 'active'} findings.`}
         </p>
@@ -251,7 +249,7 @@ export function AttentionInbox({
         !unavailable &&
         Object.entries(ATTENTION_GROUPS).map(([group, title]) => {
           const items = grouped.filter(([finding]) => finding?.group === group);
-          if (kinds && items.length === 0) return null;
+          if (items.length === 0) return null;
           const groupKey = group as AttentionGroup;
           const limit = limits[groupKey] ?? pageSize;
           return (
@@ -264,7 +262,6 @@ export function AttentionInbox({
                     : `${items.length} ${items.length === 1 ? 'finding' : 'findings'}`}
                 </p>
               </div>
-              {items.length === 0 && <p className="text-sm">No findings.</p>}
               <ul className="grid gap-3">
                 {items.slice(0, limit).map((entries) => {
                   const finding = entries[0]!;

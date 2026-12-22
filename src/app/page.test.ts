@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  canonicalizeNavigation,
   commitAliasEdit,
   needsCatalogue,
   probeableChannelsForGroup,
@@ -16,13 +17,27 @@ describe('navigation links', () => {
     ['group=8', 'groups'],
     ['channel=7&action=history', 'groups'],
     ['tab=all&channel=7', 'all'],
-    ['tab=settings&section=backup', 'settings'],
+    ['tab=settings&section=general', 'settings'],
+    ['tab=backup', 'backup'],
     ['tab=streams', 'streams'],
-    ['tab=stability', 'stability'],
     ['tab=history', 'history'],
     ['tab=toString', 'stats'],
   ])('resolves %s to %s', (query, expected) => {
     expect(tabFromUrl(new URLSearchParams(query))).toBe(expected);
+  });
+
+  it.each([
+    ['tab=settings&section=ordering&search=example', 'tab=ranking&search=example'],
+    ['tab=settings&section=stream-groups', 'tab=providers'],
+    ['tab=settings&section=name-noise', 'tab=matching'],
+    ['tab=settings&section=backup', 'tab=backup'],
+    ['tab=stability', 'tab=dead&finding=playback'],
+    ['tab=dead&group=8&channel=7&action=check', 'tab=groups&group=8&channel=7&action=check'],
+  ])('updates the bookmarked URL %s to %s only once', (before, after) => {
+    const params = new URLSearchParams(before);
+    expect(canonicalizeNavigation(params)).toBe(true);
+    expect(params.toString()).toBe(after);
+    expect(canonicalizeNavigation(params)).toBe(false);
   });
 });
 
@@ -30,12 +45,11 @@ describe('initial catalogue fetch', () => {
   it('defers it for independently backed monitoring and settings pages', () => {
     expect(needsCatalogue('progress')).toBe(false);
     expect(needsCatalogue('streams')).toBe(false);
-    expect(needsCatalogue('stability')).toBe(false);
     expect(needsCatalogue('history')).toBe(false);
     expect(needsCatalogue('settings')).toBe(false);
     expect(needsCatalogue('stats')).toBe(false);
     expect(needsCatalogue('groups')).toBe(true);
-    expect(needsCatalogue('dead')).toBe(true);
+    expect(needsCatalogue('dead')).toBe(false);
     expect(needsCatalogue('quality')).toBe(true);
   });
 });

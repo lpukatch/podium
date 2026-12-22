@@ -73,7 +73,21 @@ it('announces that a finding moved to the hidden list after its active row disap
     'fetch',
     vi
       .fn<typeof fetch>()
-      .mockResolvedValueOnce(Response.json({ findings: [finding] }))
+      .mockResolvedValueOnce(
+        Response.json({
+          findings: [
+            finding,
+            {
+              channelId: 8,
+              channel: 'News',
+              groupId: null,
+              kind: 'no-backup',
+              group: 'coverage',
+              evidence: 'No other streams',
+            } satisfies AttentionFinding,
+          ],
+        }),
+      )
       .mockResolvedValueOnce(Response.json({ ok: true }))
       .mockResolvedValueOnce(
         Response.json({ findings: [{ ...finding, hidden: { until: null } }] }),
@@ -83,7 +97,16 @@ it('announces that a finding moved to the hidden list after its active row disap
   const container = document.createElement('div');
   const root = createRoot(container);
   try {
-    await act(async () => root.render(createElement(AttentionInbox, { revision: 0 })));
+    const renderInbox = (filter: '' | 'playback') =>
+      act(async () =>
+        root.render(
+          createElement(AttentionInbox, { revision: 0, filter, onFilterChange: vi.fn() }),
+        ),
+      );
+    await renderInbox('');
+    expect(container.textContent).toContain('News');
+    await renderInbox('playback');
+    expect(container.textContent).not.toContain('News');
     const exemption = container.querySelector<HTMLButtonElement>(
       'button[aria-label="Intentional-loop exemption for Sports HD on Sports"]',
     );

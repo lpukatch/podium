@@ -23,6 +23,23 @@ export const ATTENTION_KINDS = {
 
 export type AttentionKind = keyof typeof ATTENTION_KINDS;
 export type AttentionGroup = keyof typeof ATTENTION_GROUPS;
+export type AttentionFilter = '' | 'playback' | AttentionKind;
+
+const PLAYBACK_KINDS: ReadonlySet<AttentionKind> = new Set([
+  'stall',
+  'freeze',
+  'loop',
+  'holding-screen',
+]);
+
+export function readAttentionFilter(value: string | null): AttentionFilter {
+  if (value === 'playback') return value;
+  return value && Object.hasOwn(ATTENTION_KINDS, value) ? (value as AttentionKind) : '';
+}
+
+export function matchesAttentionFilter(kind: AttentionKind, filter: AttentionFilter): boolean {
+  return filter === '' || (filter === 'playback' ? PLAYBACK_KINDS.has(kind) : kind === filter);
+}
 
 export interface AttentionFinding {
   channelId: number;
