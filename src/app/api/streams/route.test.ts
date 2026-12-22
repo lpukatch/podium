@@ -343,6 +343,28 @@ describe('stream search', () => {
     ]);
     expect(body.groups[0].claimedBy).toBe('Other NBC');
     expect(body.groups[0].claimedByChannelIds).toEqual([12, 71795]);
+    expect(body.groups[0].sharedStreamCount).toBe(1);
+    expect(body.groups[0].sharedStreams).toEqual([
+      {
+        id: 1,
+        name: 'NBC HD',
+        provider: 'Provider C',
+        providerGroup: null,
+        owners: [
+          { id: 12, name: 'Other NBC' },
+          { id: 71795, name: '' },
+        ],
+      },
+    ]);
+  });
+
+  it('does not report an overlap when two owners claim different streams in one name bucket', async () => {
+    const body = await search([
+      [12, { name: 'First channel', streams: [1] }],
+      [71795, { name: 'Second channel', streams: [2] }],
+    ]);
+    expect(body.groups[0].claimedByChannelIds).toEqual([12, 71795]);
+    expect(body.groups[0].sharedStreamCount).toBe(0);
   });
 
   it('returns no owners for unclaimed results', async () => {

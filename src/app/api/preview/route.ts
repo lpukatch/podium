@@ -5,12 +5,13 @@ import { assignmentIsRule, channelIsAudioOnly, Eligibility, NEVER } from '@/lib/
 import { responseErrorText } from '@/lib/error-text';
 import { readJson } from '@/lib/http-body';
 import { type CachedVerdict, lastProbeFields } from '@/lib/last-probe';
-import type { ChannelRule } from '@/lib/matcher';
+import type { ChannelRule, ClaimTerm } from '@/lib/matcher';
 import { resolveOrdering } from '@/lib/ordering';
 import { groupFilter } from '@/lib/provider-groups';
 import { reorderChannelKey } from '@/lib/reorder-history';
 import { parseProviders } from '@/lib/rules';
 import {
+  claims,
   config,
   groupPatterns,
   index,
@@ -19,6 +20,7 @@ import {
   policies,
   snapshot,
 } from '@/lib/server/state';
+import type { SharedStreamClaim } from '@/lib/shared-claims';
 import { SOAK_CONTENT_EXPIRY_MS } from '@/lib/soak-content';
 import { Store, type StoredSoakResult } from '@/lib/store';
 
@@ -161,7 +163,8 @@ export async function POST(request: Request) {
         !channelIsAudioOnly(groupPolicy, channel) &&
         (existing || assignmentIsRule(groupPolicy.mode)),
     );
-    const hits = m.match(rule, idx, groupPolicy.groupFilter);
+    const terms = new Map<number, ClaimTerm>();
+    const hits = m.match(rule, idx, groupPolicy.groupFilter, terms);
     const matchedIds = new Set(hits.map(([id]) => id));
     const assigned = new Set(channel?.streams ?? []);
     // Dispatcharr's array is ordered; position is what a viewer actually gets.
@@ -238,8 +241,26 @@ export async function POST(request: Request) {
 
     const matched = hits
       .map(([id, step]) => describe(id, step))
-      .filter(Boolean)
+      .filter((stream) => stream !== null)
       .slice(0, 300);
+    const sharedStreams: SharedStreamClaim[] = [];
+    if (matched.length > 0) {
+      const { claimedByStream } = await claims(snap);
+      for (const stream of matched) {
+        const others = claimedByStream.get(stream.id)?.filter(({ id }) => id !== body.channelId);
+        if (!others?.length) continue;
+        sharedStreams.push({
+          id: stream.id,
+          name: stream.raw,
+          provider: stream.provider,
+          providerGroup: stream.providerGroup,
+          owners: [
+            { id: body.channelId, name: channel?.name || rule.name, term: terms.get(stream.id) },
+            ...others,
+          ],
+        });
+      }
+    }
     // Suggestions are scoped to what each alias actually reaches, before its
     // own provider/group restrictions. Never offer the whole provider catalogue.
     const unscopedRule: ChannelRule = {
@@ -315,6 +336,8 @@ export async function POST(request: Request) {
     return NextResponse.json({
       total: hits.length,
       matched,
+      sharedStreamCount: sharedStreams.length,
+      sharedStreams: sharedStreams.slice(0, 20),
       aliasSources,
       groupCounts: Object.fromEntries(groupCounts),
       orphaned,

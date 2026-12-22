@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from 'react';
 import { formatQualifiedRule } from '@/lib/qualified-rule';
+import type { SharedStreamClaim } from '@/lib/shared-claims';
+import { SharedStreamClaims } from './shared-stream-claims';
 
 interface Hit {
   normalized: string;
@@ -10,6 +12,8 @@ interface Hit {
   samples: string[];
   claimedBy: string | null;
   claimedByChannelIds: number[];
+  sharedStreamCount?: number;
+  sharedStreams?: SharedStreamClaim[];
   prefixes: Array<{ name: string; count: number }>;
   containsFragment: boolean;
   sections: Array<{ name: string; count: number }>;
@@ -120,7 +124,7 @@ export function StreamSearch({ channelId, onAdd, onAddContains }: StreamSearchPr
                 key={h.normalized}
                 className="flex flex-wrap items-start gap-3 border-b border-[var(--color-line)] py-3 last:border-0"
               >
-                <span className="min-w-0 flex-1">
+                <div className="min-w-0 flex-1">
                   <span className="block font-medium">
                     {h.normalized}
                     {h.isFast && (
@@ -211,7 +215,11 @@ export function StreamSearch({ channelId, onAdd, onAddContains }: StreamSearchPr
                       ))}
                     </span>
                   )}
-                </span>
+                  <SharedStreamClaims
+                    streams={h.sharedStreams ?? []}
+                    count={h.sharedStreamCount ?? 0}
+                  />
+                </div>
                 {onAdd && (
                   <button
                     type="button"

@@ -5,6 +5,7 @@ import { parseAlias } from '@/lib/matcher';
 import { catalogueSearchHaystack, leadingWord, matchKey, streamSearchKey } from '@/lib/normalize';
 import { formatQualifiedRule } from '@/lib/qualified-rule';
 import { claims, index, matcher, snapshot } from '@/lib/server/state';
+import type { SharedStreamClaim } from '@/lib/shared-claims';
 import { wholeNumber } from '@/lib/whole-number';
 
 export const dynamic = 'force-dynamic';
@@ -38,6 +39,7 @@ export async function GET(request: Request) {
     const idx = await index();
     const m = matcher();
     const providerNames = new Map(snap.providers.map((p) => [p.id, p.name]));
+    const groupNames = new Map((snap.groups ?? []).map((g) => [g.id, g.name]));
     const claimedByStream = (await claims(snap)).claimedByStream;
 
     const needle = streamSearchKey(query);
@@ -56,6 +58,8 @@ export async function GET(request: Request) {
       count: number;
       claimedBy: string | null;
       claimedByChannelIds: Set<number>;
+      sharedStreamCount: number;
+      sharedStreams: SharedStreamClaim[];
       /** Distinct leading segments this name appears under, and how often. */
       prefixes: Map<string, number>;
       isFast: boolean;
@@ -93,6 +97,8 @@ export async function GET(request: Request) {
           count: 0,
           claimedBy: null,
           claimedByChannelIds: new Set(),
+          sharedStreamCount: 0,
+          sharedStreams: [],
           prefixes: new Map(),
           sections: new Map(),
           isFast: false,
@@ -102,12 +108,28 @@ export async function GET(request: Request) {
       }
       bucket.count += 1;
       bucket.isFast = bucket.isFast || Boolean(norm.isFast);
-      bucket.providers.add(providerNames.get(stream.providerId) ?? String(stream.providerId));
+      const provider = providerNames.get(stream.providerId) ?? String(stream.providerId);
+      bucket.providers.add(provider);
       if (bucket.samples.length < 3) bucket.samples.push(stream.name);
       const owners = claimedByStream.get(stream.id) ?? [];
       bucket.claimedBy ??= owners[0]?.name ?? null;
       for (const owner of owners) {
         bucket.claimedByChannelIds.add(owner.id);
+      }
+      if (owners.length > 1) {
+        bucket.sharedStreamCount += 1;
+        if (bucket.sharedStreams.length < 5) {
+          bucket.sharedStreams.push({
+            id: stream.id,
+            name: stream.name,
+            provider,
+            providerGroup:
+              stream.groupId == null
+                ? null
+                : (groupNames.get(stream.groupId) ?? String(stream.groupId)),
+            owners,
+          });
+        }
       }
       for (const prefix of norm.prefixes) {
         bucket.prefixes.set(prefix, (bucket.prefixes.get(prefix) ?? 0) + 1);
@@ -138,6 +160,8 @@ export async function GET(request: Request) {
         samples: b.samples,
         claimedBy: b.claimedBy,
         claimedByChannelIds: [...b.claimedByChannelIds],
+        sharedStreamCount: b.sharedStreamCount,
+        sharedStreams: b.sharedStreams,
         // Commonest first: the choice being offered is "which of these feeds
         // do I mean", and the long tail of one-off prefixes is noise.
         prefixes: [...b.prefixes]

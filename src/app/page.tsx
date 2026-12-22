@@ -22,6 +22,7 @@ import { DISPATCHARR_SETUP } from '@/lib/dispatcharr-setup';
 import { CHANNEL_ACTIONS, type ChannelAction, PALETTE_QUERY_LIMIT } from '@/lib/palette-search';
 import type { ProviderGroupFilter } from '@/lib/provider-groups';
 import { RESOLUTION_CHOICES } from '@/lib/resolution';
+import type { SharedStreamClaim } from '@/lib/shared-claims';
 import { describeSoakAudio } from '@/lib/soak-audio';
 import { describeSoakBlackout } from '@/lib/soak-blackout';
 import { describeSoakSamplerFailure } from '@/lib/soak-diagnostics';
@@ -48,6 +49,7 @@ import { QualityView } from './quality-view';
 import { RankingPreview } from './ranking-preview';
 import { SavedChannelViews } from './saved-channel-views';
 import { SettingsView } from './settings-view';
+import { SharedStreamClaims } from './shared-stream-claims';
 import { StatsView } from './stats-view';
 import { StreamGroupsView } from './stream-groups-view';
 import { StreamSearch } from './stream-search';
@@ -178,6 +180,8 @@ interface Preview {
   orphaned: StreamRow[];
   assignedCount: number;
   newlyMatched: number;
+  sharedStreamCount?: number;
+  sharedStreams?: SharedStreamClaim[];
   currentOrder: StreamRow[];
   aliasSources?: Record<
     string,
@@ -3247,6 +3251,14 @@ export default function Page() {
                 <p className="mt-3 text-sm text-[var(--color-muted)]">
                   Checking which assigned streams this rule would claim…
                 </p>
+              )}
+              {preview && !previewing && (
+                <SharedStreamClaims
+                  streams={preview.sharedStreams ?? []}
+                  count={preview.sharedStreamCount ?? 0}
+                  previewChannelId={channel.id}
+                  previewLimited={preview.total > 300}
+                />
               )}
               {preview && unifiedRows.length > 0 && (
                 <StreamList

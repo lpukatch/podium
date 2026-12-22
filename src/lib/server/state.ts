@@ -18,7 +18,7 @@ import type { Channel, Group, Provider, Stream } from '../dispatcharr';
 import { DispatcharrClient } from '../dispatcharr';
 import type { GroupPattern, GroupPolicy } from '../eligibility';
 import { assignmentIsRule, Eligibility, parseGroupPatterns } from '../eligibility';
-import type { Matcher, StreamIndex } from '../matcher';
+import type { ClaimTerm, Matcher, StreamIndex } from '../matcher';
 import { Mutex } from '../mutex';
 import type { OrderingConfig } from '../ordering';
 import { groupAllowed } from '../provider-groups';
@@ -26,6 +26,7 @@ import type { MaxResolution, MinResolution } from '../resolution';
 import { readRulesFile } from '../rules';
 import { RulesSource } from '../rules-source';
 import { resolveEnv } from '../settings';
+import type { ClaimOwner } from '../shared-claims';
 import { Store } from '../store';
 
 const CACHE_TTL_MS = 300_000;
@@ -117,7 +118,7 @@ let claimsCache: { key: string; value: Claims } | null = null;
 export interface Claims {
   hitsByChannel: Map<number, Array<[number, number]>>;
   claimedIds: Set<number>;
-  claimedByStream: Map<number, Array<{ id: number; name: string }>>;
+  claimedByStream: Map<number, ClaimOwner[]>;
 }
 
 function client(): DispatcharrClient {
@@ -407,15 +408,16 @@ export async function claims(snap?: Snapshot, ignoreExcluded = false): Promise<C
   const eligibility = new Eligibility(cache.policies, undefined, cache.patterns);
   const hitsByChannel = new Map<number, Array<[number, number]>>();
   const claimedIds = new Set<number>();
-  const claimedByStream = new Map<number, Array<{ id: number; name: string }>>();
+  const claimedByStream = new Map<number, ClaimOwner[]>();
 
   for (const channel of current.channels) {
     const groupName = channel.groupId == null ? undefined : groupNames.get(channel.groupId);
     const policy = eligibility.policyFor(channel.groupId, groupName);
     const rule = m.rules.get(channel.id);
+    const terms = new Map<number, ClaimTerm>();
     let hits: Array<[number, number]> = [];
     if (rule) {
-      hits = m.match(rule, matchIndex, policy.groupFilter);
+      hits = m.match(rule, matchIndex, policy.groupFilter, terms);
     } else if (policy.mode !== 'never' && assignmentIsRule(policy.mode)) {
       const seen = new Set<number>();
       for (const streamId of channel.streams) {
@@ -433,7 +435,11 @@ export async function claims(snap?: Snapshot, ignoreExcluded = false): Promise<C
     for (const [streamId] of hits) {
       claimedIds.add(streamId);
       const owners = claimedByStream.get(streamId) ?? [];
-      owners.push({ id: channel.id, name: rule?.name || String(channel.id) });
+      owners.push({
+        id: channel.id,
+        name: rule?.name || channel.name || String(channel.id),
+        term: rule ? terms.get(streamId) : { kind: 'assignment' },
+      });
       claimedByStream.set(streamId, owners);
     }
   }
