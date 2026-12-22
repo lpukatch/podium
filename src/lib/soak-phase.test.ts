@@ -813,9 +813,17 @@ describe('the soak phase', () => {
       backups: Array.from({ length: 13 }, (_, i) => 103 + i),
       fourthSlot: false,
     },
+    {
+      channelId: 1,
+      preferred: 102,
+      demoted: 101,
+      backups: [103, 104],
+      fourthSlot: false,
+      deferred: 105,
+    },
   ])(
-    'replays an outside-window recovery on channel $channelId',
-    async ({ channelId, preferred, demoted, backups, fourthSlot }) => {
+    'replays an outside-window recovery on channel $channelId (second recovery: $deferred)',
+    async ({ channelId, preferred, demoted, backups, fourthSlot, deferred }) => {
       store.clearSoaks();
       writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
       const channel = {
@@ -826,23 +834,34 @@ describe('the soak phase', () => {
         streams: fourthSlot ? [preferred, ...backups, demoted] : [preferred, demoted, ...backups],
       };
       const before = [demoted, preferred, ...backups];
+      const otherChannel = deferred && {
+        id: 2,
+        uuid: 'other-linear-channel',
+        name: 'Other Linear',
+        channel_group_id: 1,
+        streams: [106, deferred],
+      };
+      const channels = otherChannel ? [channel, otherChannel] : [channel];
+      const streamIds = otherChannel ? [...before, ...otherChannel.streams] : before;
       let watching = false;
       const originalStub = globalThis.fetch;
       globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
         const url = new URL(String(input));
         if (url.pathname.endsWith('/channels/channels/')) {
-          return Response.json({ count: 1, next: null, results: [channel] });
+          return Response.json({ count: channels.length, next: null, results: channels });
         }
-        if (url.pathname.endsWith(`/channels/channels/${channelId}/`))
-          return Response.json(channel);
+        const detail = channels.find(({ id }) =>
+          url.pathname.endsWith(`/channels/channels/${id}/`),
+        );
+        if (detail) return Response.json(detail);
         if (watching && url.pathname.endsWith('/proxy/stats/')) {
           return Response.json({ live: { channels: [{ channel_id: channelId }], count: 1 } });
         }
         if (url.pathname.endsWith('/channels/streams/')) {
           return Response.json({
-            count: before.length,
+            count: streamIds.length,
             next: null,
-            results: before.map((id) => ({
+            results: streamIds.map((id) => ({
               id,
               name: `Stream ${id}`,
               url: `http://provider.example/live/${id}.ts`,
@@ -870,7 +889,7 @@ describe('the soak phase', () => {
         // Another backup has the same evidence but was not demoted.
         for (const at of [started, confirmedAt]) {
           vi.setSystemTime(at);
-          for (const id of [demoted, backups.at(-1)!]) {
+          for (const id of [demoted, backups.at(-1)!, ...(deferred ? [deferred] : [])]) {
             store.recordSoakResult(
               id,
               {
@@ -910,6 +929,19 @@ describe('the soak phase', () => {
             decision: { kind: 'loop', demotedId: demoted, preferredId: preferred, expiresAt },
           },
         );
+        if (otherChannel && deferred) {
+          store.rememberReorder(
+            otherChannel.id,
+            reorderChannelKey('http://dispatcharr:9191', otherChannel.uuid),
+            'worker',
+            [deferred, 106],
+            otherChannel.streams,
+            {
+              kind: 'content',
+              decision: { kind: 'loop', demotedId: deferred, preferredId: 106, expiresAt },
+            },
+          );
+        }
         const sample = vi.fn(async (_url: string, options: SoakOptions) => {
           options.onConnect?.(Date.now());
           options.onDisconnect?.(240_000);
@@ -925,16 +957,18 @@ describe('the soak phase', () => {
         expect(sample).not.toHaveBeenCalled();
 
         vi.setSystemTime(retryAt);
-        watching = true;
-        expect((await runner(env).runOnce()).paused).toBe(true);
-        expect(sample).not.toHaveBeenCalled();
-        watching = false;
-        script.run = async () => ({ ...clean(1_000), stopped: true });
-        expect((await runner(env).runOnce()).nextEligibleAt).toBe(retryAt);
+        if (!deferred) {
+          watching = true;
+          expect((await runner(env).runOnce()).paused).toBe(true);
+          expect(sample).not.toHaveBeenCalled();
+          watching = false;
+          script.run = async () => ({ ...clean(1_000), stopped: true });
+          expect((await runner(env).runOnce()).nextEligibleAt).toBe(retryAt);
+        }
 
         script.run = sample;
         const afterAttempt = await runner(env).runOnce();
-        expect(afterAttempt.nextEligibleAt).toBe(retryAt + 5 * minute);
+        expect(afterAttempt.nextEligibleAt).toBe(deferred ? retryAt : retryAt + 5 * minute);
         expect(sample).toHaveBeenCalledExactlyOnceWith(
           expect.stringMatching(new RegExp(`/${demoted}\\.ts$`)),
           expect.objectContaining({
@@ -953,6 +987,13 @@ describe('the soak phase', () => {
             { measure: 'recovery:delay_le_0', value: 1 },
           ]),
         );
+        if (deferred) {
+          expect(store.getProgress().soakDeferred).toContain('Targeted video checks deferred');
+          expect((await runner(env).runOnce()).nextEligibleAt).toBe(retryAt + 5 * minute);
+          expect(sample).toHaveBeenCalledTimes(2);
+          expect(sample.mock.calls[1]?.[0]).toMatch(new RegExp(`/${deferred}\\.ts$`));
+          return;
+        }
         expect((await runner(env).runOnce()).nextEligibleAt).toBe(retryAt + 5 * minute);
         expect(sample).toHaveBeenCalledTimes(1);
 
