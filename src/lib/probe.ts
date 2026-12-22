@@ -27,6 +27,7 @@ import {
   emptySoakVideoCoverage,
   SOAK_VIDEO_MAX_PIXELS,
   SOAK_VISUAL_FILTER,
+  type SoakLoopCandidate,
   type SoakVideoCoverage,
   type SoakVideoReason,
   type SoakVisual,
@@ -1030,6 +1031,8 @@ export async function soakStream(
     /** Request visual sampling, with the last probed dimensions when available. */
     sampleVideo?: SoakVideoRequest;
     captureHoldingSample?: boolean;
+    /** Benchmark only: finish a visual-only first leg on fresh agreement with this loop. */
+    experimentalKnownLoop?: SoakLoopCandidate;
     /** Zero-based audio track to sample; omitted when analysis is disabled. */
     audioTrack?: number;
     /** Report a sanitized error when a sampler must be disabled. */
@@ -1163,10 +1166,13 @@ export async function soakStream(
       ffmpegPath,
       sampleVideo,
       captureHoldingSample: options.captureHoldingSample,
+      experimentalKnownLoop:
+        legs.length === 0 && !samplerFailed ? options.experimentalKnownLoop : undefined,
       audioTrack,
       stop,
     });
-    const { error, stopped, ranOut } = leg;
+    const { error, stopped, ranOut, matchedLoop } = leg;
+    const completed = ranOut || Boolean(matchedLoop);
     const heldMs = now() - startedAt;
     onDisconnect?.(heldMs);
     if (stopped) {
@@ -1182,7 +1188,7 @@ export async function soakStream(
     if (leg.videoCoverage) {
       videoCoverage = mergeSoakVideoCoverage(videoCoverage, leg.videoCoverage);
       if (leg.visual && visual?.kind !== 'freeze') visual = leg.visual;
-      if (ranOut && !leg.videoCoverage.reason && leg.candidates) {
+      if (completed && !leg.videoCoverage.reason && leg.candidates) {
         contentObservation = {
           id: randomUUID(),
           startedAt,
@@ -1191,6 +1197,7 @@ export async function soakStream(
           candidates: leg.candidates,
           holdingSample: leg.holdingSample,
           reconnected: legs.length > 0 || Boolean(samplerFailed),
+          ...(matchedLoop && { loopOnly: true }),
         };
       }
     }
@@ -1210,16 +1217,16 @@ export async function soakStream(
     // Ours ended it, or theirs did -- and if theirs, whether anything was
     // served first. A connection still open at the deadline served however
     // briefly it ran.
-    const failedDial = !ranOut && heldMs < SOAK_DIAL_FLOOR_MS;
-    const dropped = !ranOut && !failedDial;
-    legs.push({ startedAt, heldMs, dropped, failedDial, error: ranOut ? '' : error });
+    const failedDial = !completed && heldMs < SOAK_DIAL_FLOOR_MS;
+    const dropped = !completed && !failedDial;
+    legs.push({ startedAt, heldMs, dropped, failedDial, error: completed ? '' : error });
     if (!failedDial) {
       progress = mergeSoakProgress(progress, leg.progress);
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
       if (leg.blackout) blackout = mergeSoakBlackout(blackout, leg.blackout);
     }
 
-    if (ranOut) break;
+    if (completed) break;
 
     if (failedDial) {
       deadInARow += 1;
@@ -1279,6 +1286,7 @@ function runSoakLeg(
     ffmpegPath: string;
     sampleVideo: SoakVideoRequest;
     captureHoldingSample?: boolean;
+    experimentalKnownLoop?: SoakLoopCandidate;
     audioTrack?: number;
     stop?: (() => boolean) | undefined;
   },
@@ -1286,6 +1294,7 @@ function runSoakLeg(
   error: string;
   stopped: boolean;
   ranOut: boolean;
+  matchedLoop?: SoakLoopCandidate;
   progress?: SoakProgress;
   visual?: SoakVisual;
   candidates?: SoakVisualCandidates;
@@ -1311,6 +1320,10 @@ function runSoakLeg(
   const blackout = visual ? new SoakBlackoutMonitor((time) => visual.timestamp(time)) : undefined;
   const audioTrack = options.audioTrack;
   const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
+  const knownLoop =
+    !options.captureHoldingSample && audioTrack === undefined
+      ? options.experimentalKnownLoop
+      : undefined;
   const audioMap = `0:a:${audioTrack}`;
   const args = [
     '-y',
@@ -1380,7 +1393,39 @@ function runSoakLeg(
     });
     runningChildren.add(child);
     if (visual || audio) samplingSoakMedia = true;
-    if (visual) child.stdio[3]?.on('data', (chunk: Buffer) => visual.write(chunk));
+
+    let servedMedia = false;
+    let stderr = '';
+    let decoderError = false;
+    let pixelLimit = false;
+    let settled = false;
+    let stopped = false;
+    let ranOut = false;
+    let matchedLoop: SoakLoopCandidate | undefined;
+    const checkKnownLoop = () => {
+      if (
+        !knownLoop ||
+        !servedMedia ||
+        settled ||
+        stopped ||
+        ranOut ||
+        matchedLoop ||
+        decoderError ||
+        pixelLimit ||
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        options.stop?.()
+      )
+        return;
+      const fresh = visual?.matchKnownLoop(knownLoop);
+      if (fresh && child.kill('SIGKILL')) matchedLoop = fresh;
+    };
+
+    if (visual)
+      child.stdio[3]?.on('data', (chunk: Buffer) => {
+        visual.write(chunk);
+        checkKnownLoop();
+      });
     const audioPipe = child.stdio[4];
     const audioLines =
       audio && audioPipe instanceof Readable ? createInterface({ input: audioPipe }) : null;
@@ -1392,10 +1437,12 @@ function runSoakLeg(
       blackout && blackoutPipe instanceof Readable
         ? createInterface({ input: blackoutPipe })
         : null;
-    blackoutLines?.on('line', (line) => blackout?.line(line));
+    blackoutLines?.on('line', (line) => {
+      blackout?.line(line);
+      checkKnownLoop();
+    });
 
     const monitor = new SoakProgressMonitor();
-    let servedMedia = false;
     const lines = createInterface({ input: child.stdout! });
     lines.on('line', (line) => {
       const match = /^out_time_us=(-?\d+)$/.exec(line);
@@ -1403,13 +1450,8 @@ function runSoakLeg(
       const mediaMs = Number(match[1]) / 1_000;
       if (mediaMs > 0) servedMedia = true;
       monitor.sample(mediaMs, performance.now());
+      checkKnownLoop();
     });
-    let stderr = '';
-    let decoderError = false;
-    let pixelLimit = false;
-    let settled = false;
-    let stopped = false;
-    let ranOut = false;
     const finish = (error: string, failed = false) => {
       if (settled) return;
       settled = true;
@@ -1444,7 +1486,7 @@ function runSoakLeg(
           ));
       const videoCoverage = visual?.result();
       let retryWithout: 'video' | 'audio' | undefined;
-      if (failed && !stopped && !ranOut) {
+      if (failed && !stopped && !ranOut && !matchedLoop) {
         // A mid-stream size change can also stop the sampler after media was served.
         if (pixelLimit) {
           retryWithout = 'video';
@@ -1465,9 +1507,21 @@ function runSoakLeg(
         error,
         stopped,
         ranOut,
+        matchedLoop,
         progress,
-        visual: visual?.finding,
-        candidates: !videoDecodeFailed && !pixelLimit ? visual?.candidates : undefined,
+        visual: matchedLoop
+          ? {
+              kind: 'loop',
+              periodSeconds: Math.round(matchedLoop.periodSeconds),
+              confidence: matchedLoop.confidence,
+            }
+          : visual?.finding,
+        candidates:
+          !videoDecodeFailed && !pixelLimit
+            ? matchedLoop
+              ? { loop: matchedLoop }
+              : visual?.candidates
+            : undefined,
         holdingSample: !videoDecodeFailed && !pixelLimit ? visual?.holdingSample : undefined,
         videoCoverage: videoCoverage
           ? { ...videoCoverage, reason: videoReason }
@@ -1489,7 +1543,7 @@ function runSoakLeg(
     // the connection was still serving when we stopped asking.
     const deadline = setTimeout(
       () => {
-        if (settled) return;
+        if (settled || matchedLoop) return;
         ranOut = true;
         child.kill('SIGKILL');
       },

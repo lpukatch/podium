@@ -14,6 +14,7 @@ import { join } from 'path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { soakStream } from './probe';
 import { SOAK_AUDIO_FILTER } from './soak-audio';
+import { SoakVisualMonitor } from './soak-visual';
 
 const usable = process.platform !== 'win32';
 const URL_ = 'http://provider.example/live/stream.ts';
@@ -100,6 +101,70 @@ describe('soakStream', () => {
     expect(result.legs[0]?.dropped).toBe(false);
     expect(result.unreachable).toBe(false);
   });
+
+  it.runIf(usable).each(['match', 'different loop', 'fragmented', 'audio enabled'] as const)(
+    'ends a known-loop experiment early only on adequate fresh agreement: %s',
+    async (scenario) => {
+      const frame = (phase: number) => Buffer.alloc(72, 30 + phase * 14);
+      const prior = new SoakVisualMonitor();
+      for (let i = 0; i < 31; i += 1) {
+        prior.timestamp(i);
+        prior.write(frame(i % 15));
+      }
+      const known = prior.candidates.loop;
+      expect(known?.periodSeconds).toBe(15);
+
+      const raw = join(dir, 'early-loop.raw');
+      writeFileSync(
+        raw,
+        Buffer.concat(
+          Array.from({ length: 31 }, (_, i) => {
+            const phase = (i + 4) % 15;
+            return frame(scenario === 'different loop' ? 14 - phase : phase);
+          }),
+        ),
+      );
+      const jump = scenario === 'fragmented' ? 10 : 0;
+      const ffmpeg = stub('early-loop', [
+        "printf 'out_time_us=1000000\\n' >&1",
+        `cat '${raw}' >&3`,
+        `i=0; while [ "$i" -lt 31 ]; do
+           t=$i
+           if [ "$i" -ge 15 ]; then t=$((i + ${jump})); fi
+           printf 'frame:%s pts:%s pts_time:%s\\nlavfi.blackframe.pblack=0\\n' "$i" "$t" "$t" >&5
+           i=$((i + 1))
+         done`,
+        'exec sleep 60',
+      ]);
+      const result = await soakStream(URL_, {
+        seconds: 3,
+        ffmpegPath: ffmpeg,
+        sampleVideo: true,
+        experimentalKnownLoop: known,
+        audioTrack: scenario === 'audio enabled' ? 0 : undefined,
+      });
+      expect(result.legs).toHaveLength(1);
+      expect(result.drops).toBe(0);
+      expect(result.failedDials).toBe(0);
+      if (scenario === 'match') {
+        expect(result.contentObservation).toMatchObject({
+          loopOnly: true,
+          reconnected: false,
+          candidates: { loop: { periodSeconds: 15 } },
+        });
+        expect(result.heldMs).toBeLessThan(3000);
+      } else {
+        expect(result.contentObservation?.loopOnly).toBeUndefined();
+        expect(result.heldMs).toBeGreaterThanOrEqual(2900);
+        if (scenario === 'fragmented') {
+          expect(result.contentObservation?.candidates.loop).toBeUndefined();
+        } else {
+          expect(result.contentObservation?.candidates.loop?.periodSeconds).toBe(15);
+        }
+      }
+    },
+    10_000,
+  );
 
   it.runIf(usable)(
     'counts a connection that comes back early as a drop',

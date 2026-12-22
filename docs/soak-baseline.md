@@ -175,11 +175,72 @@ time. It generated one correct candidate. It did not measure independent
 confirmation. The low-motion loop saved 40.7% CPU but still had zero correct
 loop classifications. Peak memory fell slightly in both sampled runs.
 
-The shorter run tested periods only through 18 seconds. Do not shorten general
-loop checks or count a shorter negative as clean. A candidate for further
-testing is an early exit only after an adequate fresh observation matches a prior
-cycle. If there is no match, continue the full observation on the same
-connection. The 25% savings gate stays open, and decoder defaults stay in place.
+The shorter run tested periods only through 18 seconds. General loop checks
+still need their full observation window.
+
+### Known-loop early exit (#680)
+
+The low-motion fixture changes across the 9×8 grayscale grid even when its
+edge bits and average brightness stay similar. The detector now compares
+12 region averages from that grid. It uses the same decoded frames and sampling
+rate. Older fingerprints can still match in the evidence ledger.
+
+The benchmark can stop the first connection early after two fresh, continuous
+cycles match a reference. The sample also needs at least 24 seconds of continuous
+video. If the sample is inconclusive, the benchmark continues on the same
+connection. A shortened positive observation does not count toward freeze
+recovery. Checks that request audio or a holding-screen sample use the full
+budget.
+
+Use the low-motion fixture and the measurement wrapper from the earlier example.
+Run `seed` first to save the fingerprint from a full observation in `loop.json`.
+Use `sample` and `early` with that file and the same 50-second budget. Each run
+starts a fresh HTTP connection. The `verifiedRepeat` field reports agreement
+with the reference on that connection.
+
+```sh
+for mode in seed sample early; do
+  systemd-run --user --scope --property=MemoryMax=2G sh -c '
+    SOAK_RESOURCE_FILE="$1/$2.resources" \
+      node_modules/.bin/tsx src/scripts/soak-baseline.ts \
+      "$1/loop.ts" "$1/measure" "$2" 3840 2160 50 "$1/loop.json" &&
+    sleep 0.4 &&
+    cat "/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup)/memory.peak"
+  ' _ "$work" "$mode"
+done
+```
+
+Run the copy control at both measured connection durations, rounded to the
+nearest second. Subtract the copy CPU time from each sampled run. For a
+nonmatch, run `early` on the luminance control using the low-motion reference.
+Use a new cgroup for each run so that the peak memory covers only that run.
+For the 1080p comparison, change the fixture scale and the run dimensions to
+1920×1080.
+
+#### Paired results
+
+These runs used a Ryzen AI 5 340, FFmpeg n9.1, and a 2 GiB cgroup limit.
+The fixed and early runs each verified one 15-second repeat. Each run used one
+HTTP request and had zero drops and zero failed dials. The copy controls ran for
+50 and 29 seconds.
+
+| Fixture | Connection and time to verdict, fixed → early | FFmpeg copy / sample CPU, fixed → early | Incremental CPU per verified repeat | Peak FFmpeg RSS, fixed → early | Peak cgroup memory, fixed → early |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2160p low-motion loop | 50.02 → 28.61 s | 0.20 / 14.33 → 0.14 / 7.56 s | 14.13 → 7.42 s (47.5% lower) | 180.87 → 168.91 MiB | 205.84 → 190.44 MiB |
+| 1080p low-motion loop | 50.01 → 28.59 s | 0.19 / 4.77 → 0.12 / 2.60 s | 4.58 → 2.48 s (45.9% lower) | 86.45 → 86.30 MiB | 105.40 → 105.58 MiB |
+
+The 4K luminance control did not match the low-motion reference. It used one
+connection for the full 50.01 seconds and reported its own 15-second loop.
+The separate video benchmark kept the expected slate, six-second loop, and
+non-repeating motion results at both resolutions. A 41-second tiled HEVC loop
+needed the longer window. The shortened and fragmented samples were inconclusive.
+A 41-second cut of the moving test pattern had a shorter near-repeat and did not
+reliably establish the outer period.
+
+The measured 4K pair passed the CPU target and used less peak memory. The
+1080p cgroup peak increased by 0.18 MiB even though FFmpeg's peak RSS fell.
+These pairs do not establish memory or accuracy across fixtures in the field.
+Keep decoder defaults and leave early exit in the benchmark.
 
 ## Gates for #679–#682
 

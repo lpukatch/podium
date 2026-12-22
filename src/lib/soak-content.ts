@@ -1,10 +1,13 @@
 import type { HoldingFrame } from './holding-screens';
 import {
+  matchingSoakLoops,
   SOAK_CONTENT_MIN_WINDOW_SECONDS,
   type SoakVideoCoverage,
   type SoakVisualCandidates,
   similarSoakFrames,
 } from './soak-visual';
+
+export { matchingSoakLoops };
 
 export const SOAK_CONTENT_RETRY_MS = 5 * 60_000;
 export const SOAK_CONTENT_EXPIRY_MS = 30 * 60_000;
@@ -19,6 +22,8 @@ export interface SoakContentObservation {
   holdingSample?: HoldingFrame[];
   /** A reconnect can supply new positive evidence, but cannot verify recovery. */
   reconnected: boolean;
+  /** A shortened, positive-only observation cannot verify recovery of another fault. */
+  loopOnly?: true;
 }
 
 type Candidate =
@@ -70,23 +75,6 @@ function matching(a: Candidate, b: Candidate): boolean {
   }
   if (a.kind !== 'loop' || b.kind !== 'loop') return false;
   return matchingSoakLoops(a, b);
-}
-
-type LoopCandidate = NonNullable<SoakVisualCandidates['loop']>;
-
-export function matchingSoakLoops(a: LoopCandidate, b: LoopCandidate): boolean {
-  if (Math.abs(a.periodSeconds - b.periodSeconds) > 1.5) return false;
-  if (Math.abs(a.cycle.length - b.cycle.length) > 1) return false;
-
-  // A second connection starts at an arbitrary phase. Compare the whole cycle
-  // at each alignment, allowing a one-sample difference for fractional periods.
-  return b.cycle.some((_, offset) => {
-    const matches = a.cycle.filter((frame, i) => {
-      const index = (offset + Math.round((i * b.cycle.length) / a.cycle.length)) % b.cycle.length;
-      return similarSoakFrames(frame, b.cycle[index]!);
-    }).length;
-    return matches / a.cycle.length >= 0.9;
-  });
 }
 
 function expiresAt(entry: { observedAt: number; confirmedAt?: number }): number {
@@ -161,6 +149,7 @@ export function observeSoakContent(
   if (
     coverage.reason ||
     !coverage.usableFrames ||
+    (observation.loopOnly && !candidates.loop) ||
     startedAt >= endedAt ||
     (previous && (id === previous.id || startedAt < previous.endedAt))
   ) {
@@ -168,11 +157,13 @@ export function observeSoakContent(
   }
   const priorFreeze = current(previous?.freeze, endedAt);
   const priorLoop = current(previous?.loop, endedAt);
-  const freeze = updateFinding(
-    priorFreeze,
-    candidates.freeze && { kind: 'freeze', ...candidates.freeze },
-    observation,
-  );
+  const freeze = observation.loopOnly
+    ? priorFreeze
+    : updateFinding(
+        priorFreeze,
+        candidates.freeze && { kind: 'freeze', ...candidates.freeze },
+        observation,
+      );
   const loop = updateFinding(
     priorLoop,
     candidates.loop && { kind: 'loop', ...candidates.loop },

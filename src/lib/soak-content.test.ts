@@ -966,6 +966,15 @@ describe('independent soak content observations', () => {
     expect(record([short, long, sample(repeat(ANIMATION, 9), 14)]).loop?.confirmed).toBe(true);
   });
 
+  it('does not count an early repeat as recovery evidence for a freeze', () => {
+    const freeze = record([sample(Array(40).fill(90), 2), sample(Array(40).fill(90), 8)]);
+    const repeatObservation = sample(repeat(ANIMATION, 8), 14);
+    const next = observeSoakContent(freeze, { ...repeatObservation, loopOnly: true });
+    expect(next?.loop?.candidate.kind).toBe('loop');
+    expect(next?.freeze).toMatchObject({ confirmed: true, cleanChecks: 0 });
+    expect(next?.clear).toBeUndefined();
+  });
+
   it('requires two adequate clean checks and expires during an outage', () => {
     const cycle = MOVING.slice(0, 40);
     const first = sample(repeat(cycle, 3), 2);
