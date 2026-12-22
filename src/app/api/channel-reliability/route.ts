@@ -83,8 +83,8 @@ export async function GET() {
         ),
       ),
     ];
-    const verdicts = store.verdicts(ids);
-    const longChecks = store.soakResults(ids);
+    const verdicts = store.verdicts(ids, streamById);
+    const longChecks = store.soakResults(ids, streamById, { now: now.getTime() });
 
     const report: ChannelReliabilityReport = {
       catalogueFetchedAt: snap.fetchedAt,
@@ -117,10 +117,11 @@ export async function GET() {
           assignments.get(channel.id)?.map(({ streamId }) => streamId) ?? channel.streams;
         const feeds = [...new Set(assigned)].map((id) => {
           const stream = streamById.get(id);
+          const current = stream?.streamHash && !stream.is_stale;
           return {
             provider: stream?.providerId,
-            verdict: stream && !stream.is_stale ? verdicts.get(id) : undefined,
-            longCheckAt: stream && !stream.is_stale ? longChecks.get(id)?.completedAt : undefined,
+            verdict: current ? verdicts.get(id) : undefined,
+            longCheckAt: current ? longChecks.get(id)?.completedAt : undefined,
           };
         });
         return channelReliability(
