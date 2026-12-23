@@ -563,7 +563,7 @@ export function describeSoak(result: SoakResult): string {
       : '';
   const parts: string[] = [];
   if (result.drops === 0 && result.heldMs === 0) {
-    parts.push(result.unreachable ? `no usable stream (${failed})` : 'did not connect');
+    parts.push(failed ? `no usable stream (${failed})` : 'did not connect');
   } else {
     parts.push(
       result.drops > 0
@@ -4721,6 +4721,7 @@ export class Runner {
             }).finally(() => {
               if (request) store.markSoakRunning(request, false);
             });
+            baseline.add(work, 'failed_dials', result.failedDials);
             if (samplerReserved && knownVideo) {
               result.diagnostics = {
                 ...result.diagnostics,

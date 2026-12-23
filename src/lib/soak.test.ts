@@ -46,6 +46,7 @@ describe('soakStream', () => {
   let refuses: string;
   let recordsArgs: string;
   let argsFile: string;
+  const serveUntilKilled = ['printf "%s\\n" out_time_us=1000000', 'exec sleep 60'];
 
   beforeAll(() => {
     if (!usable) return;
@@ -54,9 +55,9 @@ describe('soakStream', () => {
     // until the soak's own clock kills it. `exec` so the kill lands on the
     // process holding the pipe -- a `sleep` left behind as a child of `sh`
     // would keep stderr open and the leg would not end until it did.
-    holds = stub('holds', ['exec sleep 60']);
+    holds = stub('holds', serveUntilKilled);
     argsFile = join(dir, 'args.txt');
-    recordsArgs = stub('records', [`printf '%s\\n' "$@" > '${argsFile}'`, 'exec sleep 60']);
+    recordsArgs = stub('records', [`printf '%s\\n' "$@" > '${argsFile}'`, ...serveUntilKilled]);
     // Serves for three seconds -- past the dial floor -- then the far end
     // closes it.
     drops = stub('drops', [
@@ -102,6 +103,24 @@ describe('soakStream', () => {
     expect(result.legs[0]?.dropped).toBe(false);
     expect(result.unreachable).toBe(false);
   });
+
+  it.runIf(usable)(
+    'does not record a clean hold when the deadline arrives without media',
+    async () => {
+      const ffmpeg = stub('hangs-without-media', ['printf "%s\\n" out_time_us=0', 'exec sleep 60']);
+      const closed: number[] = [];
+      const result = await soakStream(URL_, {
+        seconds: 2.5,
+        ffmpegPath: ffmpeg,
+        onDisconnect: (heldMs) => closed.push(heldMs),
+      });
+
+      expect(closed).toHaveLength(1);
+      expect(closed[0]).toBeGreaterThanOrEqual(2_000);
+      expect(result.legs).toMatchObject([{ failedDial: true, dropped: false }]);
+      expect(result).toMatchObject({ heldMs: 0, drops: 0, failedDials: 1, unreachable: false });
+    },
+  );
 
   it.runIf(usable).each(['match', 'different loop', 'fragmented', 'audio enabled'] as const)(
     'ends a known-loop experiment early only on adequate fresh agreement: %s',
@@ -269,7 +288,7 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const failures: string[] = [];
     const causes: (string | undefined)[] = [];
@@ -366,7 +385,7 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const result = await soakStream(URL_, {
       seconds: 3,
@@ -497,7 +516,7 @@ describe('soakStream', () => {
       "    0:a:0) printf '%s\\n' 'Error initializing filters' >&2; exit 1 ;;",
       '  esac',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const result = await soakStream(URL_, {
       seconds: 3,
@@ -554,7 +573,7 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const result = await soakStream(URL_, {
       seconds: 3,

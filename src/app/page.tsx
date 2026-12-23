@@ -3663,7 +3663,8 @@ function StreamList({
                     </span>
                     {r.lastSoak && (
                       <span className="mt-1 block text-[var(--color-muted)]">
-                        {r.lastSoak.unreachable
+                        {r.lastSoak.unreachable ||
+                        (r.lastSoak.heldMs === 0 && r.lastSoak.failedDials > 0)
                           ? 'soak found no usable stream on its last attempts'
                           : r.lastSoak.drops > 0
                             ? `soak ${r.lastSoak.drops} drop${r.lastSoak.drops === 1 ? '' : 's'} in ${Math.round(r.lastSoak.heldMs / 1000)}s`

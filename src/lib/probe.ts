@@ -908,7 +908,7 @@ export interface SoakLeg {
    */
   dropped: boolean;
   /**
-   * True when an early exit was too short or showed no media progress.
+   * True when the leg ended without usable media or exited before the dial floor.
    *
    * It counts towards `unreachable`, not towards drops in the stability ledger.
    */
@@ -942,7 +942,7 @@ export interface SoakResult {
   heldMs: number;
   /** Connections that served and were then ended by the far end. */
   drops: number;
-  /** Attempts that ended too quickly or without evidence of media progress. */
+  /** Attempts that ended too quickly or without evidence of usable media. */
   failedDials: number;
   /**
    * True when the soak reached its consecutive failed-dial limit, rather than
@@ -1207,9 +1207,8 @@ export async function soakStream(
       continue;
     }
 
-    // A slow refusal or empty preview can stay open past the dial floor.
-    // Require media progress before treating an early exit as a drop.
-    const failedDial = !completed && (heldMs < SOAK_DIAL_FLOOR_MS || !leg.mediaProgress);
+    // Waiting until the deadline says nothing about whether media arrived.
+    const failedDial = !leg.mediaObserved || (!completed && heldMs < SOAK_DIAL_FLOOR_MS);
     const dropped = !completed && !failedDial;
     legs.push({ startedAt, heldMs, dropped, failedDial, error: completed ? '' : error });
     if (!failedDial) {
@@ -1288,7 +1287,7 @@ function runSoakLeg(
   error: string;
   stopped: boolean;
   ranOut: boolean;
-  mediaProgress: boolean;
+  mediaObserved: boolean;
   matchedLoop?: SoakLoopCandidate;
   progress?: SoakProgress;
   visual?: SoakVisual;
@@ -1498,11 +1497,14 @@ function runSoakLeg(
           : videoDecodeFailed && videoCoverage?.reason
             ? 'decoder_error'
             : videoCoverage?.reason;
+      const audioResult = audio && audioTrack !== undefined ? audio.result(audioTrack) : undefined;
       resolve({
         error,
         stopped,
         ranOut,
-        mediaProgress: servedMedia || Boolean(progress),
+        mediaObserved:
+          servedMedia ||
+          Boolean(progress || videoCoverage?.usableFrames || audioResult?.observedSeconds),
         matchedLoop,
         progress,
         visual: matchedLoop
@@ -1526,17 +1528,14 @@ function runSoakLeg(
             : undefined,
         blackout: blackout?.finish(),
         audio:
-          audio && audioTrack !== undefined
-            ? audioTrackMissing && audioTrack === 0
-              ? { ...audio.result(audioTrack), kind: 'missing' }
-              : audio.result(audioTrack)
-            : undefined,
+          audioResult && audioTrackMissing && audioTrack === 0
+            ? { ...audioResult, kind: 'missing' }
+            : audioResult,
         retryWithout,
       });
     };
 
-    // The deadline, on this process's clock. Reaching it is the clean ending:
-    // the connection was still serving when we stopped asking.
+    // The deadline is our stop, so it cannot count as a drop.
     const deadline = setTimeout(
       () => {
         if (settled || matchedLoop) return;

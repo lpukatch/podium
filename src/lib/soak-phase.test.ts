@@ -233,7 +233,21 @@ describe('the soak phase', () => {
         options.onConnect?.(start + 20_000, 'drop');
         options.onDisconnect?.(25_000);
         const result = clean(10_000);
-        return { ...result, drops: 1, legs: [{ ...result.legs[0]!, dropped: true }] };
+        return {
+          ...result,
+          drops: 1,
+          failedDials: 1,
+          legs: [
+            { ...result.legs[0]!, dropped: true },
+            {
+              startedAt: start + 20_000,
+              heldMs: 25_000,
+              dropped: false,
+              failedDial: true,
+              error: '',
+            },
+          ],
+        };
       }
       return clean((options.seconds ?? 0) * 1_000);
     };
@@ -268,6 +282,7 @@ describe('the soak phase', () => {
         { measure: 'routine:opens', value: 2 },
         { measure: 'routine:reopens', value: 1 },
         { measure: 'routine:reopens_after_drop', value: 1 },
+        { measure: 'routine:failed_dials', value: 1 },
         { measure: 'routine:connection_ms', value: 35_000 },
       ]),
     );
