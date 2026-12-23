@@ -3664,12 +3664,12 @@ function StreamList({
                     {r.lastSoak && (
                       <span className="mt-1 block text-[var(--color-muted)]">
                         {r.lastSoak.unreachable
-                          ? 'soak would not connect'
+                          ? 'soak found no usable stream on its last attempts'
                           : r.lastSoak.drops > 0
                             ? `soak ${r.lastSoak.drops} drop${r.lastSoak.drops === 1 ? '' : 's'} in ${Math.round(r.lastSoak.heldMs / 1000)}s`
                             : `soak held ${Math.round(r.lastSoak.heldMs / 1000)}s without a drop`}
                         {r.lastSoak.failedDials > 0
-                          ? ` · ${r.lastSoak.failedDials} reconnect${r.lastSoak.failedDials === 1 ? '' : 's'} refused`
+                          ? ` · ${r.lastSoak.failedDials} failed connection${r.lastSoak.failedDials === 1 ? '' : 's'}`
                           : ''}
                         {` · soaked ${since(r.lastSoak.completedAt)}`}
                         {r.lastSoak.diagnostics?.selection && (

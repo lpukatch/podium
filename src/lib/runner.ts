@@ -553,26 +553,24 @@ export interface DeadRemoval {
 /**
  * One soak's outcome as a line for the progress view.
  *
- * Refused reconnects are named separately from drops, because they mean
- * different things to someone deciding what to do about a stream: a drop is
- * the feed failing to hold, a refusal is the provider not letting it back.
+ * Failed connection attempts are separate from drops after media progress.
  */
 export function describeSoak(result: SoakResult): string {
   const held = `${Math.round(result.heldMs / 1000)}s`;
-  const refused =
+  const failed =
     result.failedDials > 0
-      ? `${result.failedDials} reconnect${result.failedDials === 1 ? '' : 's'} refused`
+      ? `${result.failedDials} failed connection${result.failedDials === 1 ? '' : 's'}`
       : '';
   const parts: string[] = [];
   if (result.drops === 0 && result.heldMs === 0) {
-    parts.push(result.unreachable ? `would not connect (${refused})` : 'did not connect');
+    parts.push(result.unreachable ? `no usable stream (${failed})` : 'did not connect');
   } else {
     parts.push(
       result.drops > 0
         ? `${result.drops} drop${result.drops === 1 ? '' : 's'} in ${held}`
         : `held ${held} ${result.diagnostics ? 'without a drop' : 'clean'}`,
     );
-    if (refused) parts.push(refused);
+    if (failed) parts.push(failed);
     if (result.unreachable) parts.push('gave up');
   }
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
@@ -4683,7 +4681,6 @@ export class Runner {
             const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
             const samplerReserved = reservedVideoChecks > 0 && !serialJobs.has(job);
             const stream = streamById.get(job.streamId);
-            let opened = false;
             const result = await soakStream(job.url, {
               seconds: jobSeconds,
               userAgent: soakUserAgent(config),
@@ -4697,13 +4694,13 @@ export class Runner {
                 log(`${name}: media sampling unavailable${detail ? `: ${detail}` : ''}`);
               },
               minGapMs: cooldownMs,
-              onConnect: (at) => {
+              onConnect: (at, retryAfter) => {
                 kicks.opened(job.providerId, job.streamId, at);
                 baseline.add(work, 'opens');
-                if (opened) {
+                if (retryAfter) {
                   baseline.add(work, 'reopens');
+                  baseline.add(work, `reopens_after_${retryAfter}`);
                 } else {
-                  opened = true;
                   baseline.add(work, 'attempted');
                   if (work === 'event' && target?.content)
                     baseline.programme(target.content, 'attempted');

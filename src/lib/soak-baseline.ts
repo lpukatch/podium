@@ -1,4 +1,4 @@
-import type { SoakResult } from './probe';
+import type { SoakResult, SoakRetryCause } from './probe';
 import { CONFIRMATION_SOAK_REASON, EVENT_SOAK_REASON, RECOVERY_SOAK_REASON } from './soak-plan';
 import { SOAK_CONTENT_MIN_WINDOW_SECONDS, type SoakVideoReason } from './soak-visual';
 
@@ -14,6 +14,7 @@ type Measure =
   | 'adequate'
   | 'opens'
   | 'reopens'
+  | `reopens_after_${SoakRetryCause}`
   | 'connection_ms'
   | 'passes'
   | 'passes_no_capacity'

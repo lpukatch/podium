@@ -86,7 +86,13 @@ a cap of 4,096 retained hashes. `attempted_programmes` and `adequate_programmes`
 count distinct programmes that reached those stages. These are lower bounds
 if the cap is reached.
 `attempted` counts first opens; `reopens` counts subsequent opens during the same
-soak. Connection-seconds cover open attempts, including failures and cuts, and
+soak. On builds that record retry reasons, `reopens_after_drop`,
+`reopens_after_failed_dial`, and `reopens_after_sampler_fallback` split those
+reopens by how the preceding attempt ended. An early exit without FFmpeg media
+progress counts towards the failed-dial limit even if the connection lasted
+several seconds. A failed dial does not identify who ended the connection or
+prove a provider refusal. Older buckets have only the aggregate reopen count.
+Connection-seconds cover open attempts, including failures and cuts, and
 exclude cooldown. `adequate` uses the minimum contiguous coverage for an
 observation; it does not mean the check covered the entire period range, produced
 a correct verdict or verified recovery. Delay starts at the persisted request

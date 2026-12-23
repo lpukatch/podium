@@ -14,7 +14,7 @@ const REPORT_REFRESH_MS = 5000;
 function findings(result: StoredSoakResult): string[] {
   const { heldMs, drops, failedDials, unreachable, diagnostics } = result;
   const transport = unreachable
-    ? 'Could not connect'
+    ? 'No usable stream on the last attempts'
     : `${drops} drops over ${(heldMs / 1000).toFixed(1)}s connected`;
   return [
     failedDials ? `${transport}; ${failedDials} failed connections` : transport,
