@@ -46,6 +46,7 @@ describe('soakStream', () => {
   let refuses: string;
   let recordsArgs: string;
   let argsFile: string;
+  const serveUntilKilled = ['printf "%s\\n" out_time_us=1000000', 'exec sleep 60'];
 
   beforeAll(() => {
     if (!usable) return;
@@ -54,12 +55,13 @@ describe('soakStream', () => {
     // until the soak's own clock kills it. `exec` so the kill lands on the
     // process holding the pipe -- a `sleep` left behind as a child of `sh`
     // would keep stderr open and the leg would not end until it did.
-    holds = stub('holds', ['exec sleep 60']);
+    holds = stub('holds', serveUntilKilled);
     argsFile = join(dir, 'args.txt');
-    recordsArgs = stub('records', [`printf '%s\\n' "$@" > '${argsFile}'`, 'exec sleep 60']);
+    recordsArgs = stub('records', [`printf '%s\\n' "$@" > '${argsFile}'`, ...serveUntilKilled]);
     // Serves for three seconds -- past the dial floor -- then the far end
     // closes it.
     drops = stub('drops', [
+      'printf "%s\\n" out_time_us=1000000',
       'sleep 3',
       "printf '[in#0/mpegts @ 0x1] Error during demuxing: Connection timed out\\n' >&2",
       'exit 1',
@@ -75,7 +77,7 @@ describe('soakStream', () => {
     // reconnect is refused.
     const marker = join(dir, 'served-once');
     servesThenRefuses = stub('serves-then-refuses', [
-      `if [ ! -e '${marker}' ]; then touch '${marker}'; sleep 3; exit 1; fi`,
+      `if [ ! -e '${marker}' ]; then touch '${marker}'; printf "%s\\n" out_time_us=1000000; sleep 3; exit 1; fi`,
       "printf 'Server returned 403 Forbidden\\n' >&2",
       'exit 1',
     ]);
@@ -101,6 +103,24 @@ describe('soakStream', () => {
     expect(result.legs[0]?.dropped).toBe(false);
     expect(result.unreachable).toBe(false);
   });
+
+  it.runIf(usable)(
+    'does not record a clean hold when the deadline arrives without media',
+    async () => {
+      const ffmpeg = stub('hangs-without-media', ['printf "%s\\n" out_time_us=0', 'exec sleep 60']);
+      const closed: number[] = [];
+      const result = await soakStream(URL_, {
+        seconds: 2.5,
+        ffmpegPath: ffmpeg,
+        onDisconnect: (heldMs) => closed.push(heldMs),
+      });
+
+      expect(closed).toHaveLength(1);
+      expect(closed[0]).toBeGreaterThanOrEqual(2_000);
+      expect(result.legs).toMatchObject([{ failedDial: true, dropped: false }]);
+      expect(result).toMatchObject({ heldMs: 0, drops: 0, failedDials: 1, unreachable: false });
+    },
+  );
 
   it.runIf(usable).each(['match', 'different loop', 'fragmented', 'audio enabled'] as const)(
     'ends a known-loop experiment early only on adequate fresh agreement: %s',
@@ -200,6 +220,39 @@ describe('soakStream', () => {
     expect(result.legs[0]?.error).toContain('403');
   });
 
+  it.runIf(usable).each([
+    [0, 'failed_dial', { heldMs: 0, drops: 0, failedDials: 3, unreachable: true }, 3],
+    [1_000_000, 'drop', { heldMs: 240_000, drops: 5, failedDials: 0, unreachable: false }, 5],
+  ] as const)(
+    'uses media progress (%d µs), not time open, to classify a slow early exit',
+    async (mediaTime, cause, expected, attempts) => {
+      const ffmpeg = stub('slow-end', [`printf "%s\\n" out_time_us=${mediaTime}`, 'exit 1']);
+      const opens: { at: number; cause: string | undefined }[] = [];
+      const closed: number[] = [];
+      let clock = 0;
+      const result = await soakStream(URL_, {
+        seconds: 240,
+        ffmpegPath: ffmpeg,
+        backoffMs: [0],
+        now: () => clock,
+        onConnect: (at, retryAfter) => {
+          opens.push({ at, cause: retryAfter });
+          clock += 48_000;
+        },
+        onDisconnect: (heldMs) => closed.push(heldMs),
+      });
+
+      expect(opens).toEqual(
+        Array.from({ length: attempts }, (_, leg) => ({
+          at: leg * 48_000,
+          cause: leg === 0 ? undefined : cause,
+        })),
+      );
+      expect(closed).toEqual(Array(attempts).fill(48_000));
+      expect(result).toMatchObject(expected);
+    },
+  );
+
   it.runIf(usable)('honours a lower dead-connection limit', async () => {
     const result = await soakStream(URL_, {
       seconds: 60,
@@ -235,14 +288,16 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const failures: string[] = [];
+    const causes: (string | undefined)[] = [];
     const result = await soakStream(URL_, {
       seconds: 3,
       ffmpegPath: ffmpeg,
       sampleVideo: true,
       onSamplerFailure: (detail) => failures.push(detail),
+      onConnect: (_at, retryAfter) => causes.push(retryAfter),
       maxDeadConnections: 1,
       backoffMs: [0],
     });
@@ -254,6 +309,7 @@ describe('soakStream', () => {
       diagnostics: { samplerFailed: 'video', videoCoverage: { reason: 'decoder_error' } },
     });
     expect(failures).toEqual(['video output failed']);
+    expect(causes).toEqual([undefined, 'sampler_fallback']);
     expect(result.legs).toHaveLength(1);
   });
 
@@ -329,7 +385,7 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const result = await soakStream(URL_, {
       seconds: 3,
@@ -460,7 +516,7 @@ describe('soakStream', () => {
       "    0:a:0) printf '%s\\n' 'Error initializing filters' >&2; exit 1 ;;",
       '  esac',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const result = await soakStream(URL_, {
       seconds: 3,
@@ -517,7 +573,7 @@ describe('soakStream', () => {
       '    exit 1',
       '  fi',
       'done',
-      'exec sleep 60',
+      ...serveUntilKilled,
     ]);
     const result = await soakStream(URL_, {
       seconds: 3,

@@ -27,17 +27,17 @@ describe('describeSoak', () => {
     expect(describeSoak(result({ drops: 2, heldMs: 110_000 }))).toBe('2 drops in 110s');
   });
 
-  it('names refused reconnects apart from drops', () => {
+  it('names failed connections apart from drops', () => {
     // The first real run's HBO Comedy: one real drop, then the provider would
     // not let it back.
     expect(
       describeSoak(result({ drops: 1, heldMs: 100_700, failedDials: 3, unreachable: true })),
-    ).toBe('1 drop in 101s, 3 reconnects refused, gave up');
+    ).toBe('1 drop in 101s, 3 failed connections, gave up');
   });
 
   it('reports a stream that never connected at all', () => {
     expect(describeSoak(result({ heldMs: 0, failedDials: 3, unreachable: true }))).toBe(
-      'would not connect (3 reconnects refused)',
+      'no usable stream (3 failed connections)',
     );
   });
 

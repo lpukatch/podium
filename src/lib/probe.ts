@@ -873,15 +873,12 @@ export function deadDetail(error: string): string {
     .slice(0, 200);
 }
 
-/** What one ffmpeg leg of a soak did. */
 /**
- * The shortest a connection can last and still count as having served.
+ * The shortest budget worth opening a connection for, and the minimum
+ * duration for an early exit to count as a drop.
  *
- * Anything under this came straight back: the provider refused the dial, or
- * accepted it and closed before a byte of stream arrived. Two seconds rather
- * than one because refusals are not instant -- the first real run recorded a
- * refused reconnect at exactly 1.0s, which a one-second floor let through as
- * a stream that had played and dropped.
+ * Two seconds rather than one because refusals are not instant. An early exit
+ * above this floor still needs evidence of media progress to count as a drop.
  */
 export const SOAK_DIAL_FLOOR_MS = 2_000;
 
@@ -899,7 +896,7 @@ export const SOAK_BACKOFF_MS = [2_000, 5_000, 15_000];
 export interface SoakLeg {
   /** When the connection was opened, on the soak's clock. */
   startedAt: number;
-  /** How long the connection served before it ended, in milliseconds. */
+  /** Wall time of the attempt, in milliseconds. */
   heldMs: number;
   /**
    * True when a connection that had been serving was ended by the far end
@@ -911,17 +908,16 @@ export interface SoakLeg {
    */
   dropped: boolean;
   /**
-   * True when the connection came straight back without serving anything.
+   * True when the leg ended without usable media or exited before the dial floor.
    *
-   * Kept apart from `dropped` on purpose. A refused reconnect is evidence the
-   * stream is unavailable for a while, and it counts towards `unreachable`,
-   * but it is not the stream failing to *hold* -- and counting each refusal as
-   * a drop reported one failure as four and a rate four times the truth.
+   * It counts towards `unreachable`, not towards drops in the stability ledger.
    */
   failedDial: boolean;
   /** ffmpeg's last words, when the far end ended it. Empty otherwise. */
   error: string;
 }
+
+export type SoakRetryCause = 'drop' | 'failed_dial' | 'sampler_fallback';
 
 export interface SoakDiagnostics {
   selection?: { reason: string; scheduledSeconds: number };
@@ -946,15 +942,11 @@ export interface SoakResult {
   heldMs: number;
   /** Connections that served and were then ended by the far end. */
   drops: number;
-  /** Connections that came straight back without serving. */
+  /** Attempts that ended too quickly or without evidence of usable media. */
   failedDials: number;
   /**
-   * True when the soak gave up because a reconnection would not establish at
-   * all, rather than because its budget ran out.
-   *
-   * Distinct from a drop: a stream that will not connect a second time is dead,
-   * and `probe` already has a vocabulary for dead. The soak reports it and
-   * stops rather than spending its remaining budget failing to dial.
+   * True when the soak reached its consecutive failed-dial limit, rather than
+   * running out of time.
    */
   unreachable: boolean;
   /**
@@ -989,10 +981,9 @@ export interface SoakResult {
  * covers the whole window -- but what it reports about those reconnections is a
  * log line at a verbosity that changes between builds, and counting drops by
  * parsing it would be guessing. Running one connection at a time and letting it
- * end is not a workaround for that; it is the measurement. A connection that
- * ends before this process ends it dropped, and the wall time it lasted is the
- * leg. That is exactly what the passive ledger records from the other side, so
- * the two produce the same rows and feed the same score.
+ * end is the measurement. An early end with media progress is a drop, and the
+ * wall time it lasted is the leg. The passive ledger records the same events
+ * from the playback side, so both feed the same score.
  *
  * ## Why the deadline is a wall-clock kill and not `-t`
  *
@@ -1047,8 +1038,8 @@ export async function soakStream(
      * The caller sets this to the account-wide cooldown.
      */
     minGapMs?: number;
-    /** Called as each connection is opened, with the soak's clock. */
-    onConnect?: (at: number) => void;
+    /** Called at each open, with the reason for a retry if this is a reopen. */
+    onConnect?: (at: number, retryAfter?: SoakRetryCause) => void;
     /** Wall time of every open attempt, including aborted or sampler-failed legs. */
     onDisconnect?: (heldMs: number) => void;
     /**
@@ -1095,6 +1086,7 @@ export async function soakStream(
   const legs: SoakLeg[] = [];
   let deadInARow = 0;
   let retries = 0;
+  let retryAfter: SoakRetryCause | undefined;
   let wasStopped = false;
   let unreachable = false;
   let progress: SoakProgress | undefined;
@@ -1120,7 +1112,7 @@ export async function soakStream(
     },
     legs,
     contentObservation,
-    heldMs: legs.reduce((sum, leg) => sum + leg.heldMs, 0),
+    heldMs: legs.reduce((sum, leg) => sum + (leg.failedDial ? 0 : leg.heldMs), 0),
     drops: legs.filter((leg) => leg.dropped).length,
     failedDials: legs.filter((leg) => leg.failedDial).length,
     unreachable,
@@ -1133,7 +1125,7 @@ export async function soakStream(
       break;
     }
 
-    if (legs.length > 0 || samplerFailed) {
+    if (retryAfter) {
       // Every reconnect waits first, so a provider that refuses a quick redial
       // is not charged a failure per attempt. The wait is spent against the
       // budget and still honours `stop`.
@@ -1159,7 +1151,7 @@ export async function soakStream(
     if (remainingMs < SOAK_DIAL_FLOOR_MS) break;
 
     const startedAt = now();
-    onConnect?.(startedAt);
+    onConnect?.(startedAt, retryAfter);
     const leg = await runSoakLeg(url, {
       ms: remainingMs,
       userAgent,
@@ -1211,13 +1203,12 @@ export async function soakStream(
       if (leg.audio) audio = mergeSoakAudio(audio, leg.audio);
       if (leg.blackout) blackout = mergeSoakBlackout(blackout, leg.blackout);
       onSamplerFailure?.(deadDetail(error));
+      retryAfter = 'sampler_fallback';
       continue;
     }
 
-    // Ours ended it, or theirs did -- and if theirs, whether anything was
-    // served first. A connection still open at the deadline served however
-    // briefly it ran.
-    const failedDial = !completed && heldMs < SOAK_DIAL_FLOOR_MS;
+    // Waiting until the deadline says nothing about whether media arrived.
+    const failedDial = !leg.mediaObserved || (!completed && heldMs < SOAK_DIAL_FLOOR_MS);
     const dropped = !completed && !failedDial;
     legs.push({ startedAt, heldMs, dropped, failedDial, error: completed ? '' : error });
     if (!failedDial) {
@@ -1229,12 +1220,14 @@ export async function soakStream(
     if (completed) break;
 
     if (failedDial) {
+      retryAfter = 'failed_dial';
       deadInARow += 1;
       if (deadInARow >= maxDeadConnections) {
         unreachable = true;
         break;
       }
     } else {
+      retryAfter = 'drop';
       deadInARow = 0;
       // A connection that served earns a fresh run of patience: the backoff
       // restarts, so a stream that drops every few minutes is not redialled
@@ -1294,6 +1287,7 @@ function runSoakLeg(
   error: string;
   stopped: boolean;
   ranOut: boolean;
+  mediaObserved: boolean;
   matchedLoop?: SoakLoopCandidate;
   progress?: SoakProgress;
   visual?: SoakVisual;
@@ -1503,10 +1497,14 @@ function runSoakLeg(
           : videoDecodeFailed && videoCoverage?.reason
             ? 'decoder_error'
             : videoCoverage?.reason;
+      const audioResult = audio && audioTrack !== undefined ? audio.result(audioTrack) : undefined;
       resolve({
         error,
         stopped,
         ranOut,
+        mediaObserved:
+          servedMedia ||
+          Boolean(progress || videoCoverage?.usableFrames || audioResult?.observedSeconds),
         matchedLoop,
         progress,
         visual: matchedLoop
@@ -1530,17 +1528,14 @@ function runSoakLeg(
             : undefined,
         blackout: blackout?.finish(),
         audio:
-          audio && audioTrack !== undefined
-            ? audioTrackMissing && audioTrack === 0
-              ? { ...audio.result(audioTrack), kind: 'missing' }
-              : audio.result(audioTrack)
-            : undefined,
+          audioResult && audioTrackMissing && audioTrack === 0
+            ? { ...audioResult, kind: 'missing' }
+            : audioResult,
         retryWithout,
       });
     };
 
-    // The deadline, on this process's clock. Reaching it is the clean ending:
-    // the connection was still serving when we stopped asking.
+    // The deadline is our stop, so it cannot count as a drop.
     const deadline = setTimeout(
       () => {
         if (settled || matchedLoop) return;
