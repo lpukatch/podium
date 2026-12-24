@@ -672,7 +672,11 @@ export function SettingsView({
                                   <input
                                     className={`${input} mt-2`}
                                     type={f.kind === 'secret' ? 'password' : 'text'}
-                                    inputMode={f.kind === 'number' ? 'numeric' : undefined}
+                                    inputMode={
+                                      f.kind === 'number' && (f.min ?? 0) >= 0
+                                        ? 'numeric'
+                                        : undefined
+                                    }
                                     value={currentValue(f)}
                                     // A blank box with no hint of what it falls back to is
                                     // why "what is this actually set to?" was unanswerable.

@@ -120,6 +120,21 @@ describe('describeSettings', () => {
 });
 
 describe('validateSettings', () => {
+  it.each(['-100001', '-1.5', '0', '1', '-Infinity', 'oops'])(
+    'rejects invalid Teamarr penalty points: %s',
+    (value) => {
+      const { values, errors } = validateSettings({
+        PODIUM_TEAMARR_LOOP_PENALTY: value,
+        PODIUM_TEAMARR_FREEZE_PENALTY: value,
+      });
+      expect(values).toEqual({});
+      expect(errors.map(({ key }) => key)).toEqual([
+        'PODIUM_TEAMARR_LOOP_PENALTY',
+        'PODIUM_TEAMARR_FREEZE_PENALTY',
+      ]);
+    },
+  );
+
   it('rejects a key that is not settable', () => {
     const { errors } = validateSettings({ PODIUM_DATA_DIR: '/tmp' });
     expect(errors[0]?.key).toBe('PODIUM_DATA_DIR');
@@ -465,6 +480,39 @@ describe('settings persistence', () => {
   it('round-trips values', () => {
     store.setSettings({ PODIUM_DRY_RUN: 'false', DISPATCHARR_URL: 'http://d' });
     expect(store.settings()).toEqual({ PODIUM_DRY_RUN: 'false', DISPATCHARR_URL: 'http://d' });
+  });
+
+  it('saves and reads back negative Teamarr content penalty points without enabling penalties', async () => {
+    vi.stubEnv('PODIUM_DATA_DIR', dir);
+    vi.stubEnv('DISPATCHARR_API_KEY', 'settings-test-key');
+    vi.stubEnv('PODIUM_TEAMARR_CONTENT_PENALTIES', 'false');
+    try {
+      const { GET, PUT } = await import('../app/api/settings/route');
+      const patch = {
+        PODIUM_TEAMARR_LOOP_PENALTY: '-100000',
+        PODIUM_TEAMARR_FREEZE_PENALTY: '-1',
+      };
+      const response = await PUT(
+        new Request('http://local/api/settings', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        }),
+      );
+      expect(response.status).toBe(200);
+
+      const { fields } = await GET().json();
+      expect(fields).toEqual(
+        expect.arrayContaining([
+          ...Object.entries(patch).map(([key, value]) =>
+            expect.objectContaining({ key, value, source: 'stored' }),
+          ),
+          expect.objectContaining({ key: 'PODIUM_TEAMARR_CONTENT_PENALTIES', value: 'false' }),
+        ]),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('removes a key when handed null', () => {
