@@ -1101,8 +1101,12 @@ export function validateSettings(patch: Record<string, unknown>): {
     const text = String(raw).trim();
     if (field.kind === 'number') {
       const n = Number(text);
-      if (!Number.isFinite(n) || n < 0) {
-        errors.push({ key, message: 'must be a non-negative number' });
+      const allowsNegative = (field.min ?? 0) < 0;
+      if (!Number.isFinite(n) || (!allowsNegative && n < 0)) {
+        errors.push({
+          key,
+          message: allowsNegative ? 'must be a number' : 'must be a non-negative number',
+        });
         continue;
       }
       // Bounds are in displayed units, so they read the way the label does.
