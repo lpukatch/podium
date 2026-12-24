@@ -135,9 +135,9 @@ export function contentOrderPolicy({
           (fault.state === 'recovering' &&
             baseline !== channel.streams &&
             prior?.demotedId === id)) &&
-        // The evidence window is bounded by the ladder rung from its latest
-        // confirmed positive; refreshContentHold only ever extends the stored
-        // hold up to this value, never past the evidence.
+        // Only evidence whose own expiry respects the ladder bound from its
+        // latest confirmed positive may drive a decision: 30 minutes for
+        // evidence stored before the ladder, which carried no tier count.
         fault.expiresAt <= fault.observedAt + soakFaultHoldMs(fault.tiers)
       ) {
         faults.set(id, { kind, expiresAt: Math.min(fault.expiresAt, contextEnd) });
