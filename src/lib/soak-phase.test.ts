@@ -834,8 +834,16 @@ describe('the soak phase', () => {
   });
 
   it.each([
-    { channelId: 1, preferred: 102, demoted: 101, backups: [103, 104], fourthSlot: true },
     {
+      scenario: 'a demoted stream in fourth position',
+      channelId: 1,
+      preferred: 102,
+      demoted: 101,
+      backups: [103, 104],
+      fourthSlot: true,
+    },
+    {
+      scenario: 'a 15-source lineup with a compatible bulk request',
       channelId: 24502,
       preferred: 151647,
       demoted: 217330,
@@ -843,6 +851,7 @@ describe('the soak phase', () => {
       fourthSlot: false,
     },
     {
+      scenario: 'a second recovery deferred by the sampler',
       channelId: 1,
       preferred: 102,
       demoted: 101,
@@ -851,6 +860,7 @@ describe('the soak phase', () => {
       deferred: 105,
     },
     {
+      scenario: 'a recovery competing with live event screening',
       channelId: 1,
       preferred: 102,
       demoted: 101,
@@ -859,7 +869,7 @@ describe('the soak phase', () => {
       screening: 105,
     },
   ])(
-    'replays an outside-window recovery on channel $channelId (second recovery: $deferred, screening: $screening)',
+    'replays outside-window recovery with $scenario',
     async ({ channelId, preferred, demoted, backups, fourthSlot, deferred, screening }) => {
       store.clearSoaks();
       writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
