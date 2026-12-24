@@ -16,6 +16,7 @@ type Measure =
   | 'reopens'
   | `reopens_after_${SoakRetryCause}`
   | 'failed_dials'
+  | 'access_denied'
   | 'connection_ms'
   | 'passes'
   | 'passes_no_capacity'

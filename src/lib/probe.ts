@@ -21,7 +21,7 @@ import {
   SoakBlackoutMonitor,
 } from './soak-blackout';
 import type { SoakContentObservation } from './soak-content';
-import type { SoakSamplerFailure } from './soak-diagnostics';
+import type { SoakAccessDeniedStatus, SoakSamplerFailure } from './soak-diagnostics';
 import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soak-progress';
 import {
   emptySoakVideoCoverage,
@@ -910,7 +910,8 @@ export interface SoakLeg {
   /**
    * True when the leg ended without usable media or exited before the dial floor.
    *
-   * It counts towards `unreachable`, not towards drops in the stability ledger.
+   * The stability ledger skips failed dials. A failed dial at the deadline
+   * does not count towards `unreachable`.
    */
   failedDial: boolean;
   /** ffmpeg's last words, when the far end ended it. Empty otherwise. */
@@ -929,6 +930,8 @@ export interface SoakDiagnostics {
   visual?: SoakVisual;
   videoCoverage?: SoakVideoCoverage;
   samplerFailed?: SoakSamplerFailure;
+  /** Explicit HTTP status from a connection that ended without media. */
+  accessDeniedStatus?: SoakAccessDeniedStatus;
 }
 
 export interface SoakResult {
@@ -945,8 +948,8 @@ export interface SoakResult {
   /** Attempts that ended too quickly or without evidence of usable media. */
   failedDials: number;
   /**
-   * True when the soak reached its consecutive failed-dial limit, rather than
-   * running out of time.
+   * True when explicit access denial or consecutive failed dials ended the
+   * soak before its deadline.
    */
   unreachable: boolean;
   /**
@@ -1087,6 +1090,7 @@ export async function soakStream(
   let deadInARow = 0;
   let retries = 0;
   let retryAfter: SoakRetryCause | undefined;
+  let accessDeniedStatus: SoakAccessDeniedStatus | undefined;
   let wasStopped = false;
   let unreachable = false;
   let progress: SoakProgress | undefined;
@@ -1109,6 +1113,7 @@ export async function soakStream(
       audio,
       blackout,
       ...(samplerFailed && { samplerFailed }),
+      ...(accessDeniedStatus && { accessDeniedStatus }),
     },
     legs,
     contentObservation,
@@ -1222,7 +1227,8 @@ export async function soakStream(
     if (failedDial) {
       retryAfter = 'failed_dial';
       deadInARow += 1;
-      if (deadInARow >= maxDeadConnections) {
+      if (leg.accessDeniedStatus || deadInARow >= maxDeadConnections) {
+        accessDeniedStatus = leg.accessDeniedStatus;
         unreachable = true;
         break;
       }
@@ -1288,6 +1294,7 @@ function runSoakLeg(
   stopped: boolean;
   ranOut: boolean;
   mediaObserved: boolean;
+  accessDeniedStatus?: SoakAccessDeniedStatus;
   matchedLoop?: SoakLoopCandidate;
   progress?: SoakProgress;
   visual?: SoakVisual;
@@ -1479,10 +1486,20 @@ function runSoakLeg(
             stderr,
           ));
       const videoCoverage = visual?.result();
+      const audioResult = audio && audioTrack !== undefined ? audio.result(audioTrack) : undefined;
+      const mediaObserved =
+        servedMedia ||
+        Boolean(progress || videoCoverage?.usableFrames || audioResult?.observedSeconds);
+      let accessDeniedStatus: SoakAccessDeniedStatus | undefined;
       let retryWithout: 'video' | 'audio' | undefined;
       if (failed && !stopped && !ranOut && !matchedLoop) {
-        // A mid-stream size change can also stop the sampler after media was served.
-        if (pixelLimit) {
+        const denial = !mediaObserved
+          ? /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|Server returned)\s+(401|403)\b/i.exec(stderr)
+          : null;
+        if (denial) {
+          accessDeniedStatus = denial[1] === '401' ? 401 : 403;
+        } else if (pixelLimit) {
+          // A mid-stream size change can stop the sampler after media was served.
           retryWithout = 'video';
         } else if (!servedMedia && !progress) {
           if (videoSetupFailed || (decoderError && videoCoverage?.reason)) retryWithout = 'video';
@@ -1497,14 +1514,12 @@ function runSoakLeg(
           : videoDecodeFailed && videoCoverage?.reason
             ? 'decoder_error'
             : videoCoverage?.reason;
-      const audioResult = audio && audioTrack !== undefined ? audio.result(audioTrack) : undefined;
       resolve({
         error,
         stopped,
         ranOut,
-        mediaObserved:
-          servedMedia ||
-          Boolean(progress || videoCoverage?.usableFrames || audioResult?.observedSeconds),
+        mediaObserved,
+        accessDeniedStatus,
         matchedLoop,
         progress,
         visual: matchedLoop

@@ -82,7 +82,7 @@ import { describeSoakAudio } from './soak-audio';
 import { SoakBaseline, soakWork } from './soak-baseline';
 import { describeSoakBlackout } from './soak-blackout';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
-import { describeSoakSamplerFailure } from './soak-diagnostics';
+import { describeSoakAccessDenial, describeSoakSamplerFailure } from './soak-diagnostics';
 import { eventContentContext, soakEligibility } from './soak-eligibility';
 import { loopRecurrenceDue } from './soak-loop-history';
 import {
@@ -572,6 +572,9 @@ export function describeSoak(result: SoakResult): string {
     );
     if (failed) parts.push(failed);
     if (result.unreachable) parts.push('gave up');
+  }
+  if (result.diagnostics?.accessDeniedStatus) {
+    parts.push(describeSoakAccessDenial(result.diagnostics.accessDeniedStatus));
   }
   if (result.diagnostics?.progress) parts.push(describeSoakProgress(result.diagnostics.progress));
   if (result.diagnostics?.visual) parts.push(describeSoakVisual(result.diagnostics.visual));
@@ -4722,6 +4725,7 @@ export class Runner {
               if (request) store.markSoakRunning(request, false);
             });
             baseline.add(work, 'failed_dials', result.failedDials);
+            if (result.diagnostics?.accessDeniedStatus) baseline.add(work, 'access_denied');
             if (samplerReserved && knownVideo) {
               result.diagnostics = {
                 ...result.diagnostics,
