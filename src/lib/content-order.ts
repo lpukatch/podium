@@ -9,7 +9,7 @@ import {
 } from './eligibility';
 import { reorderChannelKey } from './reorder-history';
 import type { RankingDecision } from './scoring';
-import { SOAK_CONTENT_EXPIRY_MS } from './soak-content';
+import { soakFaultHoldMs } from './soak-content';
 import { eventContentContext } from './soak-eligibility';
 import type { Store } from './store';
 
@@ -135,7 +135,10 @@ export function contentOrderPolicy({
           (fault.state === 'recovering' &&
             baseline !== channel.streams &&
             prior?.demotedId === id)) &&
-        fault.expiresAt <= fault.observedAt + SOAK_CONTENT_EXPIRY_MS
+        // The hold may only run as long as the evidence itself supports: the
+        // ladder's bound from the latest confirmed positive, so a stored or
+        // extended hold can never outlive what was actually verified.
+        fault.expiresAt <= fault.observedAt + soakFaultHoldMs(fault.tiers)
       ) {
         faults.set(id, { kind, expiresAt: Math.min(fault.expiresAt, contextEnd) });
       }

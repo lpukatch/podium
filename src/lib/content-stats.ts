@@ -8,7 +8,12 @@ import {
   NEVER,
 } from './eligibility';
 import { reorderChannelKey } from './reorder-history';
-import { SOAK_CONTENT_EXPIRY_MS, type SoakContentSummary } from './soak-content';
+import {
+  SOAK_CONTENT_EXPIRY_MS,
+  SOAK_FAULT_MAX_HOLD_MS,
+  type SoakContentSummary,
+  soakFaultHoldMs,
+} from './soak-content';
 
 export interface ContentStats {
   content_evidence_version: 1 | null;
@@ -33,7 +38,9 @@ function validWindow(observedAt: number, expiresAt: number, now: number): boolea
     observedAt > 0 &&
     observedAt <= now &&
     now < expiresAt &&
-    expiresAt <= observedAt + SOAK_CONTENT_EXPIRY_MS
+    // Published windows are written by this worker from evidence whose hold is
+    // ladder-bounded; the widest window any evidence may claim is the cap.
+    expiresAt <= observedAt + SOAK_FAULT_MAX_HOLD_MS
   );
 }
 
@@ -120,7 +127,9 @@ export function contentStats(
       (fault): fault is NonNullable<SoakContentSummary['freeze']> =>
         fault !== undefined &&
         fault.state === 'confirmed' &&
-        validWindow(fault.observedAt, fault.expiresAt, now),
+        fault.observedAt <= now &&
+        now < fault.expiresAt &&
+        fault.expiresAt <= fault.observedAt + soakFaultHoldMs(fault.tiers),
     )
     .sort((a, b) => b.expiresAt - a.expiresAt)[0];
   if (confirmed) {

@@ -902,6 +902,175 @@ describe('local content ordering', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('demotes on a ladder hold past thirty minutes and extends the stored hold when the order stands', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'podium-local-content-'));
+    const config = loadConfig({
+      PODIUM_DATA_DIR: dir,
+      DISPATCHARR_URL: 'http://dispatcharr.test',
+      PODIUM_DEMOTE_CONTENT_FAULTS: 'true',
+      PODIUM_DRY_RUN: 'false',
+    });
+    const source = config.DISPATCHARR_URL;
+    const file = join(dir, 'test.db');
+    const store = new Store(file);
+    const now = vi.spyOn(Date, 'now');
+    const channel: Channel = {
+      id: 11,
+      uuid: 'linear-ladder',
+      name: 'Ladder',
+      tvgId: 'ladder.tv',
+      streams: [4, 5],
+      groupId: 1,
+      isRadio: false,
+    };
+    const streams = new Map<number, Stream>(
+      [4, 5].map((id) => [
+        id,
+        {
+          id,
+          streamHash: `stream-${id}`,
+          name: `Stream ${id}`,
+          url: '',
+          providerId: id,
+          currentViewers: 0,
+          groupId: null,
+        },
+      ]),
+    );
+    const streamHash = (id: number) => streams.get(id)!.streamHash;
+    const entries: RankEntry[] = [4, 5].map((streamId) => ({
+      streamId,
+      providerId: streamId,
+      stepOrder: 0,
+      result: {
+        alive: true,
+        black: false,
+        width: 1920,
+        height: 1080,
+        fps: 50,
+        bitrateKbps: streamId === 4 ? 8000 : 4000,
+      } as ProbeResult,
+    }));
+    const ranking = explainRanking(entries, { ...DEFAULT_STRATEGY });
+    const eligibility = new Eligibility(new Map([[1, { ...DEFAULT_POLICY, mode: ASSIGNED }]]));
+    const inspect = (minute: number) => {
+      now.mockReturnValue(BASE + minute * MINUTE);
+      return contentOrderPolicy({
+        source,
+        channel,
+        eligibility,
+        identities: streams,
+        store,
+        guide: [],
+        enabled: true,
+        now: Date.now(),
+      }).apply([4, 5], ranking);
+    };
+    const recordSoak = (minute: number) => {
+      now.mockReturnValue(BASE + minute * MINUTE);
+      store.finishSoak(
+        4,
+        {
+          heldMs: 40_000,
+          drops: 0,
+          failedDials: 0,
+          unreachable: false,
+          stopped: false,
+          legs: [],
+          contentObservation: sample(Array<number>(40).fill(85), minute),
+        },
+        undefined,
+        streamHash(4),
+      );
+    };
+    writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: ASSIGNED } }));
+    const rules = new RulesSource(join(dir, 'rules.json'));
+    let live = channel;
+    const write = vi.fn(async (_: number, order: number[]) => {
+      live = { ...live, streams: order };
+    });
+    const readStats = vi.fn(async (id: number) => ({ streamHash: streamHash(id), stats: {} }));
+    const client = {
+      channel: async () => live,
+      epgWindow: async () => [],
+      streamStats: readStats,
+      setStreamOrder: write,
+    } as unknown as DispatcharrClient;
+    const run = async () => {
+      const runner = new Runner({
+        config: () => config,
+        store,
+        rules,
+      });
+      const counters = {
+        reordered: 0,
+        unchanged: 0,
+        assigned: 0,
+        removed: 0,
+        nextEligibleAt: null as number | null,
+      };
+      // biome-ignore lint/complexity/useLiteralKeys: Exercise the private final worker stage.
+      await runner['reorder'](
+        client,
+        channel.id,
+        entries,
+        counters,
+        vi.fn(),
+        live.streams,
+        {
+          ...DEFAULT_STRATEGY,
+        },
+        {
+          channel: live,
+          channelName: channel.name,
+          byId: streams,
+          providerNames: new Map(),
+        },
+      );
+    };
+    try {
+      // Two independent positives confirm at 8m on the first rung; the first
+      // demotion writes the hold at its then-current bound (38m).
+      recordSoak(2);
+      recordSoak(8);
+      await run();
+      expect(write).toHaveBeenLastCalledWith(channel.id, [5, 4]);
+      expect(store.reorderHistory(channel.id)[0]?.cause).toMatchObject({
+        kind: 'content',
+        decision: { demotedId: 4, expiresAt: BASE + 38 * MINUTE },
+      });
+
+      // The 14m repeat is a third independent positive: it advances to the
+      // second rung, holding until 74m.
+      recordSoak(14);
+      const health = store.soakResults([4], streams, { now: BASE + 14 * MINUTE }).get(4)
+        ?.contentHealth?.freeze;
+      expect(health).toMatchObject({ state: 'confirmed', tiers: 2, expiresAt: BASE + 74 * MINUTE });
+
+      // Still demoted at 45m -- past the first rung -- the pass re-derives the
+      // same decision from the second-rung evidence and extends the stored
+      // hold instead of letting it lapse while the fault is live.
+      expect(inspect(45)).toMatchObject({
+        order: [5, 4],
+        decision: { kind: 'freeze', expiresAt: BASE + 74 * MINUTE },
+      });
+      await run();
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(store.reorderHistory(channel.id)[0]?.cause).toMatchObject({
+        kind: 'content',
+        decision: { demotedId: 4, expiresAt: BASE + 74 * MINUTE },
+      });
+      // And the recovery planner now reads the extended hold.
+      expect(
+        store.latestReorderForChannel(channel.id, reorderChannelKey(source, channel.uuid))?.cause,
+      ).toMatchObject({ decision: { expiresAt: BASE + 74 * MINUTE } });
+    } finally {
+      now.mockRestore();
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('independent soak content observations', () => {
@@ -999,9 +1168,17 @@ describe('independent soak content observations', () => {
     expect(summarizeSoakContent(record(observations), BASE + 20 * MINUTE).state).toBe('confirmed');
   });
 
-  it('backs off persistent matches, keeps the original expiry and prioritizes live screening', () => {
+  it('advances a bounded hold and backs off rechecks as independent matches confirm', () => {
     const still = (minute: number) => sample(Array(40).fill(85), minute);
+    // The 14m repeat is spaced past the first confirmation, so it is a second
+    // independent positive: the hold re-anchors from it on the next rung.
     const confirmed = record([still(2), still(8), still(14)]);
+    expect(summarizeSoakContent(confirmed, BASE + 14 * MINUTE).freeze).toMatchObject({
+      state: 'confirmed',
+      observedAt: BASE + 14 * MINUTE,
+      expiresAt: BASE + 74 * MINUTE,
+      tiers: 2,
+    });
     const last = {
       streamId: 1,
       completedAt: confirmed.endedAt,
@@ -1011,6 +1188,7 @@ describe('independent soak content observations', () => {
       unreachable: false,
       contentHealth: summarizeSoakContent(confirmed, confirmed.endedAt),
     };
+    // The second rung backs the recheck off to ten minutes.
     expect(targetedSoakCheck(last, BASE + 19 * MINUTE, BASE, false, false)).toBeUndefined();
     const recovery = targetedSoakCheck(last, BASE + 24 * MINUTE, BASE, false, false)?.reason;
     expect(recovery).toBe(RECOVERY_SOAK_REASON);
@@ -1022,9 +1200,107 @@ describe('independent soak content observations', () => {
     expect(summarizeSoakContent(stillFaulted, BASE + 37 * MINUTE).freeze).toMatchObject({
       state: 'confirmed',
       observedAt: BASE + 25 * MINUTE,
+      tiers: 3,
+      expiresAt: BASE + 145 * MINUTE,
+    });
+    // Thirty minutes past the latest positive the fault is still held, where
+    // the single-rung model had already expired back to unknown.
+    expect(summarizeSoakContent(stillFaulted, BASE + 38 * MINUTE).state).toBe('confirmed');
+  });
+
+  it('does not advance the hold on adjacent views of the same fault', () => {
+    const still = (minute: number) => sample(Array(40).fill(85), minute);
+    // The 11m view lands only three minutes after the confirmation: it is the
+    // same fault still on screen, not a new independent positive, so the hold
+    // stays anchored to the 8m confirmation on the first rung.
+    const confirmed = record([still(2), still(8), still(11)]);
+    expect(summarizeSoakContent(confirmed, BASE + 11 * MINUTE).freeze).toMatchObject({
+      state: 'confirmed',
+      observedAt: BASE + 8 * MINUTE,
+      tiers: 1,
       expiresAt: BASE + 38 * MINUTE,
     });
-    expect(summarizeSoakContent(stillFaulted, BASE + 38 * MINUTE).state).toBe('unknown');
+  });
+
+  it('does not advance the hold on a weak sample while confirmed', () => {
+    const still = (minute: number) => sample(Array(40).fill(85), minute);
+    const weak = sample(Array(20).fill(85), 20);
+    const next = observeSoakContent(record([still(2), still(8)]), weak)!;
+    expect(summarizeSoakContent(next, BASE + 20 * MINUTE).freeze).toMatchObject({
+      state: 'confirmed',
+      observedAt: BASE + 8 * MINUTE,
+      tiers: 1,
+    });
+  });
+
+  it('caps the hold at twelve hours past the latest verified positive', () => {
+    const still = (minute: number) => sample(Array(40).fill(85), minute);
+    let evidence = record([still(2), still(8)]);
+    for (let minute = 20; minute <= 320; minute += 20) {
+      evidence = observeSoakContent(evidence, still(minute))!;
+    }
+    const health = summarizeSoakContent(evidence!, BASE + 320 * MINUTE).freeze!;
+    expect(health.tiers).toBe(6);
+    expect(health.expiresAt).toBe(BASE + 320 * MINUTE + 12 * 60 * MINUTE);
+    // The top rung also spaces rechecks at two hours.
+    expect(health.retryAt).toBe(BASE + 320 * MINUTE + 2 * 60 * MINUTE);
+    // One clean check makes the fault recovering: the confirmation recheck
+    // stays prompt at five minutes even at the top rung.
+    const recovering = observeSoakContent(evidence!, sample(MOVING.slice(0, 40), 340))!;
+    const recoveringHealth = summarizeSoakContent(recovering, BASE + 340 * MINUTE).freeze!;
+    expect(recoveringHealth.state).toBe('recovering');
+    expect(recoveringHealth.retryAt).toBe(BASE + 340 * MINUTE + 5 * MINUTE);
+  });
+
+  it('reads evidence stored before the ladder as a single confirmation', () => {
+    const still = (minute: number) => sample(Array(40).fill(85), minute);
+    const legacy = JSON.parse(JSON.stringify(record([still(2), still(8)]))) as SoakContentEvidence;
+    delete legacy.freeze!.tiers;
+    expect(summarizeSoakContent(legacy, BASE + 37 * MINUTE).freeze).toMatchObject({
+      state: 'confirmed',
+      tiers: 1,
+      expiresAt: BASE + 38 * MINUTE,
+    });
+    expect(summarizeSoakContent(legacy, BASE + 39 * MINUTE).state).toBe('unknown');
+  });
+
+  it('extends a stored content hold forward only while it is still live', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'podium-hold-refresh-'));
+    const store = new Store(join(dir, 'test.db'));
+    try {
+      store.rememberReorder(
+        7,
+        reorderChannelKey('http://dispatcharr.test', 'ch'),
+        'worker',
+        [2, 3],
+        [3, 2],
+        {
+          kind: 'content',
+          decision: { kind: 'loop', demotedId: 2, preferredId: 3, expiresAt: 1_000 },
+        },
+      );
+      const entry = store.latestReorderForChannel(
+        7,
+        reorderChannelKey('http://dispatcharr.test', 'ch'),
+      )!;
+      expect(store.refreshContentHold(7, entry.id, 2_000)).toBe(true);
+      expect(
+        store.latestReorderForChannel(7, reorderChannelKey('http://dispatcharr.test', 'ch'))?.cause,
+      ).toMatchObject({ decision: { expiresAt: 2_000 } });
+      // Never shortens a hold.
+      expect(store.refreshContentHold(7, entry.id, 1_500)).toBe(false);
+      expect(
+        store.latestReorderForChannel(7, reorderChannelKey('http://dispatcharr.test', 'ch'))?.cause,
+      ).toMatchObject({ decision: { expiresAt: 2_000 } });
+      // A resolved entry no longer counts as live.
+      store.resolveContentReorder(7, entry.id);
+      expect(store.refreshContentHold(7, entry.id, 3_000)).toBe(false);
+      // Nor one for another channel.
+      expect(store.refreshContentHold(8, entry.id, 3_000)).toBe(false);
+    } finally {
+      store.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('starts a new suspicion when a confirmed freeze changes to a different picture', () => {
