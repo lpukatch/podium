@@ -78,10 +78,13 @@ describe('soakStream', () => {
     const marker = join(dir, 'served-once');
     servesThenRefuses = stub('serves-then-refuses', [
       `if [ ! -e '${marker}' ]; then touch '${marker}'; printf "%s\\n" out_time_us=1000000; sleep 3; exit 1; fi`,
-      "printf 'Server returned 403 Forbidden\\n' >&2",
+      "printf 'Server returned 503 Service Unavailable\\n' >&2",
       'exit 1',
     ]);
-    refuses = stub('refuses', ["printf 'Server returned 403 Forbidden\\n' >&2", 'exit 1']);
+    refuses = stub('refuses', [
+      "printf 'Server returned 503 Service Unavailable\\n' >&2",
+      'exit 1',
+    ]);
   });
 
   afterAll(() => {
@@ -217,8 +220,29 @@ describe('soakStream', () => {
     expect(result.failedDials).toBe(3);
     // None of them is a drop: nothing was ever served.
     expect(result.drops).toBe(0);
-    expect(result.legs[0]?.error).toContain('403');
+    expect(result.legs[0]?.error).toContain('503');
   });
+
+  it.runIf(usable).each([401, 403])(
+    'does not reopen an explicit HTTP %i denial',
+    async (status) => {
+      const ffmpeg = stub('access-denied', [
+        `printf '%s\\n' '[http @ 0x1] HTTP error ${status}' 'Error opening input' >&2`,
+        'exit 1',
+      ]);
+      const onConnect = vi.fn();
+      const result = await soakStream(URL_, { ffmpegPath: ffmpeg, backoffMs: [0], onConnect });
+
+      expect(onConnect).toHaveBeenCalledTimes(1);
+      expect(result).toMatchObject({
+        heldMs: 0,
+        drops: 0,
+        failedDials: 1,
+        unreachable: true,
+        diagnostics: { accessDeniedStatus: status },
+      });
+    },
+  );
 
   it.runIf(usable).each([
     [0, 'failed_dial', { heldMs: 0, drops: 0, failedDials: 3, unreachable: true }, 3],

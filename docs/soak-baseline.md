@@ -96,6 +96,9 @@ attempts, including those that do not lead to a retry. Their elapsed time
 still counts in connection-seconds. A failed dial does not identify who ended
 the connection or prove a provider refusal. Older buckets have only the
 aggregate reopen count.
+`access_denied` counts checks that stop after an explicit HTTP 401 or 403
+before usable media arrives. Podium does not immediately retry that request.
+If a proxy hides the status, the regular failed-dial limit still applies.
 Connection-seconds cover open attempts, including failures and cuts, and
 exclude cooldown. `adequate` uses the minimum contiguous coverage for an
 observation; it does not mean the check covered the entire period range, produced

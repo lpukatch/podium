@@ -5,6 +5,7 @@ import { HOLDING_LABEL_LIMIT, type HoldingReference } from '@/lib/holding-screen
 import { PLAYBACK_SYMPTOMS } from '@/lib/playback-reports';
 import { describeSoakAudio } from '@/lib/soak-audio';
 import { describeSoakBlackout } from '@/lib/soak-blackout';
+import { describeSoakAccessDenial } from '@/lib/soak-diagnostics';
 import { describeSoakProgress } from '@/lib/soak-progress';
 import { describeSoakVideoCoverage, describeSoakVisual } from '@/lib/soak-visual';
 import type { StoredPlaybackReport, StoredSoakResult } from '@/lib/store';
@@ -13,8 +14,9 @@ const REPORT_REFRESH_MS = 5000;
 
 function findings(result: StoredSoakResult): string[] {
   const { heldMs, drops, failedDials, unreachable, diagnostics } = result;
-  const transport =
-    unreachable || (heldMs === 0 && failedDials > 0)
+  const transport = diagnostics?.accessDeniedStatus
+    ? describeSoakAccessDenial(diagnostics.accessDeniedStatus)
+    : unreachable || (heldMs === 0 && failedDials > 0)
       ? 'No usable stream on the last attempts'
       : `${drops} drops over ${(heldMs / 1000).toFixed(1)}s connected`;
   return [
