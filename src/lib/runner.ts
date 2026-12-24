@@ -5418,6 +5418,7 @@ export class Runner {
               !priorOrder.cause.resolved &&
               priorOrder.restoredAt === null &&
               priorOrder.cause.decision.demotedId === contentDecision.demotedId &&
+              priorOrder.cause.decision.kind === contentDecision.kind &&
               priorOrder.cause.decision.expiresAt < contentDecision.expiresAt &&
               sameOrder(priorOrder.after, live.streams)
             ) {

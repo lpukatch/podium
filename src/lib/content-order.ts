@@ -135,9 +135,9 @@ export function contentOrderPolicy({
           (fault.state === 'recovering' &&
             baseline !== channel.streams &&
             prior?.demotedId === id)) &&
-        // The hold may only run as long as the evidence itself supports: the
-        // ladder's bound from the latest confirmed positive, so a stored or
-        // extended hold can never outlive what was actually verified.
+        // The evidence window is bounded by the ladder rung from its latest
+        // confirmed positive; refreshContentHold only ever extends the stored
+        // hold up to this value, never past the evidence.
         fault.expiresAt <= fault.observedAt + soakFaultHoldMs(fault.tiers)
       ) {
         faults.set(id, { kind, expiresAt: Math.min(fault.expiresAt, contextEnd) });

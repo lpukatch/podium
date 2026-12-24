@@ -967,7 +967,7 @@ describe('local content ordering', () => {
         now: Date.now(),
       }).apply([4, 5], ranking);
     };
-    const recordSoak = (minute: number) => {
+    const recordSoak = (minute: number, frames: number[] = Array<number>(40).fill(85)) => {
       now.mockReturnValue(BASE + minute * MINUTE);
       store.finishSoak(
         4,
@@ -978,7 +978,7 @@ describe('local content ordering', () => {
           unreachable: false,
           stopped: false,
           legs: [],
-          contentObservation: sample(Array<number>(40).fill(85), minute),
+          contentObservation: sample(frames, minute),
         },
         undefined,
         streamHash(4),
@@ -1065,6 +1065,24 @@ describe('local content ordering', () => {
       expect(
         store.latestReorderForChannel(channel.id, reorderChannelKey(source, channel.uuid))?.cause,
       ).toMatchObject({ decision: { expiresAt: BASE + 74 * MINUTE } });
+
+      // The freeze evidence expires at 74m; a loop confirmed on the same
+      // stream at 82m re-derives a demotion of the same stream for a
+      // different fault. The standing order must not stretch the stored
+      // freeze hold to the loop's expiry -- the history would then present a
+      // freeze hold running until a time the freeze never earned.
+      recordSoak(76, repeat(ANIMATION, 8));
+      recordSoak(82, repeat(ANIMATION, 8));
+      expect(inspect(82)).toMatchObject({
+        order: [5, 4],
+        decision: { kind: 'loop', demotedId: 4, expiresAt: BASE + 112 * MINUTE },
+      });
+      await run();
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(store.reorderHistory(channel.id)[0]?.cause).toMatchObject({
+        kind: 'content',
+        decision: { kind: 'freeze', demotedId: 4, expiresAt: BASE + 74 * MINUTE },
+      });
     } finally {
       now.mockRestore();
       store.close();
