@@ -5407,6 +5407,23 @@ export class Runner {
             ) {
               store.resolveContentReorder(channelId, priorOrder.id);
             }
+            // The demoted order standing is not a stale hold: the pass just
+            // re-derived the same decision from evidence that may have since
+            // re-confirmed the fault on a longer ladder rung. Persist that, or
+            // the recovery planner keeps racing an expiry the evidence no
+            // longer has and the hold lapses while the fault is still live.
+            if (
+              contentDecision &&
+              priorOrder?.cause?.kind === 'content' &&
+              !priorOrder.cause.resolved &&
+              priorOrder.restoredAt === null &&
+              priorOrder.cause.decision.demotedId === contentDecision.demotedId &&
+              priorOrder.cause.decision.kind === contentDecision.kind &&
+              priorOrder.cause.decision.expiresAt < contentDecision.expiresAt &&
+              sameOrder(priorOrder.after, live.streams)
+            ) {
+              store.refreshContentHold(channelId, priorOrder.id, contentDecision.expiresAt);
+            }
             savePrimary(primary.state);
           }
           counters.unchanged += 1;

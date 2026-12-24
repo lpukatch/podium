@@ -10,7 +10,7 @@ import {
 } from './eligibility';
 import { reorderChannelKey } from './reorder-history';
 import type { Snapshot } from './server/state';
-import { SOAK_CONTENT_EXPIRY_MS, type SoakContentSummary } from './soak-content';
+import { type SoakContentSummary, soakFaultHoldMs } from './soak-content';
 import { soakEligibility } from './soak-eligibility';
 import type { Store } from './store';
 import {
@@ -32,7 +32,10 @@ export function confirmedContentKinds(health: SoakContentSummary | undefined, no
       fault?.state === 'confirmed' &&
       fault.observedAt <= now &&
       fault.expiresAt > now &&
-      fault.expiresAt <= fault.observedAt + SOAK_CONTENT_EXPIRY_MS
+      // The hold may only run as long as the evidence supports: the ladder's
+      // bound from the latest confirmed positive (30 minutes for evidence
+      // stored before the ladder, which carried no tier count).
+      fault.expiresAt <= fault.observedAt + soakFaultHoldMs(fault.tiers)
     );
   });
 }

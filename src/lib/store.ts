@@ -5723,6 +5723,26 @@ export class Store {
     ).run(channelId, id);
   }
 
+  /**
+   * Extend a live content hold when fresh evidence earned a longer one.
+   *
+   * The pass re-derives the demotion decision every time it ranks the channel,
+   * but an unchanged order writes nothing -- so without this the stored hold
+   * kept the expiry from the night the demotion was first written while the
+   * evidence had since re-confirmed the fault and moved the bound forward.
+   * Only ever extends, and only while the entry is still the live hold.
+   */
+  refreshContentHold(channelId: number, id: number, expiresAt: number): boolean {
+    return (
+      this.sql(
+        `UPDATE reorder_history SET cause = json_set(cause, '$.decision.expiresAt', ?)
+         WHERE channel_id = ? AND id = ? AND json_extract(cause, '$.kind') = 'content'
+           AND restored_at IS NULL AND COALESCE(json_extract(cause, '$.resolved'), 0) = 0
+           AND json_extract(cause, '$.decision.expiresAt') < ?`,
+      ).run(expiresAt, channelId, id, expiresAt).changes === 1
+    );
+  }
+
   /** Latest change of primary per channel, ignoring reorders of backups. */
   recentPrimaryChanges(since: number): Map<number, { streamId: number; at: number }> {
     const rows = this.sql(

@@ -9,7 +9,7 @@ import {
 } from './eligibility';
 import { reorderChannelKey } from './reorder-history';
 import type { RankingDecision } from './scoring';
-import { SOAK_CONTENT_EXPIRY_MS } from './soak-content';
+import { soakFaultHoldMs } from './soak-content';
 import { eventContentContext } from './soak-eligibility';
 import type { Store } from './store';
 
@@ -135,7 +135,10 @@ export function contentOrderPolicy({
           (fault.state === 'recovering' &&
             baseline !== channel.streams &&
             prior?.demotedId === id)) &&
-        fault.expiresAt <= fault.observedAt + SOAK_CONTENT_EXPIRY_MS
+        // Only evidence whose own expiry respects the ladder bound from its
+        // latest confirmed positive may drive a decision: 30 minutes for
+        // evidence stored before the ladder, which carried no tier count.
+        fault.expiresAt <= fault.observedAt + soakFaultHoldMs(fault.tiers)
       ) {
         faults.set(id, { kind, expiresAt: Math.min(fault.expiresAt, contextEnd) });
       }

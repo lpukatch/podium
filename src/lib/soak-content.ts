@@ -11,7 +11,45 @@ export { matchingSoakLoops };
 
 export const SOAK_CONTENT_RETRY_MS = 5 * 60_000;
 export const SOAK_CONTENT_EXPIRY_MS = 30 * 60_000;
-const PERSISTENT_FAULT_RETRY_MS = 10 * 60_000;
+
+/**
+ * Hold and recheck spacing earned by each independent confirmation.
+ *
+ * One independent matching positive only suspects; the second confirms and
+ * holds the stream out of the preferred slot for half an hour. Before the
+ * ladder, every later repeat re-anchored nothing: the hold still ran out from
+ * the first confirmation, so a fault that kept recurring every ten minutes
+ * dropped the demotion on the half-hour and the looped stream went back to
+ * first between checks. Each further *independent* matching positive -- spaced
+ * at least a retry apart, so adjacent views of one advert cannot climb -- now
+ * advances one tier and re-anchors the bounded hold from that observation,
+ * with the recheck spacing backing off alongside it.
+ *
+ * The cap is the safety property: no history can hold a stream out longer than
+ * twelve hours past its latest verified positive, and missing, skipped or weak
+ * samples never advance anything -- they simply do not reach this code.
+ */
+export const SOAK_FAULT_TIERS = [
+  { holdMs: 30 * 60_000, retryMs: 5 * 60_000 },
+  { holdMs: 60 * 60_000, retryMs: 10 * 60_000 },
+  { holdMs: 2 * 3_600_000, retryMs: 20 * 60_000 },
+  { holdMs: 4 * 3_600_000, retryMs: 40 * 60_000 },
+  { holdMs: 8 * 3_600_000, retryMs: 60 * 60_000 },
+  { holdMs: 12 * 3_600_000, retryMs: 2 * 3_600_000 },
+] as const;
+
+/** Hold earned by `tiers` independent confirmations; absent tiers is the legacy single confirmation. */
+export function soakFaultHoldMs(tiers: number | undefined): number {
+  return SOAK_FAULT_TIERS[Math.min(Math.max(tiers ?? 1, 1), SOAK_FAULT_TIERS.length) - 1]!.holdMs;
+}
+
+/** The widest hold any evidence can claim: the ladder's cap, for validating published windows. */
+export const SOAK_FAULT_MAX_HOLD_MS = SOAK_FAULT_TIERS[SOAK_FAULT_TIERS.length - 1]!.holdMs;
+
+/** Recheck spacing earned by `tiers` independent confirmations. */
+export function soakFaultRetryMs(tiers: number | undefined): number {
+  return SOAK_FAULT_TIERS[Math.min(Math.max(tiers ?? 1, 1), SOAK_FAULT_TIERS.length) - 1]!.retryMs;
+}
 
 export interface SoakContentObservation {
   id: string;
@@ -36,6 +74,8 @@ interface Finding {
   confirmedAt?: number;
   confirmed: boolean;
   cleanChecks: number;
+  /** Independent confirmations behind this finding; absent on evidence stored before the ladder. */
+  tiers?: number;
 }
 
 /** At most one finding per kind and one clean range, with no media stored. */
@@ -57,6 +97,7 @@ interface FaultSummary {
   confidence?: number;
   seconds?: number;
   windowSeconds?: number;
+  tiers?: number;
 }
 
 export interface SoakContentSummary {
@@ -77,8 +118,12 @@ function matching(a: Candidate, b: Candidate): boolean {
   return matchingSoakLoops(a, b);
 }
 
-function expiresAt(entry: { observedAt: number; confirmedAt?: number }): number {
-  return (entry.confirmedAt ?? entry.observedAt) + SOAK_CONTENT_EXPIRY_MS;
+function expiresAt(entry: { observedAt: number; confirmedAt?: number; tiers?: number }): number {
+  const anchor = entry.confirmedAt ?? entry.observedAt;
+  return (
+    anchor +
+    (entry.confirmedAt !== undefined ? soakFaultHoldMs(entry.tiers) : SOAK_CONTENT_EXPIRY_MS)
+  );
 }
 
 function current<T extends { observedAt: number; confirmedAt?: number }>(
@@ -98,15 +143,20 @@ function updateFinding(
   if (candidate) {
     if (previous?.confirmed) {
       if (!adequate(candidate)) return previous;
-      return matching(previous.candidate, candidate)
-        ? {
-            ...previous,
-            candidate,
-            confirmedAt: previous.confirmedAt ?? previous.observedAt,
-            observedAt: endedAt,
-            cleanChecks: 0,
-          }
-        : { candidate, observedAt: endedAt, confirmed: false, cleanChecks: 0 };
+      if (!matching(previous.candidate, candidate)) {
+        return { candidate, observedAt: endedAt, confirmed: false, cleanChecks: 0, tiers: 0 };
+      }
+      // Adjacent views of the same fault are one view, not fresh corroboration:
+      // only a positive spaced at least a retry apart advances the hold.
+      if (endedAt - previous.observedAt < SOAK_CONTENT_RETRY_MS) return previous;
+      return {
+        ...previous,
+        candidate,
+        confirmedAt: endedAt,
+        observedAt: endedAt,
+        cleanChecks: 0,
+        tiers: Math.min((previous.tiers ?? 1) + 1, SOAK_FAULT_TIERS.length),
+      };
     }
     if (previous && adequate(previous.candidate)) {
       if (!adequate(candidate)) return previous;
@@ -120,10 +170,11 @@ function updateFinding(
           confirmedAt: endedAt,
           confirmed: true,
           cleanChecks: 0,
+          tiers: 1,
         };
       }
     }
-    return { candidate, observedAt: endedAt, confirmed: false, cleanChecks: 0 };
+    return { candidate, observedAt: endedAt, confirmed: false, cleanChecks: 0, tiers: 0 };
   }
 
   if (!previous || reconnected || coverage.longestWindowSeconds < SOAK_CONTENT_MIN_WINDOW_SECONDS) {
@@ -195,20 +246,21 @@ export function summarizeSoakContent(
   const summarize = (finding: Finding | undefined): FaultSummary | undefined => {
     const active = current(finding, now);
     if (!active) return undefined;
-    const { candidate, confirmed, confirmedAt, cleanChecks, observedAt } = active;
+    const { candidate, confirmed, cleanChecks, observedAt, tiers } = active;
     const state = confirmed ? (cleanChecks ? 'recovering' : 'confirmed') : 'suspected';
-    // The first recovery check is quick. Give other streams more sampler time
-    // once that check has shown that the same fault is still present.
-    const delay =
-      state === 'confirmed' && confirmedAt !== undefined && observedAt > confirmedAt
-        ? PERSISTENT_FAULT_RETRY_MS
-        : SOAK_CONTENT_RETRY_MS;
     const common = {
       state,
       observedAt,
       windowSeconds: candidate.windowSeconds,
       expiresAt: expiresAt(active),
-      retryAt: Math.max(observedAt + delay, evidence.endedAt + SOAK_CONTENT_RETRY_MS),
+      // Recheck spacing backs off with each independent confirmation, but a
+      // recovering fault -- one clean check already seen -- rechecks promptly
+      // at every tier, and never sooner than one retry after the observation.
+      retryAt: Math.max(
+        observedAt + (confirmed && !cleanChecks ? soakFaultRetryMs(tiers) : SOAK_CONTENT_RETRY_MS),
+        evidence.endedAt + SOAK_CONTENT_RETRY_MS,
+      ),
+      ...(confirmed && { tiers: Math.max(tiers ?? 1, 1) }),
     } satisfies FaultSummary;
     return candidate.kind === 'loop'
       ? {
