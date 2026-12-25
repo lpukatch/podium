@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import type { providerIncidents } from '@/lib/provider-incidents';
 import { BarSwatch, type BarTone, SummaryBar } from './summary-bar';
 
 interface Stats {
@@ -15,6 +16,7 @@ interface Stats {
   };
   primary: { total: number; healthy: number };
   providers: Array<{ name: string; primary: number; healthy: number }>;
+  incidents?: Array<ReturnType<typeof providerIncidents>[number] & { providerName: string }>;
   freshness: { oldestProbeAgeSeconds: number | null; targetSeconds: number; breaching: boolean };
   lastRun: {
     started_at: number;
@@ -27,6 +29,18 @@ interface Stats {
 }
 
 const card = 'rounded-xl border border-[var(--color-line)] bg-[var(--color-panel)]';
+const incidentRoute = {
+  direct_probe: 'Direct probe',
+  proxy_probe: 'Dispatcharr probe',
+  direct_soak: 'Direct soak',
+  proxy_soak: 'Dispatcharr soak',
+};
+const incidentCause = {
+  access_denied: 'HTTP 401 or 403 on this route',
+  no_media: 'No playable media; cause unknown',
+  transport: 'Connection or network error',
+  rate_limited: 'HTTP 429 rate limit on this route',
+};
 const streamStates = [
   ['alive', 'Live', 'good'],
   ['dead', 'Dead', 'bad'],
@@ -197,6 +211,45 @@ export function StatsView() {
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      <section className={`${card} px-4 py-3 text-sm`}>
+        <h2 className="font-semibold">Recent provider incidents</h2>
+        <p className="mt-1 text-[var(--color-muted)]">
+          Based on existing checks in the last 30 minutes. Reassessed as regular checks finish.
+        </p>
+        {stats.incidents?.length ? (
+          <ul className="mt-2 space-y-2">
+            {stats.incidents.map((incident) => (
+              <li
+                key={`${incident.providerId}:${incident.profileId}:${incident.route}:${incident.cause}`}
+              >
+                <strong>{incident.providerName}</strong>
+                {incident.profileId > 0 ? ` · Profile ${incident.profileId}` : ''}
+                {' · '}
+                {incidentRoute[incident.route]}: {incidentCause[incident.cause]}
+                <p className="text-[var(--color-muted)]">
+                  {incident.affectedChannels}/{incident.checkedChannels} distinct channels
+                  {' · '}
+                  {new Date(incident.firstAt).toLocaleTimeString()}–
+                  {new Date(incident.lastAt).toLocaleTimeString()}
+                  {' · '}
+                  {incident.confidence === 'elevated' ? 'Above baseline' : 'Suspected'}
+                  {incident.baselineChannels > 0 && (
+                    <>
+                      {' '}
+                      · Baseline: {incident.baselineFailures}/{incident.baselineChannels} channels
+                    </>
+                  )}
+                </p>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="mt-2 text-[var(--color-muted)]">
+            No correlated failure has enough recent evidence.
+          </p>
         )}
       </section>
 

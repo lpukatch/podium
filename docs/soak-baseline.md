@@ -293,3 +293,17 @@ or accuracy regression. #681
 requires #678 and #679, fresh positive evidence to extend a hold and two
 independent adequate clean samples to recover. #682 must expose those decisions
 and rollback before wider rollout.
+## Follow-up verdict timing
+
+The coverage report includes `followUps` on databases that have the follow-up
+ledger. It counts a confirmation or recovery cycle once, in the window that
+contains its original due time. Its first start and verdict can be in later UTC
+hours. The report uses the state at the time it runs. A verdict at the exact
+expiry time is late. A cycle with no verdict remains pending until expiry or
+until newer evidence replaces it.
+
+Adequate media remains a separate measurement. For recovery, one clean check
+does not deliver a verdict; the report distinguishes a reconfirmed fault from
+verified recovery. The report only covers cycles the scheduler observed and the
+ledger still retains (up to seven days and 50,000 cycles). Work from older
+versions or periods when the scheduler could not observe a cycle is unknown.

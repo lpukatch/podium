@@ -3,6 +3,8 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Stream } from './dispatcharr';
+import { soakInventory } from './soak-eligibility';
 import { Store } from './store';
 
 describe('the soak queue', () => {
@@ -87,6 +89,67 @@ describe('the soak queue', () => {
   it('writes nothing for an empty request', () => {
     expect(store.queueSoaks([])).toBe(0);
     expect(store.clearSoaks([])).toBe(0);
+  });
+
+  it('holds requests on partial refresh and retires only idle bulk work from a complete listing', () => {
+    store.queueSoaks(
+      [1, 2, 3, 4].map((streamId) => ({ streamId, streamHash: 'original' })),
+      'now',
+    );
+    store.reportPlayback({ streamId: 3, channelId: 30, symptom: 'looping' });
+    const request = store.pendingSoaks().find((row) => row.streamId === 2)!;
+    expect(store.markSoakRunning(request, true)).toBe(true);
+    const streams = new Map<number, Stream>([
+      [4, { id: 4, providerId: 7, streamHash: 'original' } as Stream],
+    ]);
+    const pending = () => store.pendingSoaks();
+    const partial = soakInventory(streams, new Map(), new Set());
+    expect(
+      pending()
+        .map(partial)
+        .some((hold) => hold?.obsolete),
+    ).toBe(false);
+    expect(partial(pending().find((row) => row.streamId === 4)!)).toEqual({
+      reason: 'outside the managed catalogue',
+    });
+    const complete = soakInventory(
+      streams,
+      new Map([[7, {}]]),
+      new Set([4]),
+      new Set([4]),
+      Date.now(),
+    );
+    expect(store.retireObsoleteSoaks(pending().filter((row) => complete(row)?.obsolete))).toBe(1);
+    expect(store.playbackReports(30)[0]?.status).toBe('queued');
+    expect(complete(pending().find((row) => row.streamId === 4)!)).toBeNull();
+    // Restart recovery is called under the worker lock.
+    store.interruptUnfinishedRuns();
+    expect(store.retireObsoleteSoaks(pending().filter((row) => complete(row)?.obsolete))).toBe(1);
+    expect(
+      pending()
+        .map((row) => row.streamId)
+        .sort(),
+    ).toEqual([3, 4]);
+    expect(store.soakResults([1, 2]).size).toBe(0);
+  });
+
+  it('does not claim an old identity or retire a newer request using stale inventory', () => {
+    store.queueSoaks([{ streamId: 1, streamHash: 'original' }], 'sweep');
+    const request = store.pendingSoaks()[0]!;
+    const streams = new Map([[1, { id: 1, providerId: 7, streamHash: 'replacement' } as Stream]]);
+    const providers = new Map([[7, {}]]);
+    const managed = new Set([1]);
+    expect(
+      soakInventory(streams, providers, managed, undefined, request.queuedAt - 1)(request),
+    ).toEqual({ reason: 'stream identity changed' });
+    expect(
+      soakInventory(streams, providers, managed, undefined, request.queuedAt)(request)?.obsolete,
+    ).toBe(true);
+    expect(store.retireObsoleteSoaks([request])).toBe(1);
+    store.queueSoaks([{ streamId: 1, streamHash: 'replacement' }], 'sweep');
+    expect(store.markSoakRunning(request, true)).toBe(false);
+    expect(store.retireObsoleteSoaks([request])).toBe(0);
+    expect(store.pendingSoakCount().total).toBe(1);
   });
 
   it('coalesces reports, never guesses an unknown stream, and reflects cancellation', () => {

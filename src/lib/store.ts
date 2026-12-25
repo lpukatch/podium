@@ -67,6 +67,11 @@ import {
 import type { PrimaryState } from './primary-retention';
 import type { ProbeResult, SoakDiagnostics, SoakResult } from './probe';
 import {
+  INCIDENT_HISTORY_MS,
+  INCIDENT_WINDOW_MS,
+  type ProviderObservation,
+} from './provider-incidents';
+import {
   isReorderOnly,
   type RecentReorder,
   type ReorderCause,
@@ -85,6 +90,7 @@ import {
   type SoakContentSummary,
   summarizeSoakContent,
 } from './soak-content';
+import { followUpVerdict, type SoakFollowUp } from './soak-follow-ups';
 import {
   LOOP_HISTORY_LIMIT,
   LOOP_HISTORY_TTL_MS,
@@ -312,6 +318,7 @@ CREATE TABLE IF NOT EXISTS catalogue (
     provider_name TEXT    NOT NULL,
     PRIMARY KEY (channel_id, slot)
 );
+CREATE INDEX IF NOT EXISTS catalogue_stream ON catalogue (stream_id);
 
 -- When the snapshot above was last written as a whole, and by which pass. The
 -- per-channel patches a reorder makes do not touch it: the age this carries is
@@ -725,6 +732,34 @@ CREATE TABLE IF NOT EXISTS soak_requests (
 );
 CREATE INDEX IF NOT EXISTS soak_requests_queued ON soak_requests (queued_at);
 
+CREATE TABLE IF NOT EXISTS provider_observations (
+    source TEXT NOT NULL,
+    provider_id INTEGER NOT NULL,
+    profile_id INTEGER NOT NULL,
+    route TEXT NOT NULL,
+    stream_id INTEGER NOT NULL,
+    channel_id INTEGER NOT NULL,
+    bucket INTEGER NOT NULL,
+    at INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    PRIMARY KEY (source, provider_id, profile_id, route, stream_id, bucket)
+);
+CREATE INDEX IF NOT EXISTS provider_observations_at ON provider_observations (at);
+
+CREATE TABLE IF NOT EXISTS soak_follow_ups (
+    key TEXT PRIMARY KEY,
+    scope TEXT NOT NULL,
+    work TEXT NOT NULL,
+    due_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    first_started_at INTEGER,
+    finished_at INTEGER,
+    verdict TEXT,
+    superseded_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS soak_follow_ups_due ON soak_follow_ups (due_at);
+CREATE INDEX IF NOT EXISTS soak_follow_ups_scope ON soak_follow_ups (scope, work);
+
 CREATE TABLE IF NOT EXISTS playback_reports (
     id           INTEGER PRIMARY KEY,
     channel_id   INTEGER NOT NULL,
@@ -955,6 +990,7 @@ export type SoakSource = 'manual' | 'now' | 'sweep' | 'diagnostic' | 'viewer_fai
 export interface SoakRequest {
   streamId: number;
   channelId?: number | null;
+  streamHash?: string | null;
   /** Overrides PODIUM_SOAK_SECONDS for this row; omitted means use the setting. */
   seconds?: number | null;
 }
@@ -965,6 +1001,8 @@ export interface StoredSoakRequest extends SoakRequest {
   queuedAt: number;
   source: SoakSource;
   reportedLoop?: true;
+  startedAt?: number;
+  pendingReport?: true;
 }
 
 /** The last fully completed active soak for a stream. */
@@ -1121,6 +1159,8 @@ export interface Progress {
   soakVideo?: { checked: number; suspected: number; incomplete: number };
   soakDeferred?: string;
   soakHolds?: {
+    runnable?: number;
+    retired?: number;
     total: number;
     requests: Array<{ streamId: number; reason: string; retryAt: number | null }>;
   };
@@ -1370,6 +1410,7 @@ export interface CatalogueRow {
   streamId: number;
   providerId: number;
   providerName: string;
+  streamHash?: string | null;
 }
 
 export interface RunUpdate {
@@ -1870,6 +1911,8 @@ export class Store {
         // length existed: they all meant "whatever PODIUM_SOAK_SECONDS says".
         ['soak_requests', 'seconds INTEGER'],
         ['soak_requests', 'started_at INTEGER'],
+        ['soak_requests', 'stream_hash TEXT'],
+        ['catalogue', 'stream_hash TEXT'],
         ['soak_results', 'diagnostics TEXT'],
         ['soak_results', 'video_identity TEXT'],
         ['soak_results', 'observation_id TEXT'],
@@ -2562,6 +2605,7 @@ export class Store {
    */
   interruptUnfinishedRuns(): number {
     return this.db.transaction(() => {
+      this.sql('UPDATE soak_requests SET started_at = NULL WHERE started_at IS NOT NULL').run();
       const result = this.sql(
         `UPDATE runs
             SET outcome = 'interrupted'
@@ -4514,9 +4558,10 @@ export class Store {
       .transaction(() => {
         const before = this.pendingSoakCount().total;
         const insert = this.sql(
-          `INSERT INTO soak_requests (stream_id, channel_id, queued_at, source, seconds)
-         VALUES (?, ?, ?, ?, ?)
+          `INSERT INTO soak_requests (stream_id, channel_id, queued_at, source, seconds, stream_hash)
+         VALUES (?, ?, ?, ?, ?, ?)
           ON CONFLICT(stream_id) DO UPDATE SET
+           stream_hash = COALESCE(soak_requests.stream_hash, excluded.stream_hash),
            channel_id = CASE
              WHEN excluded.source = 'now' THEN excluded.channel_id
              WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
@@ -4549,8 +4594,22 @@ export class Store {
                             THEN soak_requests.seconds
                           ELSE excluded.seconds END`,
         );
+        const catalogueHash = this.sql(
+          `SELECT stream_hash FROM catalogue WHERE stream_id = ? AND stream_hash IS NOT NULL LIMIT 1`,
+        );
         for (const row of rows) {
-          insert.run(row.streamId, row.channelId ?? null, now, source, row.seconds ?? null);
+          const saved =
+            row.streamHash === undefined
+              ? (catalogueHash.get(row.streamId) as { stream_hash: string } | undefined)
+              : undefined;
+          insert.run(
+            row.streamId,
+            row.channelId ?? null,
+            now,
+            source,
+            row.seconds ?? null,
+            row.streamHash || saved?.stream_hash || null,
+          );
         }
         return this.pendingSoakCount().total - before;
       })
@@ -4585,7 +4644,7 @@ export class Store {
     return row.at;
   }
 
-  reportPlayback(report: PlaybackReport): number {
+  reportPlayback(report: PlaybackReport, streamHash?: string): number {
     const { channelId, streamId, symptom } = report;
     return this.db
       .transaction(() => {
@@ -4628,7 +4687,10 @@ export class Store {
           id = Number(inserted.lastInsertRowid);
         }
         if (queueDiagnostic) {
-          this.queueSoaks([{ streamId, channelId, seconds: TARGETED_SOAK_SECONDS }], 'diagnostic');
+          this.queueSoaks(
+            [{ streamId, channelId, seconds: TARGETED_SOAK_SECONDS, streamHash }],
+            'diagnostic',
+          );
         }
         return id;
       })
@@ -4777,24 +4839,63 @@ export class Store {
     });
   }
 
-  markSoakRunning(request: StoredSoakRequest, running: boolean): void {
-    this.sql(
-      `UPDATE soak_requests SET started_at = ?
-         WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?`,
-    ).run(
-      running ? Date.now() : null,
-      request.streamId,
-      request.queuedAt,
-      request.source,
-      request.seconds,
-      request.channelId,
+  markSoakRunning(request: StoredSoakRequest, running: boolean): boolean {
+    if (!running) {
+      return (
+        this.sql(
+          'UPDATE soak_requests SET started_at = NULL WHERE stream_id = ? AND queued_at = ?',
+        ).run(request.streamId, request.queuedAt).changes > 0
+      );
+    }
+    return (
+      this.sql(
+        `UPDATE soak_requests SET started_at = ?
+         WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?
+           AND stream_hash IS ? AND started_at IS NULL`,
+      ).run(
+        Date.now(),
+        request.streamId,
+        request.queuedAt,
+        request.source,
+        request.seconds,
+        request.channelId,
+        request.streamHash ?? null,
+      ).changes > 0
     );
+  }
+
+  /** Retire the exact idle request, without cancelling a viewer report or saving a verdict. */
+  retireObsoleteSoaks(requests: StoredSoakRequest[]): number {
+    if (requests.length === 0) return 0;
+    const remove = this.sql(
+      `DELETE FROM soak_requests AS q
+       WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?
+         AND stream_hash IS ? AND started_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM playback_reports p
+                         WHERE p.stream_id = q.stream_id AND p.result IS NULL AND p.cancelled = 0)`,
+    );
+    return this.db
+      .transaction(() => {
+        let retired = 0;
+        for (const row of requests) {
+          retired += remove.run(
+            row.streamId,
+            row.queuedAt,
+            row.source,
+            row.seconds,
+            row.channelId,
+            row.streamHash ?? null,
+          ).changes;
+        }
+        return retired;
+      })
+      .immediate();
   }
 
   /**
    * What is waiting, oldest request first.
    *
-   * `manualOnly` is how the window is enforced on the queue rather than only on
+   * `excludeSweep` is how the window is enforced on the queue rather than only on
    * the planner. A request somebody made about one stream, channel or group is
    * an instruction and runs whenever there is capacity; a catalogue-wide one is
    * queued as `sweep`, because "soak everything" is hours of connection time
@@ -4804,7 +4905,9 @@ export class Store {
    */
   pendingSoaks(limit = 1000, options: { excludeSweep?: boolean } = {}): StoredSoakRequest[] {
     const rows = this.sql(
-      `SELECT stream_id, channel_id, queued_at, source, seconds,
+      `SELECT stream_id, channel_id, queued_at, source, seconds, stream_hash, started_at,
+              EXISTS (SELECT 1 FROM playback_reports p WHERE p.stream_id = q.stream_id
+                AND p.result IS NULL AND p.cancelled = 0) AS pending_report,
               source = 'diagnostic' AND EXISTS (
                 SELECT 1 FROM playback_reports p WHERE p.stream_id = q.stream_id
                   AND p.symptom IN ('looping', 'content_recheck', 'holding_screen')
@@ -4823,6 +4926,9 @@ export class Store {
       source: string;
       seconds: number | null;
       reported_loop: number;
+      stream_hash: string | null;
+      started_at: number | null;
+      pending_report: number;
     }>;
     return rows.map((row) => ({
       streamId: row.stream_id,
@@ -4836,6 +4942,9 @@ export class Store {
           ? row.source
           : 'manual',
       seconds: row.seconds,
+      ...(row.stream_hash !== null && { streamHash: row.stream_hash }),
+      ...(row.started_at !== null && { startedAt: row.started_at }),
+      ...(row.pending_report && { pendingReport: true as const }),
       ...(row.reported_loop && { reportedLoop: true as const }),
     }));
   }
@@ -4961,6 +5070,80 @@ export class Store {
     }
   }
 
+  recordProviderObservation(source: string, row: ProviderObservation): void {
+    this.sql(
+      `INSERT INTO provider_observations
+         (source, provider_id, profile_id, route, stream_id, channel_id, bucket, at, outcome)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(source, provider_id, profile_id, route, stream_id, bucket) DO UPDATE
+         SET channel_id = excluded.channel_id, at = excluded.at, outcome = excluded.outcome
+       WHERE excluded.at >= provider_observations.at`,
+    ).run(
+      source,
+      row.providerId,
+      row.profileId,
+      row.route,
+      row.streamId,
+      row.channelId,
+      Math.floor(row.at / INCIDENT_WINDOW_MS),
+      row.at,
+      row.outcome,
+    );
+  }
+
+  pruneProviderObservations(now: number): void {
+    this.sql('DELETE FROM provider_observations WHERE at < ?').run(now - INCIDENT_HISTORY_MS);
+    this.sql(
+      `DELETE FROM provider_observations WHERE rowid IN
+         (SELECT rowid FROM provider_observations ORDER BY at DESC, rowid DESC LIMIT -1 OFFSET 50000)`,
+    ).run();
+  }
+
+  providerObservations(source: string, now: number): ProviderObservation[] {
+    return this.sql(
+      `SELECT provider_id AS providerId, profile_id AS profileId, route, stream_id AS streamId,
+              channel_id AS channelId, at, outcome
+       FROM provider_observations WHERE source = ? AND at BETWEEN ? AND ? ORDER BY at DESC LIMIT 50000`,
+    ).all(source, now - INCIDENT_HISTORY_MS, now) as ProviderObservation[];
+  }
+
+  recordSoakFollowUps(cycles: Iterable<SoakFollowUp>, now: number): void {
+    const supersede = this.sql(
+      `UPDATE soak_follow_ups SET superseded_at = ?
+       WHERE scope = ? AND work = ? AND key <> ? AND due_at <= ?
+         AND verdict IS NULL AND superseded_at IS NULL AND expires_at > ?`,
+    );
+    const insert = this.sql(
+      `INSERT INTO soak_follow_ups (key, scope, work, due_at, expires_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET expires_at = excluded.expires_at
+       WHERE verdict IS NULL AND superseded_at IS NULL AND expires_at > ?`,
+    );
+    this.db
+      .transaction(() => {
+        for (const cycle of cycles) {
+          if (cycle.dueAt > now || cycle.expiresAt <= cycle.dueAt) continue;
+          supersede.run(now, cycle.scope, cycle.work, cycle.key, cycle.dueAt, now);
+          insert.run(cycle.key, cycle.scope, cycle.work, cycle.dueAt, cycle.expiresAt, now);
+        }
+        this.sql('DELETE FROM soak_follow_ups WHERE due_at < ?').run(
+          now - SOAK_BASELINE_HOURS * SOAK_BASELINE_HOUR_MS,
+        );
+        this.sql(
+          `DELETE FROM soak_follow_ups WHERE rowid IN
+         (SELECT rowid FROM soak_follow_ups ORDER BY due_at DESC, rowid DESC LIMIT -1 OFFSET 50000)`,
+        ).run();
+      })
+      .immediate();
+  }
+
+  startSoakFollowUp(key: string, at: number): void {
+    this.sql(
+      `UPDATE soak_follow_ups SET first_started_at = ?
+       WHERE key = ? AND first_started_at IS NULL AND superseded_at IS NULL`,
+    ).run(at, key);
+  }
+
   recordSoakBaseline(at: number, baseline: SoakBaseline, source: string): void {
     const hour = Math.floor(at / SOAK_BASELINE_HOUR_MS);
     this.db
@@ -5067,6 +5250,7 @@ export class Store {
     streamHash?: string,
     contentScope?: string,
     contentSource?: string,
+    followUp?: SoakFollowUp,
   ): void {
     const completedAt = Date.now();
     const coverage = result.diagnostics?.videoCoverage;
@@ -5077,6 +5261,7 @@ export class Store {
         ? { observationId, completedAt, coverage, visual: result.diagnostics?.visual }
         : null;
     let content: SoakContentEvidence | undefined;
+    let scopedContent: SoakContentEvidence | undefined;
     let holdingReferenceId: number | undefined;
     if (streamHash && observation) {
       const row = this.sql(
@@ -5149,6 +5334,7 @@ export class Store {
       ).get(contentSource, streamId, streamHash, contentScope) as { evidence: string } | undefined;
       const previous = row ? (JSON.parse(row.evidence) as SoakContentEvidence) : undefined;
       const scoped = observeSoakContent(previous, observation);
+      scopedContent = scoped;
       if (scoped && scoped !== previous) {
         this.sql(
           `INSERT INTO scoped_content_evidence (source, stream_id, stream_hash, scope, observed_at, evidence)
@@ -5207,6 +5393,18 @@ export class Store {
       content ? JSON.stringify(content) : null,
       holdingReferenceId ?? null,
     );
+    if (followUp) {
+      const verdict = followUpVerdict(
+        followUp.work,
+        followUp.work === 'recovery' && contentScope ? scopedContent : content,
+        observation?.id,
+        holdingReferenceId !== undefined,
+      );
+      this.sql(
+        `UPDATE soak_follow_ups SET finished_at = ?, verdict = ?
+         WHERE key = ? AND verdict IS NULL AND superseded_at IS NULL AND first_started_at IS NOT NULL`,
+      ).run(completedAt, verdict, followUp.key);
+    }
   }
 
   /** Save results and spend only the queue entry this pass actually picked up. */
@@ -5218,21 +5416,31 @@ export class Store {
     {
       contentScope,
       contentSource,
+      followUp,
       reportMatches = () => true,
     }: {
       contentScope?: string;
       contentSource?: string;
+      followUp?: SoakFollowUp;
       reportMatches?: (channelId: number) => boolean;
     } = {},
   ): void {
     this.db
       .transaction(() => {
-        this.saveSoakResult(streamId, result, streamHash, contentScope, contentSource);
+        this.saveSoakResult(streamId, result, streamHash, contentScope, contentSource, followUp);
         if (!request) return;
         const spent = this.sql(
           `DELETE FROM soak_requests
-          WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?`,
-        ).run(streamId, request.queuedAt, request.source, request.seconds, request.channelId);
+          WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?
+            AND stream_hash IS ?`,
+        ).run(
+          streamId,
+          request.queuedAt,
+          request.source,
+          request.seconds,
+          request.channelId,
+          request.streamHash ?? null,
+        );
         if (!spent.changes) return;
         const summary = this.soakResults([streamId]).get(streamId)!;
         // Resolve reference matches live so disable/delete also removes them from view.
@@ -5284,7 +5492,14 @@ export class Store {
         ).run(JSON.stringify(reportResult), streamId, channelsJson);
         if (waiting) {
           this.queueSoaks(
-            [{ streamId, channelId: waiting.channelId, seconds: TARGETED_SOAK_SECONDS }],
+            [
+              {
+                streamId,
+                channelId: waiting.channelId,
+                seconds: TARGETED_SOAK_SECONDS,
+                streamHash: request.streamHash ?? streamHash,
+              },
+            ],
             'diagnostic',
           );
         }
@@ -5499,11 +5714,19 @@ export class Store {
       this.sql('DELETE FROM catalogue').run();
       const insert = this.sql(
         `INSERT INTO catalogue
-           (channel_id, channel_name, slot, stream_id, provider_id, provider_name)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+           (channel_id, channel_name, slot, stream_id, provider_id, provider_name, stream_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const r of rows) {
-        insert.run(r.channelId, r.channelName, r.slot, r.streamId, r.providerId, r.providerName);
+        insert.run(
+          r.channelId,
+          r.channelName,
+          r.slot,
+          r.streamId,
+          r.providerId,
+          r.providerName,
+          r.streamHash ?? null,
+        );
       }
       this.sql(
         `INSERT INTO catalogue_state (id, written_at, run_id) VALUES (1, ?, ?)
@@ -5531,11 +5754,19 @@ export class Store {
       this.sql('DELETE FROM catalogue WHERE channel_id = ?').run(channelId);
       const insert = this.sql(
         `INSERT INTO catalogue
-           (channel_id, channel_name, slot, stream_id, provider_id, provider_name)
-         VALUES (?, ?, ?, ?, ?, ?)`,
+           (channel_id, channel_name, slot, stream_id, provider_id, provider_name, stream_hash)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
       );
       for (const r of rows) {
-        insert.run(r.channelId, r.channelName, r.slot, r.streamId, r.providerId, r.providerName);
+        insert.run(
+          r.channelId,
+          r.channelName,
+          r.slot,
+          r.streamId,
+          r.providerId,
+          r.providerName,
+          r.streamHash ?? null,
+        );
       }
     })();
   }
@@ -5909,7 +6140,7 @@ export class Store {
   /** The catalogue snapshot and when it was last written as a whole. */
   catalogue(): { rows: CatalogueRow[]; writtenAt: number | null } {
     const rows = this.sql(
-      `SELECT channel_id, channel_name, slot, stream_id, provider_id, provider_name
+      `SELECT channel_id, channel_name, slot, stream_id, provider_id, provider_name, stream_hash
        FROM catalogue ORDER BY channel_id, slot`,
     ).all() as Array<{
       channel_id: number;
@@ -5918,6 +6149,7 @@ export class Store {
       stream_id: number;
       provider_id: number;
       provider_name: string;
+      stream_hash: string | null;
     }>;
     const state = this.sql('SELECT written_at FROM catalogue_state WHERE id = 1').get() as
       | { written_at: number }
@@ -5930,6 +6162,7 @@ export class Store {
         streamId: r.stream_id,
         providerId: r.provider_id,
         providerName: r.provider_name,
+        ...(r.stream_hash !== null && { streamHash: r.stream_hash }),
       })),
       writtenAt: state?.written_at ?? null,
     };
@@ -5964,9 +6197,11 @@ export class Store {
       // the reset would keep drawing provider slots window after window,
       // probing against a catalogue that no longer exists.
       this.sql('DELETE FROM soak_requests').run();
+      this.sql('DELETE FROM provider_observations').run();
       this.sql('DELETE FROM soak_results').run();
       this.sql('DELETE FROM soak_baseline').run();
       this.sql('DELETE FROM soak_baseline_programmes').run();
+      this.sql('DELETE FROM soak_follow_ups').run();
       this.sql('DELETE FROM soak_loop_history').run();
       // Keep the publication ledger so the worker can withdraw remote evidence.
       this.sql('DELETE FROM scoped_content_evidence').run();

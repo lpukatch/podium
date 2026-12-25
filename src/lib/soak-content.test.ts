@@ -25,6 +25,7 @@ import {
   type SoakContentObservation,
   summarizeSoakContent,
 } from './soak-content';
+import { followUpCycle } from './soak-follow-ups';
 import { LOOP_HISTORY_LIMIT, LOOP_HISTORY_TTL_MS } from './soak-loop-history';
 import {
   CONFIRMATION_SOAK_REASON,
@@ -282,6 +283,99 @@ it('reports pending recovery separately from confirmed faults and verified clear
     expect(report()).toMatchObject({ baseline: null, baselineWindow: null });
   } finally {
     now.mockRestore();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+it('reports one due cycle across a restart, retry and exact-expiry recovery verdict', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'podium-soak-verdicts-'));
+  const file = join(dir, 'test.db');
+  let store = new Store(file);
+  const origin =
+    Math.floor(Date.now() / SOAK_BASELINE_HOUR_MS) * SOAK_BASELINE_HOUR_MS - 15 * MINUTE;
+  const clock = vi.spyOn(Date, 'now');
+  const due = origin + 10 * MINUTE;
+  const expiry = origin + 20 * MINUTE;
+  const cycle = followUpCycle('recovery', [1], ['initial'], due, origin + 16 * MINUTE);
+  const blocked = followUpCycle('confirmation', [2], ['initial'], due, expiry);
+  const replaced = followUpCycle('confirmation', [3], ['old-identity'], due, expiry);
+  const replacement = followUpCycle('confirmation', [3], ['new-identity'], due + MINUTE, expiry);
+  const save = (levels: number[], minute: number, followUp?: typeof cycle) => {
+    const observation = sample(levels, minute);
+    observation.startedAt += origin - BASE;
+    observation.endedAt += origin - BASE;
+    clock.mockReturnValue(observation.endedAt);
+    store.finishSoak(
+      1,
+      {
+        legs: [],
+        heldMs: 1,
+        drops: 0,
+        failedDials: 0,
+        unreachable: false,
+        stopped: false,
+        diagnostics: { contentContext: null, videoCoverage: observation.coverage },
+        contentObservation: observation,
+      },
+      undefined,
+      'stream-1',
+      { followUp },
+    );
+  };
+  const report = () =>
+    JSON.parse(
+      execFileSync(
+        process.execPath,
+        [
+          fileURLToPath(new URL('../../.ci/scripts/report-soak-coverage.mjs', import.meta.url)),
+          file,
+          '3',
+        ],
+        { encoding: 'utf8' },
+      ),
+    ).followUps;
+  try {
+    save(repeat(ANIMATION, 8), 2);
+    save(repeat(ANIMATION, 8), 8);
+    store.recordSoakFollowUps([cycle, blocked, replaced], due);
+    store.recordSoakFollowUps([{ ...cycle, dueAt: due + MINUTE }, replacement], due + MINUTE);
+    store.startSoakFollowUp(cycle.key, origin + 12 * MINUTE);
+    save(MOVING, 14, cycle);
+    expect(report().outcomes).toContainEqual(
+      expect.objectContaining({
+        work: 'recovery',
+        verdict: null,
+        cycles: 1,
+        started: 1,
+      }),
+    );
+    store.close();
+    store = new Store(file);
+    store.recordSoakFollowUps([{ ...cycle, expiresAt: expiry }], origin + 15 * MINUTE);
+    store.startSoakFollowUp(cycle.key, origin + 18 * MINUTE);
+    save(MOVING, 20, cycle);
+    expect(report()).toMatchObject({
+      firstRetainedDueAt: due,
+      outcomes: expect.arrayContaining([
+        expect.objectContaining({
+          work: 'recovery',
+          outcome: 'late_verdict',
+          verdict: 'verified_recovery',
+          cycles: 1,
+          started: 1,
+        }),
+        expect.objectContaining({
+          work: 'confirmation',
+          outcome: 'superseded',
+          cycles: 1,
+          started: 0,
+        }),
+      ]),
+      dueToFinish: [{ work: 'recovery', delay: 'le_600s', cycles: 1, withVerdict: 1 }],
+    });
+  } finally {
+    clock.mockRestore();
     store.close();
     rmSync(dir, { recursive: true, force: true });
   }

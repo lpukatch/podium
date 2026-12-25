@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server';
+import { baseUrlProblem } from '@/lib/base-url';
 import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
+import { providerIncidents } from '@/lib/provider-incidents';
+import { reorderChannelKey } from '@/lib/reorder-history';
 import { belowBitrateFloor, DEFAULT_WEIGHTS, isUsable } from '@/lib/scoring';
 import { resolveEnv } from '@/lib/settings';
 import { STALE_LOCK_MS, Store } from '@/lib/store';
@@ -80,6 +83,15 @@ export function GET() {
         : Math.max(0, Math.round((Date.now() - oldestProbedAt) / 1000));
     const freshnessTargetSeconds = Math.round(config.PODIUM_MAX_AGE_MS / 1000);
     const lastRun = store.recentRuns(1)[0] ?? null;
+    const now = Date.now();
+    const names = new Map(rows.map((row) => [row.providerId, row.providerName]));
+    const observations = baseUrlProblem(config.DISPATCHARR_URL)
+      ? []
+      : store.providerObservations(reorderChannelKey(config.DISPATCHARR_URL, undefined), now);
+    const incidents = providerIncidents(observations, now).map((incident) => ({
+      ...incident,
+      providerName: names.get(incident.providerId) ?? `Provider ${incident.providerId}`,
+    }));
 
     return NextResponse.json({
       worker,
@@ -92,6 +104,7 @@ export function GET() {
         states,
       },
       primary: { total: primary, healthy: healthyPrimary },
+      incidents,
       providers: [...primaryByProvider]
         .map(([name, counts]) => ({ name, ...counts }))
         .sort((a, b) => b.primary - a.primary || a.name.localeCompare(b.name)),

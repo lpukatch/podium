@@ -196,6 +196,34 @@ describe('the soak phase', () => {
     ]);
   });
 
+  it('retains bulk work on a partial listing and retires removed work without dialing it', async () => {
+    store.clearSoaks();
+    store.queueSoaks([{ streamId: 150, streamHash: 'old' }], 'now');
+    store.queueSoaks([{ streamId: STREAMS[0]! }]);
+    const snapshot = globalThis.fetch;
+    let complete = false;
+    globalThis.fetch = async (input, init) => {
+      const response = await snapshot(input, init);
+      if (complete || !String(input).includes('/channels/streams/')) return response;
+      const body = await response.json();
+      return Response.json({ ...body, count: body.count + 1 });
+    };
+    const dial = vi.fn(async () => clean());
+    script.run = dial;
+    const worker = runner({ PODIUM_SOAK_COOLDOWN_MS: '0' });
+    await worker.runOnce();
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(store.pendingSoaks().map((row) => row.streamId)).toEqual([150]);
+    expect(store.getProgress().soakHolds).toMatchObject({ runnable: 0, total: 1, retired: 0 });
+
+    complete = true;
+    await worker.runOnce();
+    expect(dial).toHaveBeenCalledTimes(1);
+    expect(store.pendingSoakCount().total).toBe(0);
+    expect(store.getProgress().soakHolds).toMatchObject({ runnable: 0, total: 0, retired: 1 });
+    expect(store.soakResults([150]).size).toBe(0);
+  });
+
   it('soaks a promoted primary first and screens backups for drops', async () => {
     store.clearSoaks();
     store.rememberReorder(1, 'channel-1', 'worker', [102, 101, 104], [101, 102, 104]);

@@ -66,6 +66,7 @@ import {
 } from './probe-routing';
 import { diversifyBackups } from './provider-failover';
 import { groupAllowed, type ProviderGroupFilter } from './provider-groups';
+import { type ProviderObservation, providerFailure } from './provider-incidents';
 import { tierOf } from './quality';
 import { isReorderOnly, type ReorderCause, reorderChannelKey } from './reorder-history';
 import {
@@ -83,7 +84,8 @@ import { SoakBaseline, soakWork } from './soak-baseline';
 import { describeSoakBlackout } from './soak-blackout';
 import { SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { describeSoakAccessDenial, describeSoakSamplerFailure } from './soak-diagnostics';
-import { eventContentContext, soakEligibility } from './soak-eligibility';
+import { eventContentContext, soakEligibility, soakInventory } from './soak-eligibility';
+import { followUpCycle, type SoakFollowUp } from './soak-follow-ups';
 import { loopRecurrenceDue } from './soak-loop-history';
 import {
   CONFIRMATION_SOAK_REASON,
@@ -774,6 +776,7 @@ export function catalogueRows(
       streamId,
       providerId: stream.providerId,
       providerName: providerNames.get(stream.providerId) ?? String(stream.providerId),
+      ...(stream.streamHash && { streamHash: stream.streamHash }),
     });
   });
   return rows;
@@ -1644,6 +1647,8 @@ export class Runner {
         username: config.DISPATCHARR_USERNAME,
         password: config.DISPATCHARR_PASSWORD,
       });
+      const providerSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
+      const providerProbeProxy = probeProxyBase(config);
       await client.login();
 
       // Settle the pass with a reason. Three different things pause a run and
@@ -1804,7 +1809,13 @@ export class Runner {
 
       store.startRun(runId);
       runRecorded = true;
-      const streamsPromise = reusedCatalogue?.streams ?? client.streams();
+      const catalogueReadStarted = Date.now();
+      let completeStreamIds: ReadonlySet<number> | undefined;
+      const streamsPromise =
+        reusedCatalogue?.streams ??
+        client.streams((ids) => {
+          completeStreamIds = ids;
+        });
       const [streams, epg, groups] = await Promise.all([
         streamsPromise,
         this.epgRows(client, config),
@@ -2057,6 +2068,23 @@ export class Runner {
       );
       // Every later step reads this rather than matching the channel again.
       const plannedById = new Map(planned.map((entry) => [entry.channel.id, entry]));
+      const queueInventory = soakInventory(
+        streamById,
+        loginsByProvider,
+        new Set(managedChannels.flatMap((channel) => channel.streams)),
+        completeStreamIds,
+        reusedCatalogue ? undefined : catalogueReadStarted,
+      );
+      const obsolete = store
+        .pendingSoaks(SOAK_QUEUE_SCAN)
+        .filter((row) => queueInventory(row)?.obsolete);
+      const retiredSoaks = store.retireObsoleteSoaks(obsolete);
+      if (retiredSoaks > 0) log(`retired ${retiredSoaks} obsolete soak requests`);
+      try {
+        store.pruneProviderObservations(now);
+      } catch (error) {
+        log(`could not prune provider observations: ${errorText(error)}`);
+      }
       // Read once for the pass rather than per channel: it is one grouped
       // query over a fortnight of legs, and the ranking wants the same view of
       // it for every channel it writes. A store that cannot answer leaves the
@@ -2644,6 +2672,20 @@ export class Runner {
             } finally {
               inflight.delete(job.streamId);
             }
+            const proxied = Boolean(providerProbeProxy && stream?.streamHash?.trim());
+            this.noteProviderObservation(
+              providerSource,
+              {
+                providerId: job.providerId,
+                profileId: proxied ? 0 : job.profileId,
+                route: proxied ? 'proxy_probe' : 'direct_probe',
+                streamId: job.streamId,
+                channelId: job.channelId,
+                at: Date.now(),
+                outcome: result.alive ? 'playable' : providerFailure(result.error),
+              },
+              log,
+            );
             if (stream?.streamHash) {
               // Keyed on the stream, not on `job.profileId`: the login that
               // drew this stream is a scheduling detail, and keying on it would
@@ -2837,6 +2879,7 @@ export class Runner {
             eligibility,
             epgRows,
             gridExpiresAt: epg.expiresAt,
+            queueInventory,
             wakeForRecovery: (at) => {
               counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, at);
             },
@@ -2936,8 +2979,9 @@ export class Runner {
         epgRows as never[],
         new Date(),
         epg.expiresAt,
+        store.channelPauses(),
       );
-      const soakBacklog = this.summarizeSoakQueue(soakGate, counters);
+      const soakBacklog = this.summarizeSoakQueue(soakGate, queueInventory, retiredSoaks, counters);
       this.catalogueContext = {
         key: catalogueKey(),
         activityKey,
@@ -3753,6 +3797,7 @@ export class Runner {
       eligibility: Eligibility;
       epgRows: unknown[];
       gridExpiresAt: number | null;
+      queueInventory: ReturnType<typeof soakInventory>;
       wakeForRecovery: (at: number) => void;
     },
     config: Config,
@@ -3915,6 +3960,7 @@ export class Runner {
     };
     const contexts = new Map<number, { content: string | null; end: number }>();
     const due = requested.filter((row) => {
+      if (context.queueInventory(row)) return false;
       const gate = soakGate.request(row);
       if ('reason' in gate) {
         if (gate.reason === 'channel paused') noteSoakPause(row.channelId);
@@ -3939,8 +3985,10 @@ export class Runner {
       end: number;
       content: string | null;
       dueAt: number;
+      followUp?: SoakFollowUp;
     };
     const targeted = new Map<number, Target>();
+    const followUps = new Map<string, SoakFollowUp>();
     const recoveryWakes = new Map<number, number>();
     const publishRecoveryWakes = () => {
       for (const at of recoveryWakes.values()) context.wakeForRecovery(at);
@@ -4028,6 +4076,31 @@ export class Runner {
           const demotion = demotions.get(row.channelId);
           const stream = streamById.get(row.streamId);
           const verdict = recoveryVideo.get(row.streamId);
+          const noteFollowUp = (work: 'confirmation' | 'recovery', dueAt: number, end: number) => {
+            if (!stream?.streamHash || !last || !Number.isFinite(end)) return undefined;
+            const faults = last.contentHealth;
+            const relevant = [faults?.loop, faults?.freeze].map((finding) =>
+              finding &&
+              (work === 'confirmation'
+                ? finding.state === 'suspected'
+                : finding.state !== 'suspected')
+                ? finding.observedAt
+                : null,
+            );
+            const evidence = relevant.some((at) => at !== null)
+              ? relevant
+              : [last.previousVideo?.observationId ?? last.observationId];
+            if (!evidence.some((item) => item !== undefined && item !== null)) return undefined;
+            const cycle = followUpCycle(
+              work,
+              [contentSource, row.channelId, row.streamId],
+              [stream.streamHash, content, evidence],
+              dueAt,
+              end,
+            );
+            followUps.set(cycle.key, cycle);
+            return cycle;
+          };
           let recoveryEnd = Infinity;
           let recoveryDueAt = Infinity;
           if (
@@ -4065,6 +4138,7 @@ export class Runner {
                 if (dueAt <= now) {
                   baseline.add('recovery', 'eligible');
                   baseline.blocked('recovery', 'deadline');
+                  noteFollowUp('recovery', dueAt, end);
                 }
                 continue;
               }
@@ -4146,14 +4220,24 @@ export class Runner {
           }
           if (reason === EVENT_SOAK_REASON && content) baseline.programme(content, 'eligible');
           const end = reason === EVENT_SOAK_REASON ? event?.screeningEnd : event?.end;
+          const deadline = Math.min(end ?? gate.end, gate.end, check.expiresAt ?? Infinity);
+          const followUp =
+            reason === EVENT_SOAK_REASON
+              ? undefined
+              : noteFollowUp(
+                  reason === RECOVERY_SOAK_REASON ? 'recovery' : 'confirmation',
+                  dueAt,
+                  deadline,
+                );
           return [
             {
               ...row,
               reason,
-              end: Math.min(end ?? gate.end, gate.end, check.expiresAt ?? Infinity),
+              end: deadline,
               content,
               last,
               dueAt,
+              followUp,
               activeDemotion: recovery,
             },
           ];
@@ -4207,6 +4291,11 @@ export class Runner {
       }
     } catch (error) {
       log(`targeted video checks could not plan: ${errorText(error)}`);
+    }
+    try {
+      store.recordSoakFollowUps(followUps.values(), phaseStart.getTime());
+    } catch (error) {
+      log(`could not record due soak follow-ups: ${errorText(error)}`);
     }
     if (windowOpen) {
       try {
@@ -4329,14 +4418,6 @@ export class Runner {
     }
     for (const id of screening) secondsFor.set(id, screeningSeconds);
 
-    // Requests that can never run: the stream is gone from Dispatcharr, or its
-    // account has been deactivated. Left queued they would be read every pass
-    // and, worse, counted in `soakBacklog` forever -- a worker that never gets
-    // to idle because of a row nothing can drain. Only judged when both the
-    // stream listing and the account list actually came back, so a failed or
-    // empty fetch cannot read as "everything is gone" and wipe the queue.
-    const canJudge = streamById.size > 0 && loginsByProvider.size > 0;
-    const orphaned: number[] = [];
     const deadline = (windowOpen ? phaseStart.getTime() : Date.now()) + budgetMs;
 
     // The same variant machinery the probe jobs use, so a soak occupies the
@@ -4372,7 +4453,6 @@ export class Runner {
       const logins = stream ? loginsByProvider.get(stream.providerId) : undefined;
       if (!stream || !logins) {
         baseline.blocked(work, 'provider');
-        if (canJudge && asked.has(streamId)) orphaned.push(streamId);
         continue;
       }
       const reportedLoop = request?.reportedLoop;
@@ -4447,17 +4527,6 @@ export class Runner {
       );
     }
 
-    if (orphaned.length > 0) {
-      try {
-        store.clearSoaks(orphaned);
-        log(
-          `dropped ${orphaned.length} soak request(s) that can never run ` +
-            '(stream gone, or its account inactive)',
-        );
-      } catch (error) {
-        log(`could not drop unrunnable soak requests: ${errorText(error)}`);
-      }
-    }
     if (jobs.length === 0) {
       publishRecoveryWakes();
       saveBaseline();
@@ -4663,6 +4732,7 @@ export class Runner {
               baseline.blocked(work, 'memory_pressure');
               return skipped;
             }
+            if (request && !store.markSoakRunning(request, true)) return skipped;
             const laneId = laneKey(job.providerId, job.profileId);
             let inflight = soakCurrent.get(laneId);
             if (!inflight) {
@@ -4680,7 +4750,6 @@ export class Runner {
                 track.language === cachedProbe.audioLanguage &&
                 track.channels === cachedProbe.audioChannels,
             );
-            if (request) store.markSoakRunning(request, true);
             const knownVideo = verdict?.alive && !verdict.audioOnly && verdict.result.height;
             const samplerReserved = reservedVideoChecks > 0 && !serialJobs.has(job);
             const stream = streamById.get(job.streamId);
@@ -4704,6 +4773,13 @@ export class Runner {
                   baseline.add(work, 'reopens');
                   baseline.add(work, `reopens_after_${retryAfter}`);
                 } else {
+                  if (target?.followUp) {
+                    try {
+                      store.startSoakFollowUp(target.followUp.key, at);
+                    } catch (error) {
+                      log(`could not record soak follow-up start: ${errorText(error)}`);
+                    }
+                  }
                   baseline.add(work, 'attempted');
                   if (work === 'event' && target?.content)
                     baseline.programme(target.content, 'attempted');
@@ -4809,6 +4885,33 @@ export class Runner {
             // filters above. Without it, a review comparing phase counts with
             // the wall-clock ledger has to reconstruct drops from legs.
             baseline.add(work, 'drops', recordedDrops);
+            const observedChannel =
+              target?.channelId ?? request?.channelId ?? plannedSoakChannels.get(job.streamId);
+            if (
+              !result.stopped &&
+              observedChannel &&
+              (result.heldMs > 0 || result.failedDials > 0)
+            ) {
+              const proxied = Boolean(proxyBase && stream?.streamHash?.trim());
+              this.noteProviderObservation(
+                contentSource,
+                {
+                  providerId: job.providerId,
+                  profileId: proxied ? 0 : job.profileId,
+                  route: proxied ? 'proxy_soak' : 'direct_soak',
+                  streamId: job.streamId,
+                  channelId: observedChannel,
+                  at: Date.now(),
+                  outcome:
+                    result.heldMs > 0
+                      ? 'playable'
+                      : result.diagnostics?.accessDeniedStatus
+                        ? 'access_denied'
+                        : providerFailure(result.legs.at(-1)?.error ?? ''),
+                },
+                log,
+              );
+            }
 
             const adequate = baseline.result(work, result);
             if (adequate && work === 'event' && target?.content)
@@ -4851,6 +4954,7 @@ export class Runner {
                   stream?.streamHash,
                   {
                     contentSource,
+                    followUp: target?.followUp,
                     contentScope: stream && contentScope(stream, selected?.content ?? null),
                     reportMatches: (channelId) => {
                       const gate = soakGate.channel(channelId);
@@ -4946,19 +5050,40 @@ export class Runner {
     return { soaked: spent, drops, videoObserved };
   }
 
+  private noteProviderObservation(
+    source: string,
+    row: ProviderObservation,
+    log: (message: string) => void,
+  ): void {
+    try {
+      this.deps.store.recordProviderObservation(source, row);
+    } catch (error) {
+      log(`could not record provider observation: ${errorText(error)}`);
+    }
+  }
+
   private summarizeSoakQueue(
     gate: ReturnType<typeof soakEligibility>,
+    inventory: ReturnType<typeof soakInventory>,
+    retired: number,
     counters: { nextEligibleAt: number | null },
   ): number {
     try {
       const config = this.deps.config();
       const windowOpen = soakWindowOpen(config.PODIUM_SOAK_WINDOW);
-      const rows = this.deps.store.pendingSoaks(SOAK_QUEUE_SCAN, { excludeSweep: !windowOpen });
+      const rows = this.deps.store.pendingSoaks(SOAK_QUEUE_SCAN);
       const holds: NonNullable<Progress['soakHolds']>['requests'] = [];
       let held = 0;
       const now = Date.now();
       for (const row of rows) {
-        const verdict = gate.request(row);
+        const unavailable = inventory(row);
+        const outsideWindow =
+          !windowOpen && (row.source === 'sweep' || row.source === 'viewer_failure');
+        const verdict = unavailable
+          ? { reason: unavailable.reason, retryAt: null }
+          : outsideWindow
+            ? { reason: 'outside the soak window', retryAt: null }
+            : gate.request(row);
         if (!('reason' in verdict)) continue;
         held += 1;
         const retryAt = verdict.retryAt !== null && verdict.retryAt > now ? verdict.retryAt : null;
@@ -4968,7 +5093,9 @@ export class Runner {
           counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, retryAt);
         }
       }
-      if (held > 0) this.emit({ soakHolds: { total: held, requests: holds } });
+      this.emit({
+        soakHolds: { total: held, requests: holds, runnable: rows.length - held, retired },
+      });
       return rows.length - held;
     } catch {
       return 0;
