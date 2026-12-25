@@ -150,8 +150,17 @@ function windowCloseInstant(window: SoakWindow, now: Date): number {
     // candidate; stepping a day would size the budget to tomorrow. The offset
     // difference rebuilds the second occurrence; equal offsets on an ordinary
     // night leave the day step unchanged.
+    //
+    // The day step advances the calendar date from `now`, not from the close
+    // candidate. On a 25-hour day the first occurrence of an end minute just
+    // past midnight sits near the start of the UTC day, and adding 24 hours to
+    // it lands back on the same local date -- setHours snaps to the same
+    // instant, the close never moves past `now`, and the whole evening session
+    // of a window like `22:00-00:15` reads as having no minutes left while the
+    // open predicate still calls it open. A day from `now` always lands on the
+    // next date, whatever the year's two odd nights do to the wall clock.
     const again = close + (now.getTimezoneOffset() - new Date(close).getTimezoneOffset()) * 60_000;
-    close = again > start ? again : atEndMin(close + DAY_MS);
+    close = again > start ? again : atEndMin(start + DAY_MS);
   }
   if (close > start && new Date(close).getTimezoneOffset() !== now.getTimezoneOffset()) {
     for (let t = Math.ceil((start + 1) / 60_000) * 60_000; t <= close; t += 60_000) {
