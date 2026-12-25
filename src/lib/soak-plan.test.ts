@@ -3,7 +3,7 @@
  * should spend the night on.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   CONFIRMATION_SOAK_REASON,
   EVENT_SOAK_REASON,
@@ -230,6 +230,94 @@ describe('minutesLeftInWindow', () => {
   it('is zero when the window is shut', () => {
     expect(minutesLeftInWindow('03:00-06:00', at('12:00'))).toBe(0);
     expect(minutesLeftInWindow('', at('03:00'))).toBe(0);
+  });
+});
+
+describe('minutesLeftInWindow across DST transitions', () => {
+  // The windows are judged in the install's own local time, so the arithmetic
+  // has to survive the two nights a year when local time is not uniform.
+  // America/New_York: 2026-03-08 springs forward 02:00 -> 03:00 EST->EDT,
+  // 2026-11-01 falls back 02:00 -> 01:00 EDT->EST.
+  const REAL_TZ = process.env.TZ;
+  beforeAll(() => {
+    process.env.TZ = 'America/New_York';
+  });
+  afterAll(() => {
+    process.env.TZ = REAL_TZ;
+  });
+
+  /** Local wall-clock components under the zone set above. */
+  function local(
+    year: number,
+    month: number,
+    day: number,
+    hour: number,
+    minute = 0,
+    second = 0,
+    ms = 0,
+  ): Date {
+    return new Date(year, month - 1, day, hour, minute, second, ms);
+  }
+
+  it('shuts at the spring-forward jump when the gap swallows the end minute', () => {
+    // The clock never reaches 02:30 on this day: it jumps 01:59:59 -> 03:00,
+    // and minute-of-day leaps from 119 straight past the window's end at 150.
+    // The old wall arithmetic reported 45 minutes and let the sweep run 30
+    // real minutes past the close, holding provider connections into morning.
+    expect(minutesLeftInWindow('01:30-02:30', local(2026, 3, 8, 1, 45))).toBe(15);
+    expect(soakWindowOpen('01:30-02:30', local(2026, 3, 8, 1, 59, 59, 999))).toBe(true);
+    expect(soakWindowOpen('01:30-02:30', local(2026, 3, 8, 3, 0))).toBe(false);
+  });
+
+  it('subtracts the skipped hour when the end minute lands after the gap', () => {
+    // 01:45 EST to 03:30 EDT is 45 real minutes, not the 105 the plain
+    // minute difference claims.
+    expect(minutesLeftInWindow('01:00-03:30', local(2026, 3, 8, 1, 45))).toBe(45);
+  });
+
+  it('counts a wrapped window up to the jump, not past it', () => {
+    // 22:00-02:30 entered before midnight: the wall difference claims 90
+    // minutes, but the close is the 02:00->03:00 jump, one real hour away.
+    expect(minutesLeftInWindow('22:00-02:30', local(2026, 3, 8, 1, 0))).toBe(60);
+  });
+
+  it('gives the repeated hour back on the fall-back night', () => {
+    // 01:00 EDT to 04:00 is five wall hours but six real ones: the clock
+    // relives 01:00-02:00, and the window genuinely stays open longer.
+    expect(minutesLeftInWindow('22:00-04:00', local(2026, 11, 1, 1, 0))).toBe(240);
+  });
+
+  it('shuts at the fall-back jump when the repeated hour sits before the window', () => {
+    // 01:30-04:00 at 01:45 EDT: the clock falls back to 01:00 EST, dropping
+    // minute-of-day below the window's start, so the session ends at the
+    // jump -- and reopens half an hour later, which the runner re-evaluates
+    // phase by phase.
+    expect(minutesLeftInWindow('01:30-04:00', local(2026, 11, 1, 1, 45))).toBe(15);
+    expect(soakWindowOpen('01:30-04:00', local(2026, 11, 1, 1, 20))).toBe(false);
+    expect(soakWindowOpen('01:30-04:00', local(2026, 11, 1, 1, 40))).toBe(true);
+  });
+
+  it('matches the open predicate at every minute of the transition nights', () => {
+    for (const [year, month, day] of [
+      [2026, 3, 8],
+      [2026, 11, 1],
+      [2026, 6, 16],
+    ] as const) {
+      for (let minuteOfDay = 0; minuteOfDay < 1440; minuteOfDay++) {
+        const now = new Date(year, month - 1, day, Math.floor(minuteOfDay / 60), minuteOfDay % 60);
+        const open = soakWindowOpen('01:30-02:30', now);
+        expect(open).toBe(minutesLeftInWindow('01:30-02:30', now) > 0);
+        // A pass sized by the countdown ends exactly at the close: not a
+        // millisecond past it, and not before the last open instant.
+        if (open) {
+          const partial = now.getSeconds() * 1_000 + now.getMilliseconds();
+          const deadline =
+            now.getTime() + minutesLeftInWindow('01:30-02:30', now) * 60_000 - partial;
+          expect(soakWindowOpen('01:30-02:30', new Date(deadline))).toBe(false);
+          expect(soakWindowOpen('01:30-02:30', new Date(deadline - 1))).toBe(true);
+        }
+      }
+    }
   });
 });
 
