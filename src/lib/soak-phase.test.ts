@@ -475,6 +475,14 @@ describe('the soak phase', () => {
     // The cut-off soak's stream is still waiting; nothing was charged to it.
     expect(store.pendingSoaks().map((row) => row.streamId)).toContain(STREAMS[1]);
     expect([...store.stabilityRecords().values()].every((r) => r.breaks === 0)).toBe(true);
+    expect(store.stabilityLegs(STREAMS[1]!)).toEqual([]);
+    // The suspect drop stays out of the baseline aggregate: the finished soak
+    // records zero drops, and the cut-off soak adds nothing at all.
+    const baseline = store.soakBaseline(Date.now());
+    expect(baseline).toEqual(expect.arrayContaining([{ measure: 'routine:drops', value: 0 }]));
+    expect(baseline.some(({ measure, value }) => measure === 'routine:drops' && value > 0)).toBe(
+      false,
+    );
   });
 
   it('stops soaking an account that closes soaks as fast as they open', async () => {
