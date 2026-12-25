@@ -95,7 +95,15 @@ a failed dial, not a clean hold or a drop. `failed_dials` counts all failed
 attempts, including those that do not lead to a retry. Their elapsed time
 still counts in connection-seconds. A failed dial does not identify who ended
 the connection or prove a provider refusal. Older buckets have only the
-aggregate reopen count.
+aggregate reopen count. `drops` counts the soak legs this build ended as
+dropped, after the failed-dial and account-crowding filters. Soaks that
+write stability ledger legs (sweep soaks and requests other than diagnostic
+and viewer-failure ones) keep their phase totals and ledger rows in
+agreement; targeted, diagnostic and viewer-failure soaks count drops
+without a ledger row. Hour buckets recorded before this measure existed
+carry no `drops` at all. Failed dials and
+legs cut off because the soak's own account ran out of room never count as
+drops; that whole soak is `blocked_provider` and contributes nothing here.
 `access_denied` counts checks that stop after an explicit HTTP 401 or 403
 before usable media arrives. Podium does not immediately retry that request.
 If a proxy hides the status, the regular failed-dial limit still applies.
