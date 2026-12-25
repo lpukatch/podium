@@ -80,6 +80,7 @@ async function streamsForChannels(channelIds: number[], store: Store): Promise<S
   const out: SoakRequest[] = [];
   const seen = new Set<number>();
   if (snap) {
+    const streamHashes = new Map(snap.streams.map((stream) => [stream.id, stream.streamHash]));
     const m = matcher();
     const groupNames = new Map(snap.groups.map((group) => [group.id, group.name]));
     const idx = m.buildIndex(snap.streams, groupNames);
@@ -96,7 +97,7 @@ async function streamsForChannels(channelIds: number[], store: Store): Promise<S
       for (const streamId of candidateIds) {
         if (seen.has(streamId)) continue;
         seen.add(streamId);
-        out.push({ streamId, channelId: channel.id });
+        out.push({ streamId, channelId: channel.id, streamHash: streamHashes.get(streamId) });
       }
     }
     return out;
@@ -106,7 +107,7 @@ async function streamsForChannels(channelIds: number[], store: Store): Promise<S
     // The same stream can sit on two channels; it is queued once.
     if (seen.has(row.streamId)) continue;
     seen.add(row.streamId);
-    out.push({ streamId: row.streamId, channelId: row.channelId });
+    out.push({ streamId: row.streamId, channelId: row.channelId, streamHash: row.streamHash });
   }
   return out;
 }
@@ -199,7 +200,11 @@ async function resolveScope(
     for (const row of rows) {
       if (seen.has(row.streamId)) continue;
       seen.add(row.streamId);
-      streams.push({ streamId: row.streamId, channelId: row.channelId });
+      streams.push({
+        streamId: row.streamId,
+        channelId: row.channelId,
+        streamHash: row.streamHash,
+      });
     }
     const channels = new Set(rows.map((row) => row.channelId)).size;
     return {

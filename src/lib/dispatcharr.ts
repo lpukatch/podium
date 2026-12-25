@@ -935,7 +935,7 @@ export class DispatcharrClient {
    * that the refresh deleted linger in the merge until the next pass prunes
    * them -- the same grace the torn-read repair already gives.
    */
-  async paged<T>(path: string): Promise<T[]> {
+  async paged<T>(path: string, onComplete?: (rows: T[]) => void): Promise<T[]> {
     const first = await this.readPages<T>(path);
     // No count means nothing to measure the read against.
     if (first.count === null) return first.rows;
@@ -957,6 +957,10 @@ export class DispatcharrClient {
     };
 
     merge(first.rows, true);
+    // A merged retry can fill the count with rows from different snapshots.
+    // Only the first, internally consistent listing is evidence of absence.
+    if (out.length === first.count && out.length === first.rows.length && seen.size === out.length)
+      onComplete?.(out);
     let count = first.count;
     for (let attempt = 1; attempt < PAGE_ATTEMPTS && out.length < count; attempt++) {
       const again = await this.readPages<T>(path);
@@ -1064,7 +1068,7 @@ export class DispatcharrClient {
     return this.mapChannel((await resp.json()) as ChannelRow);
   }
 
-  async streams(): Promise<Stream[]> {
+  async streams(onComplete?: (ids: ReadonlySet<number>) => void): Promise<Stream[]> {
     type Row = {
       id: number;
       name?: string;
@@ -1078,7 +1082,9 @@ export class DispatcharrClient {
       is_stale?: boolean;
       stream_stats?: unknown;
     };
-    const rows = await this.paged<Row>('/api/channels/streams/');
+    const rows = await this.paged<Row>('/api/channels/streams/', (complete) =>
+      onComplete?.(new Set(complete.map(({ id }) => id))),
+    );
     const out: Stream[] = [];
     for (const row of rows) {
       if (!row.url) continue;

@@ -692,16 +692,22 @@ export function ProgressView() {
                       <>Runs as soon as a pass has spare capacity and nobody is watching.</>
                     )}
                   </p>
-                  {p?.soakHolds && (
+                  {p?.soakHolds?.runnable !== undefined && (
+                    <p className="mt-1 text-xs text-[var(--color-muted)]">
+                      {n(p.soakHolds.runnable)} eligible, {n(p.soakHolds.total)} blocked at the last
+                      queue check.
+                    </p>
+                  )}
+                  {p?.soakHolds && p.soakHolds.total > 0 && (
                     <details className="mt-1 text-xs text-[var(--color-muted)]">
-                      <summary>{n(p.soakHolds.total)} waiting for programme eligibility</summary>
+                      <summary>Why these checks are blocked</summary>
                       <ul className="mt-1">
                         {p.soakHolds.requests.map(({ streamId, reason, retryAt }) => (
                           <li key={streamId}>
                             Stream #{streamId}: {reason}.{' '}
                             {retryAt !== null && retryAt > Date.now()
                               ? `Rechecked at or after ${new Date(retryAt).toLocaleString()}.`
-                              : 'Rechecked on the next pass with programme data.'}
+                              : 'Rechecked on the next eligible worker pass.'}
                           </li>
                         ))}
                       </ul>
@@ -777,6 +783,11 @@ export function ProgressView() {
                   Soak everything
                 </button>
               </>
+            )}
+            {Boolean(p?.soakHolds?.retired) && (
+              <p className="text-xs text-[var(--color-muted)]">
+                {n(p?.soakHolds?.retired ?? 0)} obsolete requests retired on the last pass.
+              </p>
             )}
           </div>
         </div>

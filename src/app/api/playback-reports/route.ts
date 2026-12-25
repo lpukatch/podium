@@ -61,7 +61,8 @@ export async function POST(request: Request) {
 
   const store = new Store(loadConfig().dbPath);
   try {
-    store.reportPlayback({ channelId, streamId, symptom });
+    const streamHash = catalogue.streams.find(({ id }) => id === streamId)?.streamHash;
+    store.reportPlayback({ channelId, streamId, symptom }, streamHash);
     return reportList(store, channelId);
   } finally {
     store.close();

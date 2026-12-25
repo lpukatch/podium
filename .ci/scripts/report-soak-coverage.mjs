@@ -142,6 +142,47 @@ try {
         counts.connectionSeconds = (counts.connection_ms ?? 0) / 1000;
       }
     }
+    const followUps = tableInfo.all('soak_follow_ups').length
+      ? {
+          // A cycle belongs to the window its original due time falls in.
+          // Later attempts update that same row, even across UTC hours.
+          attribution: 'original due time; outcomes as of through, expiry is exclusive',
+          coverage: 'Only cycles observed by the scheduler and still retained. Earlier or unobserved work is unknown.',
+          firstRetainedDueAt: db.prepare('SELECT MIN(due_at) AS at FROM soak_follow_ups').get().at,
+          due: db.prepare(`
+            SELECT work, COUNT(*) AS cycles FROM soak_follow_ups
+            WHERE due_at BETWEEN ? AND ? GROUP BY work ORDER BY work
+          `).all(since, now),
+          outcomes: db.prepare(`
+            WITH classified AS (
+              SELECT work, first_started_at, verdict,
+                CASE WHEN verdict IS NOT NULL AND finished_at < expires_at THEN 'on_time_verdict'
+                     WHEN verdict IS NOT NULL THEN 'late_verdict'
+                     WHEN superseded_at IS NOT NULL THEN 'superseded'
+                     WHEN expires_at <= ? THEN 'expired_without_verdict'
+                     ELSE 'pending' END AS outcome
+              FROM soak_follow_ups WHERE due_at BETWEEN ? AND ?
+            )
+            SELECT work, outcome, verdict, COUNT(*) AS cycles,
+                   COUNT(first_started_at) AS started
+            FROM classified GROUP BY work, outcome, verdict ORDER BY work, outcome, verdict
+          `).all(now, since, now),
+          dueToFinish: db.prepare(`
+            WITH delays AS (
+              SELECT work, verdict IS NOT NULL AS withVerdict, CASE
+                WHEN finished_at - due_at <=   60000 THEN 'le_60s'
+                WHEN finished_at - due_at <=  300000 THEN 'le_300s'
+                WHEN finished_at - due_at <=  600000 THEN 'le_600s'
+                WHEN finished_at - due_at <= 1800000 THEN 'le_1800s'
+                WHEN finished_at - due_at <= 3600000 THEN 'le_3600s'
+                ELSE 'over_3600s' END AS delay
+              FROM soak_follow_ups WHERE due_at BETWEEN ? AND ? AND finished_at IS NOT NULL
+            )
+            SELECT work, delay, withVerdict, COUNT(*) AS cycles
+            FROM delays GROUP BY work, delay, withVerdict ORDER BY work, delay, withVerdict
+          `).all(since, now),
+        }
+      : null;
     console.log(
       JSON.stringify(
         {
@@ -151,6 +192,7 @@ try {
           retainedContentEvidence,
           holdingScreens,
           baseline,
+          followUps,
           baselineWindow: hasBaseline
             ? {
                 from: new Date(firstHour * hourMs).toISOString(),

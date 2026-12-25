@@ -1,4 +1,4 @@
-import type { Channel } from './dispatcharr';
+import type { Channel, Stream } from './dispatcharr';
 import {
   AFTER_EPG_START,
   currentProgrammes,
@@ -13,6 +13,39 @@ import type { StoredSoakRequest } from './store';
 export interface SoakHold {
   reason: string;
   retryAt: number | null;
+}
+
+/** Scope of a queue entry is independent of whether the provider has a free slot. */
+export function soakInventory(
+  streams: ReadonlyMap<number, Stream>,
+  providers: ReadonlyMap<number, unknown>,
+  managed: ReadonlySet<number>,
+  completeIds?: ReadonlySet<number>,
+  fetchedSince?: number,
+) {
+  return (row: StoredSoakRequest): { reason: string; obsolete?: true } | null => {
+    if (row.startedAt !== undefined) return { reason: 'check in progress' };
+    const bulk = row.source === 'sweep' || row.source === 'now';
+    const canRetire =
+      bulk && !row.pendingReport && fetchedSince !== undefined && row.queuedAt <= fetchedSince;
+    const stream = streams.get(row.streamId);
+    if (stream?.streamHash && row.streamHash && stream.streamHash !== row.streamHash) {
+      return { reason: 'stream identity changed', ...(canRetire && { obsolete: true }) };
+    }
+    if (!stream) {
+      const removed = completeIds && completeIds.size > 0 && !completeIds.has(row.streamId);
+      return removed && canRetire
+        ? { reason: 'stream removed from inventory', obsolete: true }
+        : { reason: 'stream unavailable in catalogue' };
+    }
+    if (stream.is_stale) return { reason: 'stream is stale in catalogue' };
+    if ((bulk || row.streamHash) && (!row.streamHash || !stream.streamHash)) {
+      return { reason: 'stream identity unverified; queue the current stream again' };
+    }
+    if (bulk && !managed.has(row.streamId)) return { reason: 'outside the managed catalogue' };
+    if (!providers.has(stream.providerId)) return { reason: 'provider unavailable in catalogue' };
+    return null;
+  };
 }
 
 interface SoakContext {
