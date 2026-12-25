@@ -142,7 +142,17 @@ function windowCloseInstant(window: SoakWindow, now: Date): number {
     return pinned.getTime();
   };
   let close = atEndMin(start);
-  if (close <= start) close = atEndMin(close + DAY_MS);
+  if (close <= start) {
+    // A fall-back night gives the end minute two wall-clock occurrences and
+    // setHours resolves it to the first. When `now` sits in the repeated hour
+    // after that first occurrence -- which the open predicate calls open --
+    // the second occurrence is the current session's close, an hour after the
+    // candidate; stepping a day would size the budget to tomorrow. The offset
+    // difference rebuilds the second occurrence; equal offsets on an ordinary
+    // night leave the day step unchanged.
+    const again = close + (now.getTimezoneOffset() - new Date(close).getTimezoneOffset()) * 60_000;
+    close = again > start ? again : atEndMin(close + DAY_MS);
+  }
   if (close > start && new Date(close).getTimezoneOffset() !== now.getTimezoneOffset()) {
     for (let t = Math.ceil((start + 1) / 60_000) * 60_000; t <= close; t += 60_000) {
       if (!windowOpenAt(window, t)) return t;

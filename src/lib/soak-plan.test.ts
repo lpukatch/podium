@@ -297,6 +297,43 @@ describe('minutesLeftInWindow across DST transitions', () => {
     expect(soakWindowOpen('01:30-04:00', local(2026, 11, 1, 1, 40))).toBe(true);
   });
 
+  it('closes the second pass of a window that ends inside the repeated hour', () => {
+    // 00:30-01:30 at 01:05 EST is the second time round: the first 01:30
+    // (EDT) has already gone, so the close is the second one, 25 minutes
+    // away -- not tomorrow's. Plain wall arithmetic got this right before the
+    // transition-aware count replaced it; the close search must not lose it.
+    // Built from a UTC literal because new Date(y, m, d, h, m) resolves an
+    // ambiguous wall time to its earlier occurrence, so a constructor-built
+    // minute never reaches this pass.
+    const secondPass = new Date('2026-11-01T06:05:00Z');
+    expect(secondPass.getHours()).toBe(1);
+    expect(minutesLeftInWindow('00:30-01:30', secondPass)).toBe(25);
+    expect(minutesLeftInWindow('22:00-01:30', secondPass)).toBe(25);
+  });
+
+  it('matches the open predicate at every minute of the fall-back night, both passes', () => {
+    // The sweep above builds minutes with the local constructor, which
+    // resolves an ambiguous wall time to its earlier occurrence -- so it
+    // never visits the second pass of the repeated hour, exactly where a
+    // window ending inside that hour sizes its budget from tomorrow. UTC
+    // literals are unambiguous: after the 06:00Z jump every minute is the
+    // second pass of the wall hour it names, and whole-hour offsets keep
+    // minute boundaries aligned across both passes.
+    for (const spec of ['00:30-01:30', '22:00-01:30', '01:15-02:30']) {
+      for (let k = 0; k < 1500; k++) {
+        const now = new Date(Date.UTC(2026, 10, 1) + k * 60_000);
+        const open = soakWindowOpen(spec, now);
+        expect(open).toBe(minutesLeftInWindow(spec, now) > 0);
+        if (open) {
+          const partial = now.getSeconds() * 1_000 + now.getMilliseconds();
+          const deadline = now.getTime() + minutesLeftInWindow(spec, now) * 60_000 - partial;
+          expect(soakWindowOpen(spec, new Date(deadline))).toBe(false);
+          expect(soakWindowOpen(spec, new Date(deadline - 1))).toBe(true);
+        }
+      }
+    }
+  });
+
   it('matches the open predicate at every minute of the transition nights', () => {
     for (const [year, month, day] of [
       [2026, 3, 8],
