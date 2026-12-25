@@ -1524,8 +1524,6 @@ export class Runner {
     this.catalogueOrdersPending = false;
 
     const config = this.deps.config();
-    const providerSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
-    const providerProbeProxy = probeProxyBase(config);
 
     // Nothing to authenticate with yet. A quiet no-op beats a stack trace every
     // tick: this is the expected state between first start and someone filling
@@ -1649,6 +1647,8 @@ export class Runner {
         username: config.DISPATCHARR_USERNAME,
         password: config.DISPATCHARR_PASSWORD,
       });
+      const providerSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
+      const providerProbeProxy = probeProxyBase(config);
       await client.login();
 
       // Settle the pass with a reason. Three different things pause a run and

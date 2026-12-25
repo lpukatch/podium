@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { baseUrlProblem } from '@/lib/base-url';
 import { loadConfig } from '@/lib/config';
 import { responseErrorText } from '@/lib/error-text';
 import { providerIncidents } from '@/lib/provider-incidents';
@@ -84,13 +85,13 @@ export function GET() {
     const lastRun = store.recentRuns(1)[0] ?? null;
     const now = Date.now();
     const names = new Map(rows.map((row) => [row.providerId, row.providerName]));
-    const source = reorderChannelKey(config.DISPATCHARR_URL, undefined);
-    const incidents = providerIncidents(store.providerObservations(source, now), now).map(
-      (incident) => ({
-        ...incident,
-        providerName: names.get(incident.providerId) ?? `Provider ${incident.providerId}`,
-      }),
-    );
+    const observations = baseUrlProblem(config.DISPATCHARR_URL)
+      ? []
+      : store.providerObservations(reorderChannelKey(config.DISPATCHARR_URL, undefined), now);
+    const incidents = providerIncidents(observations, now).map((incident) => ({
+      ...incident,
+      providerName: names.get(incident.providerId) ?? `Provider ${incident.providerId}`,
+    }));
 
     return NextResponse.json({
       worker,

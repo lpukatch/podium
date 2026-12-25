@@ -29,6 +29,7 @@ export function soakInventory(
     const canRetire =
       bulk && !row.pendingReport && fetchedSince !== undefined && row.queuedAt <= fetchedSince;
     const stream = streams.get(row.streamId);
+    if (stream?.is_stale) return { reason: 'stream is stale in catalogue' };
     if (stream?.streamHash && row.streamHash && stream.streamHash !== row.streamHash) {
       return { reason: 'stream identity changed', ...(canRetire && { obsolete: true }) };
     }
@@ -38,7 +39,6 @@ export function soakInventory(
         ? { reason: 'stream removed from inventory', obsolete: true }
         : { reason: 'stream unavailable in catalogue' };
     }
-    if (stream.is_stale) return { reason: 'stream is stale in catalogue' };
     if ((bulk || row.streamHash) && (!row.streamHash || !stream.streamHash)) {
       return { reason: 'stream identity unverified; queue the current stream again' };
     }
