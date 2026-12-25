@@ -4804,6 +4804,12 @@ export class Runner {
               return { ...result, stopped: true };
             }
 
+            // The aggregate counts the same drops the ledger records: legs this
+            // soak ended as dropped, after the failed-dial and account-crowding
+            // filters above. Without it, a review comparing phase counts with
+            // the wall-clock ledger has to reconstruct drops from legs.
+            baseline.add(work, 'drops', recordedDrops);
+
             const adequate = baseline.result(work, result);
             if (adequate && work === 'event' && target?.content)
               baseline.programme(target.content, 'adequate');

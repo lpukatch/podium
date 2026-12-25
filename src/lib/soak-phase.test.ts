@@ -286,6 +286,7 @@ describe('the soak phase', () => {
         { measure: 'routine:reopens_after_drop', value: 1 },
         { measure: 'routine:failed_dials', value: 1 },
         { measure: 'routine:access_denied', value: 1 },
+        { measure: 'routine:drops', value: 1 },
         { measure: 'routine:connection_ms', value: 35_000 },
       ]),
     );
