@@ -75,11 +75,6 @@ export function parseSoakWindow(spec: string): SoakWindow | null {
   return { startMin, endMin };
 }
 
-/** Minutes past local midnight for a given instant. */
-function minutesOfDay(now: Date): number {
-  return now.getHours() * 60 + now.getMinutes();
-}
-
 /**
  * Whether the sweep may run now.
  *
@@ -90,8 +85,13 @@ function minutesOfDay(now: Date): number {
  */
 export function soakWindowOpen(spec: string, now: Date = new Date()): boolean {
   const window = parseSoakWindow(spec);
-  if (!window) return false;
-  const minute = minutesOfDay(now);
+  return window ? windowOpenAt(window, now.getTime()) : false;
+}
+
+/** Whether the sweep may run at the instant `at`. */
+function windowOpenAt(window: SoakWindow, at: number): boolean {
+  const clock = new Date(at);
+  const minute = clock.getHours() * 60 + clock.getMinutes();
   return window.startMin < window.endMin
     ? minute >= window.startMin && minute < window.endMin
     : minute >= window.startMin || minute < window.endMin;
@@ -103,18 +103,62 @@ export function soakWindowOpen(spec: string, now: Date = new Date()): boolean {
  * What bounds the queue: a pass near the end of a window must not start more
  * soaks than it can finish inside it, or the sweep runs on into the morning
  * holding connections somebody now wants.
+ *
+ * The minutes are of real time, not wall-clock time. A DST transition inside
+ * the remaining window makes the local day 23 or 25 hours, and subtracting
+ * wall minutes across it names a close the clock actually reaches an hour
+ * sooner or later. Callers that turn the count back into a deadline subtract
+ * `now`'s own partial minute (the runner does); the ceiling below makes
+ * `now + minutes * 60_000 - partial` land exactly on the close.
  */
 export function minutesLeftInWindow(spec: string, now: Date = new Date()): number {
   const window = parseSoakWindow(spec);
-  if (!window || !soakWindowOpen(spec, now)) return 0;
-  const minute = minutesOfDay(now);
-  const left =
-    window.startMin < window.endMin
-      ? window.endMin - minute
-      : minute >= window.startMin
-        ? 24 * 60 - minute + window.endMin
-        : window.endMin - minute;
-  return Math.max(0, left);
+  if (!window || !windowOpenAt(window, now.getTime())) return 0;
+  const left = (windowCloseInstant(window, now) - now.getTime()) / 60_000;
+  return Math.max(0, Math.ceil(left));
+}
+
+/**
+ * The instant the current session of the window shuts.
+ *
+ * The wall clock's own answer is today at the end minute -- or tomorrow at it,
+ * for a window that wrapped over midnight and has already passed it today.
+ * That arithmetic assumes a uniform 1440-minute local day. A DST transition
+ * inside the remaining window breaks it: on a 23-hour day the clock can jump
+ * straight over the end minute, so the window really shuts at the jump, and
+ * on a 25-hour day it runs an hour longer than the wall difference claims.
+ *
+ * The open predicate itself stays exact across both, so when the UTC offset
+ * changes between `now` and the candidate, the remaining minutes are scanned
+ * for the first instant the window is shut. Closes sit on minute boundaries
+ * -- the parser pins the end to a minute and every real-world transition
+ * lands on one -- so a minute scan cannot step over one.
+ */
+function windowCloseInstant(window: SoakWindow, now: Date): number {
+  const start = now.getTime();
+  const atEndMin = (base: number): number => {
+    const pinned = new Date(base);
+    pinned.setHours(Math.floor(window.endMin / 60), window.endMin % 60, 0, 0);
+    return pinned.getTime();
+  };
+  let close = atEndMin(start);
+  if (close <= start) {
+    // A fall-back night gives the end minute two wall-clock occurrences and
+    // setHours resolves it to the first. When `now` sits in the repeated hour
+    // after that first occurrence -- which the open predicate calls open --
+    // the second occurrence is the current session's close, an hour after the
+    // candidate; stepping a day would size the budget to tomorrow. The offset
+    // difference rebuilds the second occurrence; equal offsets on an ordinary
+    // night leave the day step unchanged.
+    const again = close + (now.getTimezoneOffset() - new Date(close).getTimezoneOffset()) * 60_000;
+    close = again > start ? again : atEndMin(close + DAY_MS);
+  }
+  if (close > start && new Date(close).getTimezoneOffset() !== now.getTimezoneOffset()) {
+    for (let t = Math.ceil((start + 1) / 60_000) * 60_000; t <= close; t += 60_000) {
+      if (!windowOpenAt(window, t)) return t;
+    }
+  }
+  return close;
 }
 
 /** One stream the sweep could spend a slot on. */
