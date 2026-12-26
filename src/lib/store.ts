@@ -4577,10 +4577,14 @@ export class Store {
            -- viewer-failure check is the exception: its length is the
            -- instrument that answers the viewer report, so a baseline run
            -- sweeping over it -- with no length, or a fast one asked for the
-           -- catalogue -- promotes the urgency without shortening the soak,
-           -- exactly as a sweep or a manual re-queue already does. A shortened
-           -- soak would resolve the report with a verdict that never watched
-           -- long enough to see the repeat.
+           -- catalogue -- promotes the urgency without shortening the soak.
+           -- The promotion rewrites the row's source to 'now', so a
+           -- diagnostic's length also rides on its pending viewer report:
+           -- keyed on the source alone, the protection would last one press.
+           -- A viewer-failure check keeps its length against a sweep or a now
+           -- press, but a manual re-queue still resets it. A shortened soak
+           -- would resolve the report with a verdict that never watched long
+           -- enough to see the repeat.
            source  = CASE WHEN excluded.source = 'now' THEN excluded.source
                           WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
                             THEN excluded.source
@@ -4598,6 +4602,13 @@ export class Store {
                           WHEN soak_requests.source = 'diagnostic'
                             THEN soak_requests.seconds
                           WHEN soak_requests.source = 'viewer_failure' AND excluded.source IN ('sweep', 'now')
+                            THEN soak_requests.seconds
+                          -- The promotion rewrote a queued diagnostic's source
+                          -- to 'now', so the stored source no longer says what
+                          -- the row is for; the pending viewer report does.
+                          WHEN EXISTS (SELECT 1 FROM playback_reports p
+                                       WHERE p.stream_id = soak_requests.stream_id
+                                         AND p.result IS NULL AND p.cancelled = 0)
                             THEN soak_requests.seconds
                           ELSE excluded.seconds END`,
         );

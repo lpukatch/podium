@@ -132,9 +132,11 @@ describe('attention findings', () => {
       store.queueSoaks([{ streamId: 2, seconds: 10 }], 'now');
       const [urgent] = store.pendingSoaks();
       // The baseline run promotes the urgency but does not shorten the
-      // queued diagnostic's instrument; the promotion still clears the
+      // queued diagnostic's instrument. The promotion clears the
       // reported-loop flag, so the row drains as an ordinary urgent job
-      // rather than reserving the serial sampler lane.
+      // and gives up the reported loop's serial sampler lane: it can run
+      // while another serial soak holds the sampler and come back
+      // sampler_busy instead of waiting its turn.
       expect(urgent).toMatchObject({ source: 'now', seconds: TARGETED_SOAK_SECONDS });
       expect(urgent?.reportedLoop).toBeUndefined();
     } finally {

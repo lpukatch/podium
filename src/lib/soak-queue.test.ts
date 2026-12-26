@@ -332,6 +332,20 @@ describe('a baseline run over a queued targeted request', () => {
     store.queueSoaks([{ streamId: 4 }], 'now');
     expect(store.pendingSoaks()).toMatchObject([{ streamId: 4, seconds: TARGETED_SOAK_SECONDS }]);
   });
+
+  it('keeps the targeted length across repeated presses', () => {
+    // The promotion rewrites the row's source to 'now', so protection keyed on
+    // the source alone would last one press -- a second press, or a sweep over
+    // the promoted row, would shorten the instrument again. The pending report
+    // is what the instrument answers and what the protection rides on.
+    store.reportPlayback({ channelId: 12, streamId: 6, symptom: 'looping' });
+    store.queueSoaks([{ streamId: 6 }], 'now');
+    store.queueSoaks([{ streamId: 6, seconds: 60 }], 'now');
+    expect(store.pendingSoaks(10, { excludeSweep: true })[0]?.seconds).toBe(TARGETED_SOAK_SECONDS);
+    store.queueSoaks([{ streamId: 6 }], 'sweep');
+    expect(store.pendingSoaks()[0]?.seconds).toBe(TARGETED_SOAK_SECONDS);
+    expect(store.pendingSoaks()[0]?.source).toBe('now');
+  });
 });
 
 describe('the queue version the heartbeat wakes on', () => {
