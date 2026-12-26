@@ -4573,7 +4573,14 @@ export class Store {
            -- more urgent source and to whichever length was asked for last.
            -- Without this, "soak everything now" would silently do nothing on
            -- the streams a nightly sweep had already queued -- which on a
-           -- settled install is most of them.
+           -- settled install is most of them. A queued diagnostic or
+           -- viewer-failure check is the exception: its length is the
+           -- instrument that answers the viewer report, so a baseline run
+           -- sweeping over it -- with no length, or a fast one asked for the
+           -- catalogue -- promotes the urgency without shortening the soak,
+           -- exactly as a sweep or a manual re-queue already does. A shortened
+           -- soak would resolve the report with a verdict that never watched
+           -- long enough to see the repeat.
            source  = CASE WHEN excluded.source = 'now' THEN excluded.source
                           WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
                             THEN excluded.source
@@ -4588,9 +4595,9 @@ export class Store {
                             THEN MAX(COALESCE(soak_requests.seconds, 0), excluded.seconds)
                           WHEN excluded.source = 'viewer_failure'
                             THEN soak_requests.seconds
-                          WHEN soak_requests.source = 'diagnostic' AND excluded.source <> 'now'
+                          WHEN soak_requests.source = 'diagnostic'
                             THEN soak_requests.seconds
-                          WHEN soak_requests.source = 'viewer_failure' AND excluded.source = 'sweep'
+                          WHEN soak_requests.source = 'viewer_failure' AND excluded.source IN ('sweep', 'now')
                             THEN soak_requests.seconds
                           ELSE excluded.seconds END`,
         );

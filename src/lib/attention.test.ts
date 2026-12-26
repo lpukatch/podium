@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type AttentionChannel, attentionFindings, groupAttentionFindings } from './attention';
+import { TARGETED_SOAK_SECONDS } from './playback-reports';
 import { Store } from './store';
 
 const channel: AttentionChannel = {
@@ -130,7 +131,11 @@ describe('attention findings', () => {
       ).toMatchObject([{ status: 'queued', occurrences: 2 }]);
       store.queueSoaks([{ streamId: 2, seconds: 10 }], 'now');
       const [urgent] = store.pendingSoaks();
-      expect(urgent).toMatchObject({ source: 'now', seconds: 10 });
+      // The baseline run promotes the urgency but does not shorten the
+      // queued diagnostic's instrument; the promotion still clears the
+      // reported-loop flag, so the row drains as an ordinary urgent job
+      // rather than reserving the serial sampler lane.
+      expect(urgent).toMatchObject({ source: 'now', seconds: TARGETED_SOAK_SECONDS });
       expect(urgent?.reportedLoop).toBeUndefined();
     } finally {
       store.close();
