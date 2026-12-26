@@ -157,8 +157,11 @@ function windowCloseInstant(window: SoakWindow, now: Date): number {
     // it lands back on the same local date -- setHours snaps to the same
     // instant, the close never moves past `now`, and the whole evening session
     // of a window like `22:00-00:15` reads as having no minutes left while the
-    // open predicate still calls it open. A day from `now` always lands on the
-    // next date, whatever the year's two odd nights do to the wall clock.
+    // open predicate still calls it open. A day from `now` lands on the next
+    // date on ordinary days and the 25-hour one. The 23-hour one overcorrects:
+    // the hour it lost carries the step a date further, pinning the close a
+    // day late -- the minute scan below walks the pin back to the first
+    // instant the window is actually shut.
     const again = close + (now.getTimezoneOffset() - new Date(close).getTimezoneOffset()) * 60_000;
     close = again > start ? again : atEndMin(start + DAY_MS);
   }

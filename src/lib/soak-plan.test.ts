@@ -312,9 +312,10 @@ describe('minutesLeftInWindow across DST transitions', () => {
   });
 
   it('keeps counting across the fall-back night when the end minute sits just past midnight', () => {
-    // 22:00-00:15 at 22:05 EST on 2026-11-01: both of that day's wall
-    // occurrences of 00:15 (00:15 EDT, 00:15 EST) are already hours gone, so
-    // the close is tomorrow's. Stepping a day from the first occurrence did
+    // 22:00-00:15 at 22:05 EST on 2026-11-01: the day's only occurrence of
+    // 00:15 (00:15 EDT -- the fall-back repeat covers 01:00-01:59, so 00:15
+    // never happens twice) is hours gone, so the close is tomorrow's. Stepping
+    // a day from the first occurrence did
     // not get there: 24 hours after 00:15 EDT is 23:15 EST, still November 1,
     // so setHours snapped to the same instant and the close never moved past
     // now -- the whole evening session read as having no minutes left while
@@ -325,6 +326,34 @@ describe('minutesLeftInWindow across DST transitions', () => {
     expect(minutesLeftInWindow('22:00-00:15', local(2026, 11, 1, 22, 5))).toBe(130);
     expect(minutesLeftInWindow('23:45-00:15', local(2026, 11, 1, 23, 50))).toBe(25);
     expect(minutesLeftInWindow('20:00-00:59', local(2026, 11, 1, 23, 0))).toBe(119);
+  });
+
+  it('keeps counting across the spring-forward eve where the day step lands a date late', () => {
+    // A 23-hour day overcorrects the step the 25-hour one needed: at 23:00
+    // EST on March 7 the lost hour carries `now + 24h` onto March 9, so the
+    // pin lands on 00:15 EDT March 9 -- a full day past the true close of
+    // 00:15 EST March 8. The minute scan walks the pin back, so the session
+    // still ends exactly at 00:15. After the jump the evening is EDT, the
+    // step lands on the next date's 00:15 exactly, and no scan is needed.
+    // Built from UTC literals: the eve minutes sit on the unambiguous side
+    // of the jump.
+    const eve = new Date('2026-03-08T04:00:00Z'); // March 7, 23:00 EST
+    expect(minutesLeftInWindow('22:00-00:15', eve)).toBe(75);
+    expect(minutesLeftInWindow('23:45-00:15', new Date('2026-03-08T04:50:00Z'))).toBe(25);
+    expect(minutesLeftInWindow('20:00-00:59', new Date('2026-03-08T03:05:00Z'))).toBe(174);
+    expect(minutesLeftInWindow('22:00-00:15', local(2026, 3, 8, 22, 5))).toBe(130);
+    for (const [spec, iso] of [
+      ['22:00-00:15', '2026-03-08T04:00:00Z'],
+      ['23:45-00:15', '2026-03-08T04:50:00Z'],
+      ['20:00-00:59', '2026-03-08T03:05:00Z'],
+      ['22:00-00:15', '2026-03-09T02:05:00Z'],
+    ] as const) {
+      const now = new Date(iso);
+      const partial = now.getSeconds() * 1_000 + now.getMilliseconds();
+      const deadline = now.getTime() + minutesLeftInWindow(spec, now) * 60_000 - partial;
+      expect(soakWindowOpen(spec, new Date(deadline))).toBe(false);
+      expect(soakWindowOpen(spec, new Date(deadline - 1))).toBe(true);
+    }
   });
 
   it('matches the open predicate at every minute of the fall-back night, both passes', () => {
