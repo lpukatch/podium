@@ -4563,29 +4563,31 @@ export class Store {
           ON CONFLICT(stream_id) DO UPDATE SET
            stream_hash = COALESCE(soak_requests.stream_hash, excluded.stream_hash),
            channel_id = CASE
-             WHEN excluded.source = 'now' THEN excluded.channel_id
+             WHEN excluded.source = 'now' AND soak_requests.source <> 'diagnostic'
+               THEN excluded.channel_id
              WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
                THEN excluded.channel_id
              WHEN excluded.source = 'manual' AND soak_requests.source IN ('manual', 'viewer_failure', 'sweep')
                THEN excluded.channel_id
              ELSE soak_requests.channel_id END,
-           -- A stream already waiting keeps its place, but is promoted to the
-           -- more urgent source and to whichever length was asked for last.
-           -- Without this, "soak everything now" would silently do nothing on
-           -- the streams a nightly sweep had already queued -- which on a
-           -- settled install is most of them. A queued diagnostic or
-           -- viewer-failure check is the exception: its length is the
-           -- instrument that answers the viewer report, so a baseline run
-           -- sweeping over it -- with no length, or a fast one asked for the
-           -- catalogue -- promotes the urgency without shortening the soak.
-           -- The promotion rewrites the row's source to 'now', so a
-           -- diagnostic's length also rides on its pending viewer report:
-           -- keyed on the source alone, the protection would last one press.
-           -- A viewer-failure check keeps its length against a sweep or a now
-           -- press, but a manual re-queue still resets it. A shortened soak
-           -- would resolve the report with a verdict that never watched long
-           -- enough to see the repeat.
-           source  = CASE WHEN excluded.source = 'now' THEN excluded.source
+            -- A stream already waiting keeps its place, but is promoted to the
+            -- more urgent source and to whichever length was asked for last.
+            -- Without this, "soak everything now" would silently do nothing on
+            -- the streams a nightly sweep had already queued -- which on a
+            -- settled install is most of them. A queued diagnostic is the
+            -- exception and is left exactly as it is: promoting it to 'now'
+            -- would clear reported_loop, and with it the reported loop's
+            -- serial sampler lane, so a press over a stream whose serial soak
+            -- holds the sampler could run the check with no video sampled and
+            -- still spend the row -- closing the viewer's report with a
+            -- verdict that never watched long enough to see the repeat. Left
+            -- a diagnostic it still sorts ahead of every 'now' row and drains
+            -- whatever the window, so the press still moves it up. A
+            -- viewer-failure check is still promoted -- 'now' is the only way
+            -- it drains outside the window -- but keeps its length against a
+            -- sweep or a now press; a manual re-queue still resets it.
+            source  = CASE WHEN excluded.source = 'now' AND soak_requests.source <> 'diagnostic'
+                             THEN excluded.source
                           WHEN excluded.source = 'diagnostic' AND soak_requests.source <> 'now'
                             THEN excluded.source
                           WHEN excluded.source = 'viewer_failure' AND soak_requests.source = 'sweep'
@@ -4603,9 +4605,10 @@ export class Store {
                             THEN soak_requests.seconds
                           WHEN soak_requests.source = 'viewer_failure' AND excluded.source IN ('sweep', 'now')
                             THEN soak_requests.seconds
-                          -- The promotion rewrote a queued diagnostic's source
-                          -- to 'now', so the stored source no longer says what
-                          -- the row is for; the pending viewer report does.
+                          -- A promotion rewrites the source, so a row that has
+                          -- been pressed now no longer says what it answers;
+                          -- the stream's pending viewer report does, and any
+                          -- re-queue of such a row keeps the length.
                           WHEN EXISTS (SELECT 1 FROM playback_reports p
                                        WHERE p.stream_id = soak_requests.stream_id
                                          AND p.result IS NULL AND p.cancelled = 0)

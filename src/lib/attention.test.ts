@@ -130,15 +130,17 @@ describe('attention findings', () => {
         store.playbackReports(1).filter(({ symptom }) => symptom === 'content_recheck'),
       ).toMatchObject([{ status: 'queued', occurrences: 2 }]);
       store.queueSoaks([{ streamId: 2, seconds: 10 }], 'now');
-      const [urgent] = store.pendingSoaks();
-      // The baseline run promotes the urgency but does not shorten the
-      // queued diagnostic's instrument. The promotion clears the
-      // reported-loop flag, so the row drains as an ordinary urgent job
-      // and gives up the reported loop's serial sampler lane: it can run
-      // while another serial soak holds the sampler and come back
-      // sampler_busy instead of waiting its turn.
-      expect(urgent).toMatchObject({ source: 'now', seconds: TARGETED_SOAK_SECONDS });
-      expect(urgent?.reportedLoop).toBeUndefined();
+      const [queued] = store.pendingSoaks();
+      // The press does not promote a queued diagnostic: the row keeps its
+      // source, its four-minute instrument, and the reported loop's serial
+      // sampler lane. Promoting it to 'now' would let it run while another
+      // serial soak holds the sampler, come back without any video sampled,
+      // and still spend the row -- closing the report it exists to answer.
+      expect(queued).toMatchObject({
+        source: 'diagnostic',
+        seconds: TARGETED_SOAK_SECONDS,
+        reportedLoop: true,
+      });
     } finally {
       store.close();
     }
