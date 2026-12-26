@@ -311,6 +311,51 @@ describe('minutesLeftInWindow across DST transitions', () => {
     expect(minutesLeftInWindow('22:00-01:30', secondPass)).toBe(25);
   });
 
+  it('keeps counting across the fall-back night when the end minute sits just past midnight', () => {
+    // 22:00-00:15 at 22:05 EST on 2026-11-01: the day's only occurrence of
+    // 00:15 (00:15 EDT -- the fall-back repeat covers 01:00-01:59, so 00:15
+    // never happens twice) is hours gone, so the close is tomorrow's. Stepping
+    // a day from the first occurrence did
+    // not get there: 24 hours after 00:15 EDT is 23:15 EST, still November 1,
+    // so setHours snapped to the same instant and the close never moved past
+    // now -- the whole evening session read as having no minutes left while
+    // the open predicate still admitted the sweep, and the runner sized a
+    // negative budget from it. Soaking silently stopped for the night's
+    // entire window on every install whose window ends in the first hour
+    // after midnight.
+    expect(minutesLeftInWindow('22:00-00:15', local(2026, 11, 1, 22, 5))).toBe(130);
+    expect(minutesLeftInWindow('23:45-00:15', local(2026, 11, 1, 23, 50))).toBe(25);
+    expect(minutesLeftInWindow('20:00-00:59', local(2026, 11, 1, 23, 0))).toBe(119);
+  });
+
+  it('keeps counting across the spring-forward eve where the day step lands a date late', () => {
+    // A 23-hour day overcorrects the step the 25-hour one needed: at 23:00
+    // EST on March 7 the lost hour carries `now + 24h` onto March 9, so the
+    // pin lands on 00:15 EDT March 9 -- a full day past the true close of
+    // 00:15 EST March 8. The minute scan walks the pin back, so the session
+    // still ends exactly at 00:15. After the jump the evening is EDT, the
+    // step lands on the next date's 00:15 exactly, and no scan is needed.
+    // Built from UTC literals: the eve minutes sit on the unambiguous side
+    // of the jump.
+    const eve = new Date('2026-03-08T04:00:00Z'); // March 7, 23:00 EST
+    expect(minutesLeftInWindow('22:00-00:15', eve)).toBe(75);
+    expect(minutesLeftInWindow('23:45-00:15', new Date('2026-03-08T04:50:00Z'))).toBe(25);
+    expect(minutesLeftInWindow('20:00-00:59', new Date('2026-03-08T03:05:00Z'))).toBe(174);
+    expect(minutesLeftInWindow('22:00-00:15', local(2026, 3, 8, 22, 5))).toBe(130);
+    for (const [spec, iso] of [
+      ['22:00-00:15', '2026-03-08T04:00:00Z'],
+      ['23:45-00:15', '2026-03-08T04:50:00Z'],
+      ['20:00-00:59', '2026-03-08T03:05:00Z'],
+      ['22:00-00:15', '2026-03-09T02:05:00Z'],
+    ] as const) {
+      const now = new Date(iso);
+      const partial = now.getSeconds() * 1_000 + now.getMilliseconds();
+      const deadline = now.getTime() + minutesLeftInWindow(spec, now) * 60_000 - partial;
+      expect(soakWindowOpen(spec, new Date(deadline))).toBe(false);
+      expect(soakWindowOpen(spec, new Date(deadline - 1))).toBe(true);
+    }
+  });
+
   it('matches the open predicate at every minute of the fall-back night, both passes', () => {
     // The sweep above builds minutes with the local constructor, which
     // resolves an ambiguous wall time to its earlier occurrence -- so it
@@ -319,8 +364,15 @@ describe('minutesLeftInWindow across DST transitions', () => {
     // literals are unambiguous: after the 06:00Z jump every minute is the
     // second pass of the wall hour it names, and whole-hour offsets keep
     // minute boundaries aligned across both passes.
-    for (const spec of ['00:30-01:30', '22:00-01:30', '01:15-02:30']) {
-      for (let k = 0; k < 1500; k++) {
+    //
+    // The last two windows end just past midnight, and their evening session
+    // runs 03:00Z-05:59Z on November 2 -- past the 1,500-minute mark this
+    // sweep stopped at, which is why the night's dead window went unseen.
+    // 1,860 minutes reaches 07:00Z, covering the evening session of every
+    // window here plus the next morning's.
+    const specs = ['00:30-01:30', '22:00-01:30', '01:15-02:30', '22:00-00:15', '23:00-00:59'];
+    for (const spec of specs) {
+      for (let k = 0; k < 1860; k++) {
         const now = new Date(Date.UTC(2026, 10, 1) + k * 60_000);
         const open = soakWindowOpen(spec, now);
         expect(open).toBe(minutesLeftInWindow(spec, now) > 0);
