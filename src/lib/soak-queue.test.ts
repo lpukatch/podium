@@ -4,8 +4,18 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Stream } from './dispatcharr';
+import type { SoakResult } from './probe';
 import { soakInventory } from './soak-eligibility';
 import { Store } from './store';
+
+const done: SoakResult = {
+  legs: [],
+  heldMs: 1_000,
+  drops: 0,
+  failedDials: 0,
+  unreachable: false,
+  stopped: false,
+};
 
 describe('the soak queue', () => {
   let store: Store;
@@ -184,6 +194,34 @@ describe('the soak queue', () => {
     expect(store.reportPlayback(report)).toBe(known);
     expect(store.pendingSoaks()).toMatchObject([
       { streamId: 20, source: 'diagnostic', seconds: 240 },
+    ]);
+  });
+
+  it('spends a request whose identity was back-filled while its soak ran', () => {
+    // A row queued before identities were saved carries no hash. While its
+    // soak is in flight, a re-queue back-fills the hash (COALESCE fills the
+    // empty one). The finished soak must still spend that row: it soaked the
+    // stream it planned against, and leaving the row queued would soak the
+    // same stream a second time on a later pass.
+    store.queueSoaks([{ streamId: 30 }], 'sweep');
+    const request = store.pendingSoaks().find((row) => row.streamId === 30)!;
+    expect(store.markSoakRunning(request, true)).toBe(true);
+    store.queueSoaks([{ streamId: 30, streamHash: 'identified' }], 'sweep');
+    expect(store.pendingSoaks()[0]).toMatchObject({ streamId: 30, streamHash: 'identified' });
+    store.finishSoak(30, done, request);
+    expect(store.pendingSoaks()).toEqual([]);
+  });
+
+  it('does not spend a request promoted while its soak ran', () => {
+    // A promotion mid-soak (a viewer report, a baseline run) is a separate,
+    // more specific request: the in-flight soak spends only the row it read.
+    store.queueSoaks([{ streamId: 31 }], 'sweep');
+    const request = store.pendingSoaks().find((row) => row.streamId === 31)!;
+    expect(store.markSoakRunning(request, true)).toBe(true);
+    store.queueSoaks([{ streamId: 31, streamHash: 'identified' }], 'viewer_failure');
+    store.finishSoak(31, done, request);
+    expect(store.pendingSoaks()).toMatchObject([
+      { streamId: 31, source: 'viewer_failure', streamHash: 'identified' },
     ]);
   });
 
