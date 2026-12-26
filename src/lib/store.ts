@@ -5429,7 +5429,7 @@ export class Store {
       .transaction(() => {
         this.saveSoakResult(streamId, result, streamHash, contentScope, contentSource, followUp);
         if (!request) return;
-        const spent = this.sql(
+        let spent = this.sql(
           `DELETE FROM soak_requests
           WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?
             AND stream_hash IS ?`,
@@ -5441,6 +5441,21 @@ export class Store {
           request.channelId,
           request.streamHash ?? null,
         );
+        // A row with no saved identity can have its hash back-filled while its
+        // soak runs: queueSoaks' upsert fills an empty stream_hash from the
+        // catalogue or a re-queue, keeping the same row and queued_at. The
+        // hash-keyed delete above then matches nothing, and the request would
+        // sit in the queue to soak a stream this pass just soaked. It is still
+        // the row the pass planned -- only the empty identity was filled -- so
+        // fall back to the same keys without the hash, requiring one to have
+        // appeared. (COALESCE only ever fills; a recorded hash cannot change.)
+        if (!spent.changes && request.streamHash === undefined) {
+          spent = this.sql(
+            `DELETE FROM soak_requests
+            WHERE stream_id = ? AND queued_at = ? AND source = ? AND seconds IS ? AND channel_id IS ?
+              AND stream_hash IS NOT NULL`,
+          ).run(streamId, request.queuedAt, request.source, request.seconds, request.channelId);
+        }
         if (!spent.changes) return;
         const summary = this.soakResults([streamId]).get(streamId)!;
         // Resolve reference matches live so disable/delete also removes them from view.
