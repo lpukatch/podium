@@ -19,7 +19,7 @@ import { FIELD_KEYS, resolveEnv } from './settings';
 
 export const BACKUP_VERSION = 1;
 
-export const backupBundleSchema = z.object({
+const backupBundleSchema = z.object({
   kind: z.literal('podium-backup'),
   version: z.literal(BACKUP_VERSION),
   createdAt: z.number().int().nonnegative(),

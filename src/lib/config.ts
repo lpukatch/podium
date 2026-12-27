@@ -22,7 +22,7 @@ const bool = (fallback: boolean): z.ZodType<boolean> =>
     return ['1', 'true', 'yes', 'on'].includes(String(raw).trim().toLowerCase());
   }, z.boolean());
 
-export const configSchema = z.object({
+const configSchema = z.object({
   DISPATCHARR_URL: z.string().default('http://dispatcharr:9191'),
   DISPATCHARR_API_KEY: z.string().default(''),
   DISPATCHARR_USERNAME: z.string().default(''),

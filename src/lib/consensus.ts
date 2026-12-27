@@ -12,7 +12,7 @@
 import { type ChildProcess, spawn } from 'child_process';
 import { protocolArgs, rejectUrl, trackChild, userAgentArgs } from './probe';
 
-export interface FrameFeature {
+interface FrameFeature {
   /** Root-mean-square energy of the frame. */
   rms: number;
   /** Zero-crossing rate (frequency / spectral density indicator). */
@@ -70,11 +70,11 @@ export const SAMPLE_RATE = 8000;
 /** Frame size in samples: 800 samples = 100 ms. */
 export const FRAME_SIZE = 800;
 /** Hop size in samples: 400 samples = 50 ms (50% overlap). */
-export const HOP_SIZE = 400;
+const HOP_SIZE = 400;
 /** Minimum similarity score to consider two streams carrying the same broadcast. */
-export const MATCH_THRESHOLD = 0.65;
+const MATCH_THRESHOLD = 0.65;
 /** Similarity ceiling below which a stream is classified as a divergent outlier. */
-export const OUTLIER_THRESHOLD = 0.4;
+const OUTLIER_THRESHOLD = 0.4;
 
 /**
  * Compute an acoustic energy & spectral feature fingerprint from raw 16-bit PCM.
@@ -503,10 +503,7 @@ export interface ExtractAudioOptions {
   ffmpegPath?: string;
 }
 
-export async function extractAudioPcm(
-  url: string,
-  options: ExtractAudioOptions = {},
-): Promise<Buffer> {
+async function extractAudioPcm(url: string, options: ExtractAudioOptions = {}): Promise<Buffer> {
   const seconds = options.seconds ?? 8;
   const timeoutMs = options.timeoutMs ?? 12000;
   const ffmpegPath = options.ffmpegPath ?? 'ffmpeg';

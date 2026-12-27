@@ -67,7 +67,7 @@ process.on('exit', () => {
   }
 });
 
-export interface AudioTrack {
+interface AudioTrack {
   index?: number;
   language?: string;
   codec: string;
@@ -880,7 +880,7 @@ export function deadDetail(error: string): string {
  * Two seconds rather than one because refusals are not instant. An early exit
  * above this floor still needs evidence of media progress to count as a drop.
  */
-export const SOAK_DIAL_FLOOR_MS = 2_000;
+const SOAK_DIAL_FLOOR_MS = 2_000;
 
 /**
  * How long to wait before each reconnect after a connection ends, in turn.
@@ -891,9 +891,9 @@ export const SOAK_DIAL_FLOOR_MS = 2_000;
  * failure into four. Waiting lets a cooldown pass, and the last entry repeats
  * for any further retries. The wait comes out of the soak's own budget.
  */
-export const SOAK_BACKOFF_MS = [2_000, 5_000, 15_000];
+const SOAK_BACKOFF_MS = [2_000, 5_000, 15_000];
 
-export interface SoakLeg {
+interface SoakLeg {
   /** When the connection was opened, on the soak's clock. */
   startedAt: number;
   /** Wall time of the attempt, in milliseconds. */

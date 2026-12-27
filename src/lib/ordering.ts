@@ -14,10 +14,8 @@ import type { FailoverConfig } from './provider-failover';
 import type { MaxResolution, MinResolution } from './resolution';
 import { DEFAULT_WEIGHTS, type RankStrategy, type Weights } from './scoring';
 
-export type { OrderingMode } from './scoring';
-
 /** The subset of `Weights` an operator is allowed to override from the rules file. */
-export type WeightOverrides = Partial<Weights>;
+type WeightOverrides = Partial<Weights>;
 
 /** Parsed (but not yet resolved) ordering configuration from the rules file. */
 export interface OrderingConfig {

@@ -1,4 +1,4 @@
-export type ProviderRoute = 'direct_probe' | 'proxy_probe' | 'direct_soak' | 'proxy_soak';
+type ProviderRoute = 'direct_probe' | 'proxy_probe' | 'direct_soak' | 'proxy_soak';
 export type ProviderOutcome =
   'playable' | 'access_denied' | 'not_found' | 'rate_limited' | 'transport' | 'no_media';
 

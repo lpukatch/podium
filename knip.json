@@ -1,0 +1,6 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "entry": ["src/scripts/*.ts", ".ci/scripts/benchmark-soak-video.mjs"],
+  "ignoreBinaries": ["ffmpeg", "ffprobe"],
+  "ignoreUnresolved": ["./server.js"]
+}

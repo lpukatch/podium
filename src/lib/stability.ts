@@ -116,10 +116,10 @@ export interface SessionSample {
  *   - `retune`, `gone`, `drain` -- the watching stopped, for reasons that say
  *     nothing about the feed. See the note on evidence at the top of the file.
  */
-export type LegEnd = 'failover' | 'dropped' | 'retune' | 'gone' | 'drain';
+type LegEnd = 'failover' | 'dropped' | 'retune' | 'gone' | 'drain';
 
 /** The endings that count against a stream. */
-export const BREAKING_ENDS: readonly LegEnd[] = ['failover', 'dropped'];
+const BREAKING_ENDS: readonly LegEnd[] = ['failover', 'dropped'];
 
 /**
  * A continuous span in which one stream served one channel session.

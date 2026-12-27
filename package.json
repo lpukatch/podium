@@ -28,7 +28,8 @@
     "docker:build": "docker build -t podium .",
     "docker:run": "docker run -p 3456:3456 -v ./data:/app/data podium",
     "build:worker": "esbuild src/entry.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/entry.cjs --external:better-sqlite3 --external:./server.js --define:__PODIUM_VERSION__=\\\"${PODIUM_BUILD_VERSION:-$npm_package_version}\\\"",
-    "worker:prod": "node dist/entry.cjs"
+    "worker:prod": "node dist/entry.cjs",
+    "knip": "knip"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.1",
@@ -47,7 +48,9 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitest/coverage-v8": "^5.0.0",
+    "esbuild": "^0.28.1",
     "jsdom": "^31.2.0",
+    "knip": "^6.59.0",
     "postcss": "^8.5.22",
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.1",

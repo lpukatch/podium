@@ -53,7 +53,7 @@ export interface SimulationSide {
   content?: ContentOrderDecision;
 }
 
-export interface SimulationChannel {
+interface SimulationChannel {
   id: number;
   name: string;
   groupName: string;
