@@ -4943,7 +4943,16 @@ export class Runner {
                 // soak's sampler and an ordinary leg that lost the sampler to
                 // a concurrent soak; sampler_reserved covers a row planned
                 // while a serial lane held it. Either way the row stays
-                // queued to run again once it can have the sampler.
+                // queued to run again once it can have the sampler. The same
+                // holds when the sampler was never configured at all -- no
+                // cached verdict to set it up from: a stream that still
+                // served media would close the viewer's complaint on audio
+                // alone. Served media is what separates that from the dead
+                // address, whose failed dial is an honest answer and still
+                // spends.
+                const servedMedia =
+                  (result.diagnostics?.audio?.observedSeconds ?? 0) > 0 ||
+                  (result.diagnostics?.progress?.observedMs ?? 0) > 0;
                 store.finishSoak(
                   job.streamId,
                   {
@@ -4957,7 +4966,8 @@ export class Runner {
                   },
                   (request?.reportedLoop || request?.pendingReport) &&
                     (result.diagnostics?.videoCoverage?.reason === 'sampler_busy' ||
-                      result.diagnostics?.videoCoverage?.reason === 'sampler_reserved')
+                      result.diagnostics?.videoCoverage?.reason === 'sampler_reserved' ||
+                      (!knownVideo && servedMedia))
                     ? undefined
                     : request,
                   stream?.streamHash,

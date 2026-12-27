@@ -1059,6 +1059,147 @@ describe('the soak phase', () => {
     }
   });
 
+  it('holds a reported check whose stream had no known video but still served media', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [{ id: 1, name: 'Main', channel_group_id: 1, streams: [101, 102] }],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+    try {
+      const probed = {
+        alive: true,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        bitrateKbps: 5000,
+        videoCodec: 'h264',
+        audioCodec: 'aac',
+        pixelFormat: 'yuv420p',
+        audioChannels: 2,
+        channelLayout: 'stereo',
+        audioBitrateKbps: 128,
+        audioSampleRate: 48_000,
+        elapsedMs: 100,
+        error: '',
+      } as ProbeResult;
+      // Both streams carry a dead verdict: the cache is what the drain trusts,
+      // so neither diagnostic can configure the video sampler. A stale dead
+      // verdict over a stream that actually plays is the gap a probe backlog
+      // or an expired cache leaves while a viewer's report is still pending.
+      const dead = { ...probed, alive: false, error: 'connection refused' } as ProbeResult;
+      store.put(101, 'h101', dead);
+      store.put(102, 'h102', dead);
+      store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'looping' });
+      expect(store.pendingSoaks()).toMatchObject([
+        { streamId: 101, source: 'diagnostic', reportedLoop: true },
+      ]);
+
+      const dial = vi.fn(async (url: string, options: SoakOptions) => {
+        if (url.endsWith('/102.ts')) {
+          // The dead verdict is right this time: the dial never connects.
+          return {
+            legs: [
+              {
+                startedAt: Date.now(),
+                heldMs: 0,
+                dropped: false,
+                failedDial: true,
+                error: 'refused',
+              },
+            ],
+            heldMs: 0,
+            drops: 0,
+            failedDials: 1,
+            unreachable: true,
+            stopped: false,
+          } satisfies SoakResult;
+        }
+        // The stream is alive after all: audio serves for the whole soak, but
+        // nothing could sample its video.
+        return {
+          ...clean((options.seconds ?? 0) * 1000),
+          diagnostics: {
+            audio: { kind: 'audible', track: 0, observedSeconds: 30, longestQuietSeconds: 0 },
+          },
+        } satisfies SoakResult;
+      });
+      script.run = dial;
+      await runner({
+        PODIUM_SOAK_COOLDOWN_MS: '0',
+        PODIUM_LANE_STAGGER_MS: '0',
+        PODIUM_DEAD_TTL_MS: String(365 * 24 * 3_600_000),
+      }).runOnce();
+
+      // The soak served media without ever sampling a frame of video, so the
+      // row stays queued and the report stays open rather than being dismissed
+      // on audio alone.
+      expect(dial).toHaveBeenCalledWith(
+        'http://provider.example/live/101.ts',
+        expect.objectContaining({ sampleVideo: false }),
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        result: undefined,
+      });
+      expect(store.pendingSoaks().map(({ streamId, source }) => ({ streamId, source }))).toEqual([
+        { streamId: 101, source: 'diagnostic' },
+      ]);
+
+      // Once a verdict establishes video, the held diagnostic answers for
+      // real: it samples, it spends, and the report resolves.
+      store.put(101, 'h101', probed);
+      await runner({
+        PODIUM_SOAK_COOLDOWN_MS: '0',
+        PODIUM_LANE_STAGGER_MS: '0',
+        PODIUM_DEAD_TTL_MS: String(365 * 24 * 3_600_000),
+      }).runOnce();
+      expect(dial).toHaveBeenLastCalledWith(
+        'http://provider.example/live/101.ts',
+        expect.objectContaining({ sampleVideo: probed }),
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+
+      // The dead verdict being right is different: a stream that serves
+      // nothing has said what it had to say, so that row spends and the
+      // viewer hears that the stream is unreachable.
+      store.reportPlayback({ channelId: 1, streamId: 102, symptom: 'looping' });
+      dial.mockClear();
+      await runner({
+        PODIUM_SOAK_COOLDOWN_MS: '0',
+        PODIUM_LANE_STAGGER_MS: '0',
+        PODIUM_DEAD_TTL_MS: String(365 * 24 * 3_600_000),
+      }).runOnce();
+      expect(dial).toHaveBeenCalledWith(
+        'http://provider.example/live/102.ts',
+        expect.objectContaining({ sampleVideo: false }),
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 102)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+    } finally {
+      globalThis.fetch = originalStub;
+    }
+  });
+
   it.each([
     {
       scenario: 'a demoted stream in fourth position',
