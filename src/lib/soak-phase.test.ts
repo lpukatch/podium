@@ -1251,17 +1251,20 @@ describe('the soak phase', () => {
         { streamId: 101, source: 'diagnostic', reportedLoop: true },
       ]);
 
-      const dial = vi.fn(async (_url: string, options: SoakOptions) => ({
-        ...clean((options.seconds ?? 0) * 1000),
-        diagnostics: {
-          audio: {
-            kind: 'audible',
-            track: 0,
-            observedSeconds: options.seconds ?? 0,
-            longestQuietSeconds: 0,
-          },
-        },
-      }) satisfies SoakResult);
+      const dial = vi.fn(
+        async (_url: string, options: SoakOptions) =>
+          ({
+            ...clean((options.seconds ?? 0) * 1000),
+            diagnostics: {
+              audio: {
+                kind: 'audible',
+                track: 0,
+                observedSeconds: options.seconds ?? 0,
+                longestQuietSeconds: 0,
+              },
+            },
+          }) satisfies SoakResult,
+      );
       script.run = dial;
       await runner({
         PODIUM_SOAK_COOLDOWN_MS: '0',
