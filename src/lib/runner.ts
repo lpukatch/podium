@@ -4951,12 +4951,27 @@ export class Runner {
                 // open question. An audio-only verdict has answered it: video
                 // will never be sampled on that stream, the audio soak is its
                 // complete evidence, and holding would re-soak the row every
-                // pass forever on the serial lane. Served media is what
-                // separates an open question from the dead address, whose
-                // failed dial is an honest answer and still spends.
+                // pass forever on the serial lane. A parsed dead verdict
+                // answers it the same way on an unclassified channel, whose
+                // probes can never carry the audio-only flag. Served media is
+                // what separates an open question from the dead address,
+                // whose failed dial is an honest answer and still spends.
                 const servedMedia =
                   (result.diagnostics?.audio?.observedSeconds ?? 0) > 0 ||
                   (result.diagnostics?.progress?.observedMs ?? 0) > 0;
+                // An unclassified channel can never carry an audio-only
+                // verdict: the flag is the assumption a probe ran under, and a
+                // video-less stream probed video-strict parses as plain dead.
+                // A parsed dead verdict says so -- ffprobe ran to completion,
+                // looked for video, and found none -- the same answer an
+                // audio-only verdict carries, so it ends the hold too. A dead
+                // verdict with an error is a probe that never spoke (refused,
+                // timed out) and leaves the question open.
+                const probeFoundNoVideo =
+                  verdict !== undefined &&
+                  !verdict.alive &&
+                  verdict.result.error === '' &&
+                  Boolean(verdict.result.audioCodec);
                 store.finishSoak(
                   job.streamId,
                   {
@@ -4971,7 +4986,7 @@ export class Runner {
                   (request?.reportedLoop || request?.pendingReport) &&
                     (result.diagnostics?.videoCoverage?.reason === 'sampler_busy' ||
                       result.diagnostics?.videoCoverage?.reason === 'sampler_reserved' ||
-                      (!knownVideo && servedMedia && !verdict?.audioOnly))
+                      (!knownVideo && servedMedia && !verdict?.audioOnly && !probeFoundNoVideo))
                     ? undefined
                     : request,
                   stream?.streamHash,

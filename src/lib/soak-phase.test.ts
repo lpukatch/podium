@@ -1288,6 +1288,98 @@ describe('the soak phase', () => {
     }
   });
 
+  it('spends a reported check whose video-strict probe already parsed the stream as video-less', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        // No audio_only toggle: the group is unclassified, so no probe here
+        // can ever write an audio-only verdict. A video-strict probe of a
+        // video-less stream instead parses dead -- ffprobe ran to completion,
+        // looked for video, and found none -- and that parse is the cache's
+        // only "no video here" answer on such a channel.
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [{ id: 1, name: 'Main', channel_group_id: 1, streams: [101] }],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+    try {
+      // The parse succeeded (no error) and found audio without video: the
+      // exact shape a video-strict ffprobe returns for a video-less stream.
+      // Unlike the audio-only verdict, this dead verdict carries no
+      // assumption flag -- but it has answered the video question all the
+      // same, so the hold must not sit on it forever.
+      const parsedVideoLess = {
+        alive: false,
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrateKbps: 128,
+        videoCodec: '',
+        audioCodec: 'aac',
+        pixelFormat: '',
+        audioChannels: 2,
+        channelLayout: 'stereo',
+        audioBitrateKbps: 128,
+        audioSampleRate: 48_000,
+        elapsedMs: 100,
+        error: '',
+      } as ProbeResult;
+      store.put(101, 'h101', parsedVideoLess);
+      store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'looping' });
+      expect(store.pendingSoaks()).toMatchObject([
+        { streamId: 101, source: 'diagnostic', reportedLoop: true },
+      ]);
+
+      const dial = vi.fn(
+        async (_url: string, options: SoakOptions) =>
+          ({
+            ...clean((options.seconds ?? 0) * 1000),
+            diagnostics: {
+              audio: {
+                kind: 'audible',
+                track: 0,
+                observedSeconds: options.seconds ?? 0,
+                longestQuietSeconds: 0,
+              },
+            },
+          }) satisfies SoakResult,
+      );
+      script.run = dial;
+      await runner({
+        PODIUM_SOAK_COOLDOWN_MS: '0',
+        PODIUM_LANE_STAGGER_MS: '0',
+        PODIUM_DEAD_TTL_MS: String(365 * 24 * 3_600_000),
+      }).runOnce();
+
+      // The probe has already said the stream has no video, so the audio
+      // soak is the complete evidence here too: the row spends and the
+      // report closes rather than re-soaking every pass on the serial lane.
+      expect(dial).toHaveBeenCalledWith(
+        'http://provider.example/live/101.ts',
+        expect.objectContaining({ sampleVideo: false }),
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+    } finally {
+      globalThis.fetch = originalStub;
+    }
+  });
+
   it.each([
     {
       scenario: 'a demoted stream in fourth position',
