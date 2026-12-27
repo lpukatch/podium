@@ -1316,24 +1316,25 @@ describe('the soak phase', () => {
       return originalStub(input);
     }) as typeof fetch;
     try {
-      // The parse succeeded (no error) and found audio without video: the
-      // exact shape a video-strict ffprobe returns for a video-less stream.
-      // Unlike the audio-only verdict, this dead verdict carries no
-      // assumption flag -- but it has answered the video question all the
-      // same, so the hold must not sit on it forever.
+      // The video-strict parse of a video-less payload short-circuits to
+      // DEAD: alive false, every field zeroed, error left empty because
+      // ffprobe exited cleanly. That empty error is the whole distinction --
+      // a probe that crashed writes the same dead shape with an error -- and
+      // it is what the keep-condition reads to tell a completed "no video
+      // here" parse from a probe that never spoke.
       const parsedVideoLess = {
         alive: false,
         width: 0,
         height: 0,
         fps: 0,
-        bitrateKbps: 128,
+        bitrateKbps: 0,
         videoCodec: '',
-        audioCodec: 'aac',
+        audioCodec: '',
         pixelFormat: '',
-        audioChannels: 2,
-        channelLayout: 'stereo',
-        audioBitrateKbps: 128,
-        audioSampleRate: 48_000,
+        audioChannels: 0,
+        channelLayout: '',
+        audioBitrateKbps: 0,
+        audioSampleRate: 0,
         elapsedMs: 100,
         error: '',
       } as ProbeResult;

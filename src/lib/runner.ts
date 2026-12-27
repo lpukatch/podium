@@ -4960,18 +4960,17 @@ export class Runner {
                   (result.diagnostics?.audio?.observedSeconds ?? 0) > 0 ||
                   (result.diagnostics?.progress?.observedMs ?? 0) > 0;
                 // An unclassified channel can never carry an audio-only
-                // verdict: the flag is the assumption a probe ran under, and a
-                // video-less stream probed video-strict parses as plain dead.
-                // A parsed dead verdict says so -- ffprobe ran to completion,
-                // looked for video, and found none -- the same answer an
-                // audio-only verdict carries, so it ends the hold too. A dead
-                // verdict with an error is a probe that never spoke (refused,
-                // timed out) and leaves the question open.
+                // verdict: the flag is the assumption a probe ran under, and
+                // a video-less stream probed video-strict parses as plain
+                // dead -- parsePayload short-circuits to DEAD, zeroing even
+                // the audio fields. A dead verdict with no error is that
+                // completed parse -- ffprobe ran to the end, looked for
+                // video, and found none -- the same answer an audio-only
+                // verdict carries, so it ends the hold too. A dead verdict
+                // with an error is a probe that never spoke (refused, timed
+                // out) and leaves the question open.
                 const probeFoundNoVideo =
-                  verdict !== undefined &&
-                  !verdict.alive &&
-                  verdict.result.error === '' &&
-                  Boolean(verdict.result.audioCodec);
+                  verdict !== undefined && !verdict.alive && verdict.result.error === '';
                 store.finishSoak(
                   job.streamId,
                   {
