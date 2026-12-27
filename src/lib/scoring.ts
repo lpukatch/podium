@@ -719,7 +719,7 @@ export interface RankEntry {
 }
 
 /** How the comparator chooses between two equally-usable streams. */
-export type OrderingMode = 'quality' | 'provider' | 'alias';
+type OrderingMode = 'quality' | 'provider' | 'alias';
 
 /**
  * Resolved ranking strategy. Built once per pass from the rules `ordering`

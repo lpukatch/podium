@@ -572,9 +572,9 @@ export interface KickDetector {
 }
 
 /** How close to another soak's connect a drop must land to be suspect. */
-export const KICK_WINDOW_MS = 3_000;
+const KICK_WINDOW_MS = 3_000;
 /** Suspect drops on one account before soaking on it stops for the pass. */
-export const KICK_TRIP_AFTER = 3;
+const KICK_TRIP_AFTER = 3;
 
 export function makeKickDetector(
   windowMs = KICK_WINDOW_MS,

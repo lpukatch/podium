@@ -55,7 +55,7 @@ const TIER_TOKENS: Record<Exclude<Tier, 'unknown'>, string[]> = {
 };
 
 /** Highest first: "Sports HD 1080p" carries both tokens and is an fhd stream. */
-export const TIERS: Tier[] = ['uhd', 'fhd', 'hd', 'sd', 'unknown'];
+const TIERS: Tier[] = ['uhd', 'fhd', 'hd', 'sd', 'unknown'];
 
 /**
  * Which tier a stream's *measured* picture puts it in.
@@ -183,7 +183,7 @@ export interface QualityScope {
 }
 
 /** Everything in scope: what an install that has not configured this gets. */
-export const OPEN_SCOPE: QualityScope = { eventOnly: false, include: [], exclude: [] };
+const OPEN_SCOPE: QualityScope = { eventOnly: false, include: [], exclude: [] };
 
 /**
  * The configured scope.
@@ -224,7 +224,7 @@ export function parseGlobs(raw: string | string[] | null | undefined): string[] 
  * catalogue with no event groups configured, and history that predates the
  * recording -- and only the last one comes right on its own.
  */
-export type ScopeVerdict = 'in' | 'excluded' | 'not-included' | 'not-event' | 'unrecorded';
+type ScopeVerdict = 'in' | 'excluded' | 'not-included' | 'not-event' | 'unrecorded';
 
 interface CompiledScope {
   eventOnly: boolean;
@@ -297,7 +297,7 @@ export interface ScopeSummary extends QualityScope {
   unrecorded: number;
 }
 
-export interface Bucket {
+interface Bucket {
   providerId: number;
   providerName: string;
   tier: Tier;
@@ -432,7 +432,7 @@ export interface LabelAccuracy {
  * lands. Absent stats then read as "no opinion", which is the only honest
  * thing they can mean.
  */
-export interface BitrateLadder {
+interface BitrateLadder {
   /** Samples the percentiles were taken over. */
   samples: number;
   /**
@@ -1167,7 +1167,7 @@ export interface RulesExport {
 }
 
 /** A tier rule the export declined to write, and the numbers behind that. */
-export interface ConfoundedTier {
+interface ConfoundedTier {
   tier: string;
   samples: number;
   accounts: number;

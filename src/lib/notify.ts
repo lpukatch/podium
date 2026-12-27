@@ -26,7 +26,7 @@ import type { Log } from './rules-source';
 import type { DegradedChannelRow } from './store';
 
 /** How long a delivery may hang before it is treated as a failure. */
-export const WEBHOOK_TIMEOUT_MS = 10_000;
+const WEBHOOK_TIMEOUT_MS = 10_000;
 
 /**
  * The most events delivered per window before the flood guard starts
@@ -35,7 +35,7 @@ export const WEBHOOK_TIMEOUT_MS = 10_000;
  * by a friend. Dropped events are logged once per window, not per event.
  */
 export const WEBHOOK_FLOOD_LIMIT = 20;
-export const WEBHOOK_FLOOD_WINDOW_MS = 60_000;
+const WEBHOOK_FLOOD_WINDOW_MS = 60_000;
 
 /** One stream, named well enough to recognise it in a phone notification. */
 export interface StreamRef {
@@ -106,7 +106,7 @@ export type WebhookEvent =
 export type WebhookPayload = { source: 'podium'; sentAt: string } & WebhookEvent;
 
 /** What one delivery attempt came to. `deliver` never throws. */
-export interface DeliveryResult {
+interface DeliveryResult {
   ok: boolean;
   /** The HTTP status, when something answered. */
   status?: number;

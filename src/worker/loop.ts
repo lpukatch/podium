@@ -46,12 +46,6 @@ import { viewerDiagnosticTargets, viewerPlaybackMatcher } from '../lib/viewer-di
 
 export type Log = (message: string) => void;
 
-export interface WorkerHandle {
-  stop: () => Promise<void>;
-  runner: Runner;
-  store: Store;
-}
-
 /**
  * How long stop() waits for an in-flight pass to settle before it closes the
  * store under it. Bounded, because a wedged pass must not hold shutdown open:

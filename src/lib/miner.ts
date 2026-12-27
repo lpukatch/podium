@@ -574,7 +574,7 @@ function decorrelate<T>(
 }
 
 /** A group that carries a token, and what its own rule is worth. */
-export interface Carrier {
+interface Carrier {
   group: string;
   samples: number;
   deltaKbps: number;
@@ -595,7 +595,7 @@ export interface ConsolidatedToken extends MinedNameRule {
 }
 
 /** A consolidation the pass declined to write, and the number behind that. */
-export interface RejectedConsolidation {
+interface RejectedConsolidation {
   token: string;
   carrierGroups: number;
   ambiguousGroups: number;

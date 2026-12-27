@@ -2,7 +2,7 @@ import { SOAK_CONTENT_EXPIRY_MS } from './soak-content';
 import { describeSoakVideoCoverage } from './soak-visual';
 import type { StoredSoakResult } from './store';
 
-export type ContentKind = 'loop' | 'freeze' | 'holding-screen';
+type ContentKind = 'loop' | 'freeze' | 'holding-screen';
 
 export interface ContentFinding {
   kind: ContentKind;

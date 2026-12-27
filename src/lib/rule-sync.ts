@@ -26,7 +26,7 @@ import { readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from
 import { basename, dirname, join } from 'path';
 
 /** Past this share of the ruled channels, a prune is refused -- see above. */
-export const MAX_PRUNE_SHARE = 0.5;
+const MAX_PRUNE_SHARE = 0.5;
 
 /**
  * Below this many suspects the share guard does not apply.
@@ -35,7 +35,7 @@ export const MAX_PRUNE_SHARE = 0.5;
  * most of them; a handful says nothing about which Dispatcharr this is, and the
  * backup covers the rest.
  */
-export const PRUNE_SHARE_FLOOR = 10;
+const PRUNE_SHARE_FLOOR = 10;
 
 /** How many pre-prune copies of the rules file are kept beside it. */
 export const BACKUPS_KEPT = 5;

@@ -57,7 +57,7 @@ export function connectStatus(
   return summary.syncError ? 'error' : 'listening';
 }
 
-export type LivePlaybackRow = Pick<
+type LivePlaybackRow = Pick<
   LiveChannel,
   'key' | 'channelName' | 'streamId' | 'bufferBudgetSeconds' | 'speed'
 >;

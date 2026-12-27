@@ -117,7 +117,7 @@ const orderingSchema = z
   })
   .optional();
 
-export const rulesDocSchema = z.object({
+const rulesDocSchema = z.object({
   schema: z.number().optional(),
   source: z.string().optional(),
   defaults: defaultsSchema,
@@ -128,7 +128,7 @@ export const rulesDocSchema = z.object({
   system_settings: z.record(z.string(), z.unknown()).optional(),
 });
 
-export type RulesDoc = z.infer<typeof rulesDocSchema>;
+type RulesDoc = z.infer<typeof rulesDocSchema>;
 
 export interface LoadReport {
   matcher: Matcher;
@@ -171,7 +171,7 @@ export interface LoadReport {
  * no equivalent, so anything else is left to fail loudly rather than be
  * quietly mistranslated.
  */
-export function compilePattern(source: string, baseFlags: string): RegExp {
+function compilePattern(source: string, baseFlags: string): RegExp {
   let text = source;
   const flags = new Set(baseFlags);
 

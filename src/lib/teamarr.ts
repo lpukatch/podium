@@ -259,7 +259,7 @@ export function compileRules(
   return { compiled, skipped };
 }
 
-export interface MatchedRule {
+interface MatchedRule {
   type: string;
   value: string;
   points: number;
@@ -282,7 +282,7 @@ export function scoreStream(facts: StreamFacts, compiled: CompiledRule[]): Score
 }
 
 /** One stream as the report shows it: who it is, what it scored, what it measured. */
-export interface PickView {
+interface PickView {
   streamId: number;
   name: string;
   providerName: string;
@@ -295,7 +295,7 @@ export interface PickView {
   black: boolean;
 }
 
-export interface ChannelCheck {
+interface ChannelCheck {
   channelId: number;
   channelName: string;
   streams: number;
