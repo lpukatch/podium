@@ -153,10 +153,7 @@ function sectionKey(section: string, rest: string): string {
  * that is the overwhelmingly common case and the group list is large -- 2,782
  * groups on a real install.
  */
-export function resolveExcludedGroups(
-  globs: string[],
-  groupNames?: Map<number, string>,
-): Set<number> {
+function resolveExcludedGroups(globs: string[], groupNames?: Map<number, string>): Set<number> {
   const out = new Set<number>();
   if (globs.length === 0) return out;
   // Silently ignoring the operator's exclusions because a call site forgot to
@@ -365,7 +362,7 @@ function firstPrefixKeys(norm: NormalizedName): Set<string> {
 const firstPrefixCache = new WeakMap<NormalizedName, Set<string>>();
 
 /** Whether a stream's sections satisfy an alias's qualifiers. */
-export function prefixesSatisfy(spec: AliasSpec, norm: NormalizedName): boolean {
+function prefixesSatisfy(spec: AliasSpec, norm: NormalizedName): boolean {
   if (
     spec.require.size === 0 &&
     spec.reject.size === 0 &&
@@ -396,7 +393,7 @@ export function prefixesSatisfy(spec: AliasSpec, norm: NormalizedName): boolean 
  * codec, fps, flags -- so `~4K ~hevc` is two questions, and meaning "either"
  * there would make the pair say less than each line alone.
  */
-export function tagsSatisfy(spec: AliasSpec, norm: NormalizedName): boolean {
+function tagsSatisfy(spec: AliasSpec, norm: NormalizedName): boolean {
   if (spec.requireTags.size === 0 && spec.rejectTags.size === 0) return true;
   const keys = tailKeys(norm);
   for (const key of spec.rejectTags) if (keys.has(key)) return false;
@@ -404,7 +401,7 @@ export function tagsSatisfy(spec: AliasSpec, norm: NormalizedName): boolean {
   return true;
 }
 
-export function rejectedBy(guards: Guards, norm: NormalizedName): string {
+function rejectedBy(guards: Guards, norm: NormalizedName): string {
   if (guards.timeshift && norm.isTimeshift) return 'timeshift';
   if (guards.fast && norm.isFast) return 'fast';
   for (const prefix of norm.prefixes) {

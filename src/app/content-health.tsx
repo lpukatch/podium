@@ -26,7 +26,7 @@ export function Time({ value }: { value: number }) {
   return <time dateTime={date.toISOString()}>{date.toLocaleString()}</time>;
 }
 
-export function ContentDetails({ finding }: { finding: ContentFinding }) {
+function ContentDetails({ finding }: { finding: ContentFinding }) {
   return (
     <>
       <strong>{finding.label}</strong>

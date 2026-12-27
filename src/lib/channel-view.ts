@@ -1,7 +1,7 @@
 import { isReliabilityFilter, type ReliabilityFilter } from './channel-reliability';
 
-export const CHANNEL_FILTERS = ['all', 'nomatch', 'regex', 'dead'] as const;
-export const CHANNEL_SORTS = ['name', 'name-desc', 'assigned-desc'] as const;
+const CHANNEL_FILTERS = ['all', 'nomatch', 'regex', 'dead'] as const;
+const CHANNEL_SORTS = ['name', 'name-desc', 'assigned-desc'] as const;
 
 export interface ChannelView {
   query: string;

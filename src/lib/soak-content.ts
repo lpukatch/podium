@@ -29,7 +29,7 @@ export const SOAK_CONTENT_EXPIRY_MS = 30 * 60_000;
  * twelve hours past its latest verified positive, and missing, skipped or weak
  * samples never advance anything -- they simply do not reach this code.
  */
-export const SOAK_FAULT_TIERS = [
+const SOAK_FAULT_TIERS = [
   { holdMs: 30 * 60_000, retryMs: 5 * 60_000 },
   { holdMs: 60 * 60_000, retryMs: 10 * 60_000 },
   { holdMs: 2 * 3_600_000, retryMs: 20 * 60_000 },
@@ -47,7 +47,7 @@ export function soakFaultHoldMs(tiers: number | undefined): number {
 export const SOAK_FAULT_MAX_HOLD_MS = SOAK_FAULT_TIERS[SOAK_FAULT_TIERS.length - 1]!.holdMs;
 
 /** Recheck spacing earned by `tiers` independent confirmations. */
-export function soakFaultRetryMs(tiers: number | undefined): number {
+function soakFaultRetryMs(tiers: number | undefined): number {
   return SOAK_FAULT_TIERS[Math.min(Math.max(tiers ?? 1, 1), SOAK_FAULT_TIERS.length) - 1]!.retryMs;
 }
 

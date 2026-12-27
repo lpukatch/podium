@@ -25,8 +25,6 @@ export interface Activity {
   idle: boolean;
 }
 
-export const IDLE: Activity = { channelIds: new Set(), idle: true };
-
 /** A sentinel "somebody might be watching" used when the probe itself fails. */
 export function busyUnknown(): Activity {
   return { channelIds: new Set([-1]), idle: false };
@@ -177,7 +175,7 @@ export interface PacerConfig {
  */
 export const MIN_BATCH = 25;
 
-export const DEFAULT_PACER: PacerConfig = {
+const DEFAULT_PACER: PacerConfig = {
   maxAgeMs: 24 * 3600 * 1000,
   tickMs: 60_000,
   pauseWhenWatching: true,

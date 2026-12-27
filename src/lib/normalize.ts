@@ -214,7 +214,7 @@ export function isFastPrefix(text: string): boolean {
  * platform name, the word FAST, or a 24/7 news/stream tag counts here, not
  * the looser prefix-start match.
  */
-export function isFastTag(text: string): boolean {
+function isFastTag(text: string): boolean {
   const trimmed = text.trim();
   if (!trimmed) return false;
   if (FAST_PLATFORMS.has(matchKey(trimmed))) return true;

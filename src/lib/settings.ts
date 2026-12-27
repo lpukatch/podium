@@ -18,14 +18,8 @@ import { baseUrlProblem, normaliseBaseUrl } from './base-url';
 import { CONFIG_DEFAULTS } from './config';
 import { webhookUrlProblem } from './notify';
 import type { RequireClause } from './setting-requirements';
-import type { Store } from './store';
 
-export type { RequireClause } from './setting-requirements';
-// The dependency checks live in a leaf module so the settings form can use
-// them without importing this file's server-side config machinery with them.
-export { clampNote, unsatisfiedRequires } from './setting-requirements';
-
-export type FieldKind = 'string' | 'secret' | 'boolean' | 'number';
+type FieldKind = 'string' | 'secret' | 'boolean' | 'number';
 
 export interface FieldSpec {
   key: string;
@@ -1151,13 +1145,8 @@ export function validateSettings(patch: Record<string, unknown>): {
   return { values, errors };
 }
 
-/** Read stored settings without holding the store open. */
-export function readStored(store: Store): Record<string, string> {
-  return store.settings();
-}
-
 /** The fields that authenticate to Dispatcharr. */
-export const CREDENTIAL_KEYS = [
+const CREDENTIAL_KEYS = [
   'DISPATCHARR_API_KEY',
   'DISPATCHARR_USERNAME',
   'DISPATCHARR_PASSWORD',

@@ -205,7 +205,7 @@ export function regression(before: SyncScore, after: SyncScore): string | null {
 }
 
 /** How far back to look for evidence that this install gets busier than it is now. */
-export const PEAK_WINDOW_MS = 7 * 86_400_000;
+const PEAK_WINDOW_MS = 7 * 86_400_000;
 
 /**
  * How long a scheduled push may go without landing before the relative bar

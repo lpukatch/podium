@@ -37,7 +37,7 @@ export function teamarrPenaltyRecovered(store: Store, row: TeamarrPenalty): bool
   return (recoveredAt ?? 0) > row.evidence.observedAt;
 }
 
-export function sameLineup(left: number[], right: number[]): boolean {
+function sameLineup(left: number[], right: number[]): boolean {
   return (
     left.length === right.length &&
     new Set(left).size === left.length &&
@@ -53,7 +53,7 @@ function configuredPenalty(config: Config, kind: 'loop' | 'freeze') {
 }
 
 /** A tie or an unverified winner is not enough evidence to publish a global rule. */
-export function projectedFirst(
+function projectedFirst(
   rows: ChannelStreamRow[],
   target: number,
   points: number,

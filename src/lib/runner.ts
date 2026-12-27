@@ -595,7 +595,7 @@ export function describeSoak(result: SoakResult): string {
   return parts.join(', ');
 }
 
-export const SOAK_WINDOW_BUDGET_MS = 30 * 60_000;
+const SOAK_WINDOW_BUDGET_MS = 30 * 60_000;
 
 /**
  * The most queued soak requests one pass reads.
@@ -604,9 +604,9 @@ export const SOAK_WINDOW_BUDGET_MS = 30 * 60_000;
  * against is under four thousand -- and there only so a runaway table cannot
  * turn a pass into an unbounded read.
  */
-export const SOAK_QUEUE_SCAN = 50_000;
+const SOAK_QUEUE_SCAN = 50_000;
 
-export const PROVIDER_OUTAGE_SHARE = 0.5;
+const PROVIDER_OUTAGE_SHARE = 0.5;
 
 /**
  * Below this many managed streams, a provider is not judged for an outage at
@@ -614,7 +614,7 @@ export const PROVIDER_OUTAGE_SHARE = 0.5;
  * one managed stream would otherwise read 1/1 = a permanent outage and never
  * have that stream cleaned up however long it stayed dead.
  */
-export const PROVIDER_OUTAGE_MIN_SAMPLE = 4;
+const PROVIDER_OUTAGE_MIN_SAMPLE = 4;
 
 /**
  * Providers whose streams have mostly gone dead together, and whose streams

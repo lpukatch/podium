@@ -1360,7 +1360,7 @@ export interface RunRow {
   failure_reason: PassFailureReason | null;
 }
 
-export type RunOutcome = 'running' | 'completed' | 'failed' | 'interrupted';
+type RunOutcome = 'running' | 'completed' | 'failed' | 'interrupted';
 
 /**
  * What the cache says about the library as a whole.
@@ -1523,7 +1523,7 @@ interface CacheRow {
  * somewhere around fifteen thousand rows. That is nothing for SQLite, and the
  * trim still bounds it: this is a bigger constant, not an unbounded table.
  */
-export const SAMPLES_PER_BUCKET = 4000;
+const SAMPLES_PER_BUCKET = 4000;
 
 /**
  * Longest stream name kept on a sample.
@@ -1535,10 +1535,10 @@ export const SAMPLES_PER_BUCKET = 4000;
 export const MAX_STREAM_NAME = 200;
 
 /** Samples older than this stop describing anything the provider still runs. */
-export const QUALITY_HISTORY_MS = 90 * 86_400_000;
+const QUALITY_HISTORY_MS = 90 * 86_400_000;
 
 /** How long a rule check is worth keeping. Long enough to cover a season's shape. */
-export const RULE_CHECK_HISTORY_MS = 90 * 86_400_000;
+const RULE_CHECK_HISTORY_MS = 90 * 86_400_000;
 
 /**
  * How long the per-channel misses behind a check are worth keeping.
@@ -1561,7 +1561,7 @@ export const RULE_CHECK_HISTORY_MS = 90 * 86_400_000;
  * `history` as summary counts and only ever attaches `latest`, the newest
  * check's. See `ruleChecks`.
  */
-export const RULE_CHECK_MISS_HISTORY_MS = 14 * 86_400_000;
+const RULE_CHECK_MISS_HISTORY_MS = 14 * 86_400_000;
 
 /**
  * Most misses kept for one check.
