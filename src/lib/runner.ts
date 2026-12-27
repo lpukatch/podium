@@ -4947,9 +4947,13 @@ export class Runner {
                 // holds when the sampler was never configured at all -- no
                 // cached verdict to set it up from: a stream that still
                 // served media would close the viewer's complaint on audio
-                // alone. Served media is what separates that from the dead
-                // address, whose failed dial is an honest answer and still
-                // spends.
+                // alone. But only while the silence about video is still an
+                // open question. An audio-only verdict has answered it: video
+                // will never be sampled on that stream, the audio soak is its
+                // complete evidence, and holding would re-soak the row every
+                // pass forever on the serial lane. Served media is what
+                // separates an open question from the dead address, whose
+                // failed dial is an honest answer and still spends.
                 const servedMedia =
                   (result.diagnostics?.audio?.observedSeconds ?? 0) > 0 ||
                   (result.diagnostics?.progress?.observedMs ?? 0) > 0;
@@ -4967,7 +4971,7 @@ export class Runner {
                   (request?.reportedLoop || request?.pendingReport) &&
                     (result.diagnostics?.videoCoverage?.reason === 'sampler_busy' ||
                       result.diagnostics?.videoCoverage?.reason === 'sampler_reserved' ||
-                      (!knownVideo && servedMedia))
+                      (!knownVideo && servedMedia && !verdict?.audioOnly))
                     ? undefined
                     : request,
                   stream?.streamHash,

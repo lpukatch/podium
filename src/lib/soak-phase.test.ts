@@ -1200,6 +1200,91 @@ describe('the soak phase', () => {
     }
   });
 
+  it('spends a reported check on an audio-only stream, whose verdict already answered the video question', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true, audio_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [{ id: 1, name: 'Main', channel_group_id: 1, streams: [101] }],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+    try {
+      // A radio feed: the cached verdict is alive under an audio-only
+      // assumption, so the sampler can never be configured -- not because the
+      // cache has not caught up, but because there is no video to sample. The
+      // hold must not apply here, or the row would re-soak every pass
+      // forever on the serial lane. The group is audio-only, so a pass probe
+      // re-writes the verdict under the same assumption.
+      const audioOnly = {
+        alive: true,
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrateKbps: 128,
+        videoCodec: '',
+        audioCodec: 'aac',
+        pixelFormat: '',
+        audioChannels: 2,
+        channelLayout: 'stereo',
+        audioBitrateKbps: 128,
+        audioSampleRate: 48_000,
+        elapsedMs: 100,
+        error: '',
+      } as ProbeResult;
+      store.put(101, 'h101', audioOnly, 0, true);
+      store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'looping' });
+      expect(store.pendingSoaks()).toMatchObject([
+        { streamId: 101, source: 'diagnostic', reportedLoop: true },
+      ]);
+
+      const dial = vi.fn(async (_url: string, options: SoakOptions) => ({
+        ...clean((options.seconds ?? 0) * 1000),
+        diagnostics: {
+          audio: {
+            kind: 'audible',
+            track: 0,
+            observedSeconds: options.seconds ?? 0,
+            longestQuietSeconds: 0,
+          },
+        },
+      }) satisfies SoakResult);
+      script.run = dial;
+      await runner({
+        PODIUM_SOAK_COOLDOWN_MS: '0',
+        PODIUM_LANE_STAGGER_MS: '0',
+        PODIUM_DEAD_TTL_MS: String(365 * 24 * 3_600_000),
+      }).runOnce();
+
+      // Audio was served and observed, but the verdict already says the
+      // stream has no video: the audio soak is the complete evidence, so the
+      // row spends and the report closes instead of looping on the queue.
+      expect(dial).toHaveBeenCalledWith(
+        'http://provider.example/live/101.ts',
+        expect.objectContaining({ sampleVideo: false }),
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+    } finally {
+      globalThis.fetch = originalStub;
+    }
+  });
+
   it.each([
     {
       scenario: 'a demoted stream in fourth position',
