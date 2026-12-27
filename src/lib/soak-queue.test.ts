@@ -4,6 +4,7 @@
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Stream } from './dispatcharr';
+import { TARGETED_SOAK_SECONDS } from './playback-reports';
 import type { SoakResult } from './probe';
 import { soakInventory } from './soak-eligibility';
 import { Store } from './store';
@@ -289,6 +290,66 @@ describe('a baseline run', () => {
     store.queueSoaks([{ streamId: 1 }], 'now');
     store.queueSoaks([{ streamId: 1 }], 'sweep');
     expect(store.pendingSoaks()[0]?.source).toBe('now');
+  });
+});
+
+describe('a baseline run over a queued targeted request', () => {
+  let store: Store;
+
+  beforeEach(() => {
+    store = new Store(':memory:');
+  });
+
+  afterEach(() => store.close());
+
+  it('keeps a queued viewer diagnostic at its targeted length', () => {
+    // "Soak everything now" re-queues the stream the viewer complaint is
+    // waiting on. The row is left a diagnostic: its four-minute instrument
+    // and the reported loop's sampler priority are what answer the report,
+    // and the press is not an instruction about either.
+    store.reportPlayback({ channelId: 10, streamId: 3, symptom: 'looping' });
+    store.queueSoaks([{ streamId: 3 }], 'now');
+    expect(store.pendingSoaks(10, { excludeSweep: true })).toMatchObject([
+      { streamId: 3, source: 'diagnostic', seconds: TARGETED_SOAK_SECONDS },
+    ]);
+  });
+
+  it('keeps the targeted length even when the run asks one', () => {
+    // The fast catalogue baseline is asked as "a minute a stream"; the press
+    // is not an instruction about this stream's instrument, exactly as a
+    // manual re-queue asking a length does not shrink a queued diagnostic.
+    store.reportPlayback({ channelId: 11, streamId: 5, symptom: 'looping' });
+    store.queueSoaks([{ streamId: 5, seconds: 60 }], 'now');
+    expect(store.pendingSoaks(11, { excludeSweep: true })[0]?.seconds).toBe(TARGETED_SOAK_SECONDS);
+  });
+
+  it('keeps a queued viewer-failure check at its targeted length', () => {
+    // Same press, same instrument: a connect-failure diagnostic queued for the
+    // window keeps its four-minute length when a baseline run sweeps over it,
+    // as a sweep already does.
+    store.queueViewerDiagnostics([4]);
+    store.queueSoaks([{ streamId: 4 }], 'now');
+    expect(store.pendingSoaks()).toMatchObject([{ streamId: 4, seconds: TARGETED_SOAK_SECONDS }]);
+  });
+
+  it('keeps the targeted length across repeated presses and sweeps', () => {
+    // A queued diagnostic is not promoted at all: pressing now over it leaves
+    // the row diagnostic, so the instrument and the reported loop's serial
+    // sampler lane survive any number of presses and sweeps until the report
+    // resolves.
+    store.reportPlayback({ channelId: 12, streamId: 6, symptom: 'looping' });
+    store.queueSoaks([{ streamId: 6 }], 'now');
+    store.queueSoaks([{ streamId: 6, seconds: 60 }], 'now');
+    expect(store.pendingSoaks(10, { excludeSweep: true })[0]).toMatchObject({
+      source: 'diagnostic',
+      seconds: TARGETED_SOAK_SECONDS,
+    });
+    store.queueSoaks([{ streamId: 6 }], 'sweep');
+    expect(store.pendingSoaks()[0]).toMatchObject({
+      source: 'diagnostic',
+      seconds: TARGETED_SOAK_SECONDS,
+      reportedLoop: true,
+    });
   });
 });
 

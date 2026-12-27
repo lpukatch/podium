@@ -873,6 +873,192 @@ describe('the soak phase', () => {
     }
   });
 
+  it('requeues a promoted check that ran while the sampler was reserved', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [{ id: 1, name: 'Main', channel_group_id: 1, streams: [101, 102] }],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+    try {
+      // A recent verdict is what tells the pass these streams have video worth
+      // sampling; without it nothing is reserved and nothing is denied.
+      const probed = {
+        alive: true,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        bitrateKbps: 5000,
+        videoCodec: 'h264',
+        audioCodec: 'aac',
+        pixelFormat: 'yuv420p',
+        audioChannels: 2,
+        channelLayout: 'stereo',
+        audioBitrateKbps: 128,
+        audioSampleRate: 48_000,
+        elapsedMs: 100,
+        error: '',
+      } as ProbeResult;
+      store.put(101, 'h101', probed);
+      store.put(102, 'h102', probed);
+      // 102's reported loop holds the serial lane, and the sampler with it.
+      store.reportPlayback({ channelId: 1, streamId: 102, symptom: 'looping' });
+      // 101 was pressed now first, and the viewer's looping report arrived
+      // after: the diagnostic merges into the pressed row, which keeps its
+      // 'now' source -- no reported-loop flag, no serial lane -- while the
+      // report rides on it.
+      store.queueSoaks([{ streamId: 101, streamHash: 'h101' }], 'now');
+      store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'looping' });
+      const promoted = store.pendingSoaks().find(({ streamId }) => streamId === 101);
+      expect(promoted).toMatchObject({ streamId: 101, source: 'now', pendingReport: true });
+      expect(promoted?.reportedLoop).toBeUndefined();
+
+      const dial = vi.fn(async (_url: string, options: SoakOptions) => {
+        options.onConnect?.(Date.now());
+        options.onDisconnect?.((options.seconds ?? 0) * 1000);
+        return clean((options.seconds ?? 0) * 1000);
+      });
+      script.run = dial;
+      await runner({ PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_LANE_STAGGER_MS: '0' }).runOnce();
+
+      // Both ran, but the promoted row ran alongside the serial lane with no
+      // video sampled -- so it stays queued and the report stays open rather
+      // than being closed by a soak that never watched.
+      expect(dial.mock.calls.map(([url]) => url).sort()).toEqual([
+        'http://provider.example/live/101.ts',
+        'http://provider.example/live/102.ts',
+      ]);
+      expect(store.soakResults([101]).get(101)?.diagnostics?.videoCoverage?.reason).toBe(
+        'sampler_reserved',
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 102)).toMatchObject({
+        status: 'complete',
+      });
+      const held = store.playbackReports(1).find(({ streamId }) => streamId === 101);
+      expect(held?.result).toBeUndefined();
+      expect(store.pendingSoaks().map(({ streamId, source }) => ({ streamId, source }))).toEqual([
+        { streamId: 101, source: 'now' },
+      ]);
+
+      // The next pass has the sampler to itself: the row spends, and the
+      // report resolves from a soak that sampled video.
+      await runner({ PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_LANE_STAGGER_MS: '0' }).runOnce();
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+    } finally {
+      globalThis.fetch = originalStub;
+    }
+  });
+
+  it('holds a reported check that lost the sampler to a concurrent soak', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [{ id: 1, name: 'Main', channel_group_id: 1, streams: [101, 102] }],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+    try {
+      const probed = {
+        alive: true,
+        width: 1920,
+        height: 1080,
+        fps: 30,
+        bitrateKbps: 5000,
+        videoCodec: 'h264',
+        audioCodec: 'aac',
+        pixelFormat: 'yuv420p',
+        audioChannels: 2,
+        channelLayout: 'stereo',
+        audioBitrateKbps: 128,
+        audioSampleRate: 48_000,
+        elapsedMs: 100,
+        error: '',
+      } as ProbeResult;
+      store.put(101, 'h101', probed);
+      store.put(102, 'h102', probed);
+      // No serial lane here: two ordinary urgent rows, and the viewer's
+      // looping report arrives after the press, riding on 101's row. On a
+      // baseline run only the first soak to its leg gets the sampler; the
+      // rest come back sampler_busy for the whole leg.
+      store.queueSoaks(
+        [
+          { streamId: 101, streamHash: 'h101' },
+          { streamId: 102, streamHash: 'h102' },
+        ],
+        'now',
+      );
+      store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'looping' });
+      const reported = store.pendingSoaks().find(({ streamId }) => streamId === 101);
+      expect(reported).toMatchObject({ streamId: 101, source: 'now', pendingReport: true });
+
+      let busy = true;
+      const dial = vi.fn(async (url: string, options: SoakOptions) => {
+        options.onConnect?.(Date.now());
+        options.onDisconnect?.((options.seconds ?? 0) * 1000);
+        const result = clean((options.seconds ?? 0) * 1000);
+        if (busy && url.endsWith('/101.ts')) {
+          return {
+            ...result,
+            diagnostics: { videoCoverage: emptySoakVideoCoverage('sampler_busy') },
+          };
+        }
+        return result;
+      });
+      script.run = dial;
+      await runner({ PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_LANE_STAGGER_MS: '0' }).runOnce();
+
+      // 102 spent; 101 ran with no video sampled, so it stays queued and the
+      // report stays open.
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        result: undefined,
+      });
+      expect(store.pendingSoaks().map(({ streamId, source }) => ({ streamId, source }))).toEqual([
+        { streamId: 101, source: 'now' },
+      ]);
+
+      busy = false;
+      await runner({ PODIUM_SOAK_COOLDOWN_MS: '0', PODIUM_LANE_STAGGER_MS: '0' }).runOnce();
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+    } finally {
+      globalThis.fetch = originalStub;
+    }
+  });
+
   it.each([
     {
       scenario: 'a demoted stream in fourth position',

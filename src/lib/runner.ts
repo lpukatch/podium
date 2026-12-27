@@ -4936,6 +4936,14 @@ export class Runner {
                 );
               }
               if (spend) {
+                // A soak that was denied the video sampler must not spend a
+                // request that answers a viewer report: the verdict would
+                // close the report without ever having watched. sampler_busy
+                // covers both a serial reported-loop lane held by another
+                // soak's sampler and an ordinary leg that lost the sampler to
+                // a concurrent soak; sampler_reserved covers a row planned
+                // while a serial lane held it. Either way the row stays
+                // queued to run again once it can have the sampler.
                 store.finishSoak(
                   job.streamId,
                   {
@@ -4947,8 +4955,9 @@ export class Runner {
                       selection: { reason, scheduledSeconds: jobSeconds },
                     },
                   },
-                  request?.reportedLoop &&
-                    result.diagnostics?.videoCoverage?.reason === 'sampler_busy'
+                  (request?.reportedLoop || request?.pendingReport) &&
+                    (result.diagnostics?.videoCoverage?.reason === 'sampler_busy' ||
+                      result.diagnostics?.videoCoverage?.reason === 'sampler_reserved')
                     ? undefined
                     : request,
                   stream?.streamHash,
