@@ -15,6 +15,7 @@ import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config';
 import { type ProbeResult, parsePayload, type SoakResult, type soakStream } from './probe';
+import { INCIDENT_WINDOW_MS } from './provider-incidents';
 import { reorderChannelKey } from './reorder-history';
 import { RulesSource } from './rules-source';
 import { Runner } from './runner';
@@ -144,6 +145,66 @@ describe('the soak phase', () => {
       store,
       rules: new RulesSource(join(dir, 'rules.json')),
     });
+
+  it('defers regular probes on a rate-limited route, then resumes one job at a time', async () => {
+    store.clearSoaks();
+    writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (new URL(String(input)).pathname !== '/api/channels/channels/') return fetch(input, init);
+      return Response.json({
+        count: 1,
+        next: null,
+        results: [{ id: 1, name: 'Linear', channel_group_id: 1, streams: STREAMS, uuid: 'linear' }],
+      });
+    };
+    const started = Date.now();
+    const minute = 60_000;
+    const source = reorderChannelKey('http://dispatcharr:9191', undefined);
+    for (const streamId of STREAMS) {
+      const route = {
+        providerId: ACCOUNT,
+        profileId: 0,
+        route: 'direct_probe',
+        streamId,
+        channelId: streamId,
+      } as const;
+      store.recordProviderObservation(source, {
+        ...route,
+        at: started - 2 * INCIDENT_WINDOW_MS,
+        outcome: 'playable',
+      });
+      store.recordProviderObservation(source, {
+        ...route,
+        at: started,
+        outcome: 'rate_limited',
+      });
+    }
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started + minute);
+    try {
+      const worker = runner({ PODIUM_DRY_RUN: 'true' });
+      expect(await worker.runOnce()).toMatchObject({
+        backlog: STREAMS.length,
+        probed: 0,
+        deferred: STREAMS.length,
+        nextEligibleAt: started + 5 * minute,
+      });
+      clock.mockReturnValue(started + 5 * minute);
+      expect(await worker.runOnce()).toMatchObject({
+        probed: 1,
+        deferred: STREAMS.length - 1,
+      });
+      clock.mockReturnValue(started + 6 * minute);
+      expect(await worker.runOnce()).toMatchObject({
+        probed: 0,
+        deferred: STREAMS.length - 1,
+        nextEligibleAt: started + 10 * minute,
+      });
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   const clean = (heldMs = 10_000): SoakResult => ({
     legs: [{ startedAt: Date.now(), heldMs, dropped: false, failedDial: false, error: '' }],

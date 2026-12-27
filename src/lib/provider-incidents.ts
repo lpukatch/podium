@@ -15,6 +15,23 @@ export interface ProviderObservation {
 export const INCIDENT_WINDOW_MS = 30 * 60_000;
 export const INCIDENT_HISTORY_MS = 8 * INCIDENT_WINDOW_MS;
 const MIN_CHANNELS = 4;
+const PROBE_RETRY_MS = 5 * 60_000;
+
+export function providerRouteKey({
+  providerId,
+  profileId,
+  route,
+}: Pick<ProviderObservation, 'providerId' | 'profileId' | 'route'>): string {
+  return `${providerId}:${profileId}:${route}`;
+}
+
+export function providerProbeRoute(providerId: number, profileId: number, proxied: boolean) {
+  return {
+    providerId,
+    profileId: proxied ? 0 : profileId,
+    route: proxied ? ('proxy_probe' as const) : ('direct_probe' as const),
+  };
+}
 
 export function providerFailure(error: string): Exclude<ProviderOutcome, 'playable'> {
   const status =
@@ -44,12 +61,12 @@ function distinctChannels(rows: ProviderObservation[]) {
   return [...channels.values()];
 }
 
-/** Advisory only. Compare like routes and count a repeated stream or channel once. */
+/** Compare like routes and count a repeated stream or channel once. */
 export function providerIncidents(observations: ProviderObservation[], now: number) {
   const groups = new Map<string, ProviderObservation[]>();
   for (const row of observations) {
     if (row.at > now || row.at < now - INCIDENT_HISTORY_MS) continue;
-    const key = `${row.providerId}:${row.profileId}:${row.route}`;
+    const key = providerRouteKey(row);
     const group = groups.get(key);
     if (group) group.push(row);
     else groups.set(key, [row]);
@@ -83,6 +100,14 @@ export function providerIncidents(observations: ProviderObservation[], now: numb
               baselineChannels: prior.length,
               baselineFailures,
               confidence: cause !== 'no_media' && confirmedComparison ? 'elevated' : 'suspected',
+              // Pace only explicit rate limits above a measured baseline, on routes
+              // the regular probe worker can actually sample again.
+              nextProbeAt:
+                cause === 'rate_limited' &&
+                confirmedComparison &&
+                (route === 'direct_probe' || route === 'proxy_probe')
+                  ? recent[0]!.at + PROBE_RETRY_MS
+                  : null,
             },
           ] as const;
         },
