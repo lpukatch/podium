@@ -80,6 +80,9 @@ jobs:
       - name: Type check
         run: npm run type-check
 
+      - name: Check for unused code and dependencies
+        run: npm run knip
+
       - name: Test
         # ffmpeg so the probe tests exercise the real ffprobe path rather than
         # only the parser. Coverage table lands in the run log; thresholds
