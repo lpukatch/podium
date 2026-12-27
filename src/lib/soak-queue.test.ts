@@ -291,6 +291,29 @@ describe('a baseline run', () => {
     store.queueSoaks([{ streamId: 1 }], 'sweep');
     expect(store.pendingSoaks()[0]?.source).toBe('now');
   });
+
+  it('leaves a row it does not promote exactly as it is, length included', () => {
+    // A sweep re-queue of the whole catalogue lands on rows already waiting.
+    // It promotes nothing and changes no channel -- and it must not rewrite
+    // the length the pending ask carries, or the nightly sweep silently
+    // shortens (or erases) a manual press and a baseline run alike.
+    store.queueSoaks([{ streamId: 1, seconds: 300 }]);
+    store.queueSoaks([{ streamId: 2, seconds: 60 }], 'now');
+    store.queueSoaks([{ streamId: 1 }, { streamId: 2 }], 'sweep');
+    expect(store.pendingSoaks()).toMatchObject([
+      { streamId: 1, source: 'manual', seconds: 300 },
+      { streamId: 2, source: 'now', seconds: 60 },
+    ]);
+  });
+
+  it('still takes the last ask for its own kind', () => {
+    // The guard above covers rows a sweep cannot promote. A sweep re-queue of
+    // a row that already is a sweep is that sweep's own ask, and the newest
+    // length stands.
+    store.queueSoaks([{ streamId: 3 }], 'sweep');
+    store.queueSoaks([{ streamId: 3, seconds: 120 }], 'sweep');
+    expect(store.pendingSoaks()[0]).toMatchObject({ source: 'sweep', seconds: 120 });
+  });
 });
 
 describe('a baseline run over a queued targeted request', () => {
