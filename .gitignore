@@ -1,4 +1,7 @@
-node_modules/
+# Bare pattern on purpose: `node_modules/` only matches directories, so a
+# symlink named node_modules (how a worktree borrows the checkout's
+# installed deps) was still staged by `git add -A`.
+node_modules
 .next/
 out/
 build/
