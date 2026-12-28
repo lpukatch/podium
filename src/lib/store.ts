@@ -4604,8 +4604,13 @@ export class Store {
                           WHEN soak_requests.source = 'diagnostic'
                             THEN soak_requests.seconds
                           WHEN soak_requests.source = 'viewer_failure' AND excluded.source IN ('sweep', 'now')
-                            THEN soak_requests.seconds
-                          -- A promotion rewrites the source, so a row that has
+                             THEN soak_requests.seconds
+                          -- A sweep promotes nothing: the source and channel
+                          -- cases above leave a pending manual or baseline
+                          -- row exactly as it is, and so must the length.
+                          WHEN excluded.source = 'sweep' AND soak_requests.source IN ('manual', 'now')
+                             THEN soak_requests.seconds
+                           -- A promotion rewrites the source, so a row that has
                           -- been pressed now no longer says what it answers;
                           -- the stream's pending viewer report does, and any
                           -- re-queue of such a row keeps the length.

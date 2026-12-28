@@ -66,7 +66,13 @@ import {
 } from './probe-routing';
 import { diversifyBackups } from './provider-failover';
 import { groupAllowed, type ProviderGroupFilter } from './provider-groups';
-import { type ProviderObservation, providerFailure } from './provider-incidents';
+import {
+  type ProviderObservation,
+  providerFailure,
+  providerIncidents,
+  providerProbeRoute,
+  providerRouteKey,
+} from './provider-incidents';
 import { tierOf } from './quality';
 import { isReorderOnly, type ReorderCause, reorderChannelKey } from './reorder-history';
 import {
@@ -2266,6 +2272,29 @@ export class Runner {
       const unrunnableStreams = new Set<number>();
       const noCapacity = new Set<number>();
       const unknownProviders = new Set<number>();
+      const incidentRetries = new Map<string, number>();
+      try {
+        const plannedAt = Date.now();
+        for (const incident of providerIncidents(
+          store.providerObservations(providerSource, plannedAt),
+          plannedAt,
+        )) {
+          if (incident.nextProbeAt !== null) {
+            incidentRetries.set(providerRouteKey(incident), incident.nextProbeAt);
+          }
+        }
+      } catch (error) {
+        log(`could not read provider incidents: ${errorText(error)}`);
+      }
+      const probeRoute = (job: ProbeJob) =>
+        providerProbeRoute(
+          job.providerId,
+          job.profileId,
+          Boolean(providerProbeProxy && streamById.get(job.streamId)?.streamHash?.trim()),
+        );
+      const incidentDeferred = new Set<number>();
+      const recoverySlots = new Set<string>();
+      const selectionAt = Date.now();
       for (let i = 0; i < jobs.length; i++) {
         const job = jobs[i];
         const age = ages[i];
@@ -2273,6 +2302,22 @@ export class Runner {
         // defined age; guard both to satisfy the index-access check together.
         if (job === undefined || age === undefined) continue;
         if (limits.has(laneKey(job.providerId, job.profileId))) {
+          if (incidentRetries.size > 0) {
+            const route = providerRouteKey(probeRoute(job));
+            const retryAt = incidentRetries.get(route);
+            if (retryAt !== undefined) {
+              if (retryAt > selectionAt || recoverySlots.has(route)) {
+                incidentDeferred.add(job.streamId);
+                if (retryAt > selectionAt) {
+                  counters.nextEligibleAt = Math.min(counters.nextEligibleAt ?? Infinity, retryAt);
+                }
+                continue;
+              }
+              // Spend at most one normal job across all lanes on this route.
+              // The next pass reads the persisted result before opening another.
+              recoverySlots.add(route);
+            }
+          }
           open.push(job);
           openAges.push(age);
           openStreams.add(job.streamId);
@@ -2304,6 +2349,10 @@ export class Runner {
         const line = this.deferredLog.cleared(Date.now());
         if (line) log(line);
       }
+      for (const streamId of incidentDeferred) {
+        if (!openStreams.has(streamId)) deferredStreams.add(streamId);
+      }
+      counters.deferred = deferredStreams.size;
       if (unrunnableStreams.size > 0) {
         log(
           `ignoring ${unrunnableStreams.size} streams on inactive or unknown provider(s) ` +
@@ -2672,13 +2721,10 @@ export class Runner {
             } finally {
               inflight.delete(job.streamId);
             }
-            const proxied = Boolean(providerProbeProxy && stream?.streamHash?.trim());
             this.noteProviderObservation(
               providerSource,
               {
-                providerId: job.providerId,
-                profileId: proxied ? 0 : job.profileId,
-                route: proxied ? 'proxy_probe' : 'direct_probe',
+                ...probeRoute(job),
                 streamId: job.streamId,
                 channelId: job.channelId,
                 at: Date.now(),
