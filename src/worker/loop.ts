@@ -219,6 +219,13 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
   let retry: ReturnType<typeof setTimeout> | null = null;
   let beat: ReturnType<typeof setInterval> | null = null;
   let holding = false;
+  // When a heartbeat last confirmed the lock. A loss drains the legs to
+  // this instant, not to the beat that found out: the interim holder's own
+  // legs begin at its first poll after acquiring, and it can only have
+  // acquired once this beat was STALE_LOCK_MS old, so nothing after it was
+  // ours to bill. Draining to Date.now() credited the whole interregnum to
+  // both workers.
+  let lastBeatAt = 0;
   let waited = false;
   // A pass is in flight. `tick` reschedules itself, so nothing normally
   // re-enters it -- but a re-check request can now arrive mid-pass and ask it
@@ -1074,7 +1081,10 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       log(`heartbeat failed, keeping the lock and retrying: ${String(error)}`);
       return true;
     }
-    if (ours) return true;
+    if (ours) {
+      lastBeatAt = Date.now();
+      return true;
+    }
 
     log('another worker has taken the lock; standing down and waiting for it');
     runner.abort();
@@ -1086,13 +1096,15 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     timer = null;
     if (sessionTimer) clearInterval(sessionTimer);
     sessionTimer = null;
-    // Before the other worker starts sampling the same sessions. Its legs
-    // would otherwise overlap ours and both would be written, which is the
-    // double-count the lock exists to prevent. A poll already in flight
-    // resumes after this drain, so it re-checks `holding` before it touches
-    // the tracker -- see the folds in `pollSessions`, which skip everything
-    // once the lock is gone.
-    flushLegs(tracker.drain(Date.now()));
+    // The legs close at the last moment this worker was confirmed the
+    // holder -- before the other worker could have started sampling the
+    // same sessions, which is the double-count the lock exists to
+    // prevent. A leg sampled after that beat still closes at its own last
+    // sample (`drain` takes the max), so nothing is cut short. A poll
+    // already in flight resumes after this drain, so it re-checks
+    // `holding` before it touches the tracker -- see the folds in
+    // `pollSessions`, which skip everything once the lock is gone.
+    flushLegs(tracker.drain(lastBeatAt));
     retry = setTimeout(acquire, LOCK_RETRY_MS);
     return false;
   };
@@ -1118,6 +1130,7 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     }
 
     holding = true;
+    lastBeatAt = Date.now();
     try {
       const interrupted = store.interruptUnfinishedRuns();
       if (interrupted > 0) {

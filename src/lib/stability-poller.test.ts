@@ -171,13 +171,18 @@ describe('the session poller', () => {
     // legs on the emptied tracker, legs the interim holder is already writing
     // its own version of -- and the first poll after re-acquiring the lock
     // folds them, billing the whole interregnum a second time as watch time.
-    // With the stream moved underneath, it reads as a phantom failover.
+    // With the stream moved underneath, it reads as a phantom failover. The
+    // drain itself must close at the last confirming heartbeat, not at the
+    // beat that discovered the loss: the discovery is minutes later, and a
+    // drain to it bills the interim holder's interregnum to this worker too.
     vi.useFakeTimers();
     const cfg = config();
     storeSettings(cfg, { PODIUM_STABILITY: 'true', PODIUM_STABILITY_POLL_MS: '10000' });
 
-    // The second poll hangs mid-flight, so the takeover below lands while it
-    // is suspended -- the exact shape the drain has to survive.
+    // The fifth poll hangs mid-flight, so the takeover below lands while it
+    // is suspended -- the exact shape the drain has to survive. Four polls
+    // complete first, so the drained leg carries real watch time and the
+    // closing instant has something to be checked against.
     let hang: Promise<void> | null = null;
     // Assigned inside the promise executor below, which TS cannot see; the
     // no-op default keeps the call site honest without a cast.
@@ -189,7 +194,7 @@ describe('the session poller', () => {
         const url = String(input);
         if (url.includes('/proxy/ts/status')) {
           polls += 1;
-          if (polls === 2 && hang) await hang;
+          if (polls === 5 && hang) await hang;
           return new Response(JSON.stringify({ channels: status, count: status.length }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' },
@@ -205,12 +210,15 @@ describe('the session poller', () => {
     const lines: string[] = [];
     const beganAt = Date.now();
     stop = await startWorker(cfg, (m) => lines.push(m));
-    await vi.advanceTimersByTimeAsync(10_000); // poll 1 opens the leg on 77013
+    await vi.advanceTimersByTimeAsync(10_000); // polls 1-4 sample 77013
+    await vi.advanceTimersByTimeAsync(10_000);
+    await vi.advanceTimersByTimeAsync(10_000); // the t=30s beat confirms the lock
+    await vi.advanceTimersByTimeAsync(10_000);
 
     hang = new Promise<void>((resolve) => {
       releasePoll = resolve;
     });
-    await vi.advanceTimersByTimeAsync(10_000); // poll 2 starts and hangs
+    await vi.advanceTimersByTimeAsync(10_000); // poll 5 starts and hangs
 
     // The takeover: the worker's heartbeats went stale, so another process
     // claimed the lock the same way `acquireLock` does.
@@ -223,7 +231,7 @@ describe('the session poller', () => {
       interim.close();
     }
 
-    await vi.advanceTimersByTimeAsync(30_000); // the beat discovers the loss and drains
+    await vi.advanceTimersByTimeAsync(30_000); // the t=60s beat discovers the loss and drains
     expect(lines.join('\n')).toContain('another worker has taken the lock');
 
     status = [live({ total_bytes: 5_000_000 })];
@@ -237,22 +245,138 @@ describe('the session poller', () => {
       releaser.close();
     }
 
-    await vi.advanceTimersByTimeAsync(60_000); // re-acquire at the retry; poll at t=70s
+    await vi.advanceTimersByTimeAsync(30_000); // the retry re-acquires the lock
+    await vi.advanceTimersByTimeAsync(10_000); // the first post-re-acquisition poll
     status = [live({ stream_id: 77177, total_bytes: 100 })];
-    await vi.advanceTimersByTimeAsync(10_000); // poll at t=80s: the stream fails over
+    await vi.advanceTimersByTimeAsync(10_000); // the next poll: the stream fails over
 
     const store = new Store(cfg.dbPath);
     try {
       const legs = store.stabilityLegs(77013);
-      // The drain leg the takeover wrote, plus the failover measured after
-      // the lock came back. The discriminator is where that leg *begins*: a
-      // leg reopened by the deposed poll starts at its suspended poll and
-      // swallows the whole outage, while an honest one starts at the first
-      // poll after re-acquiring -- keepLock at +30s, retry at +60s.
-      expect(legs.some((leg) => leg.ended === 'drain')).toBe(true);
+      // Two discriminators. The drain leg must *close* at the last sample
+      // taken while this worker was confirmed -- t=40s, not the t=60s beat
+      // that found the loss, which would bill the interregnum twice. And
+      // the failover leg must *begin* at the first poll after re-acquiring
+      // -- a leg reopened by the deposed poll starts at its suspended poll
+      // and swallows the whole outage.
+      const drain = legs.find((leg) => leg.ended === 'drain');
+      expect(drain).toBeDefined();
+      expect(drain!.endedAt).toBeLessThanOrEqual(beganAt + 40_000);
       const failover = legs.find((leg) => leg.ended === 'failover');
       expect(failover).toBeDefined();
-      expect(failover!.startedAt).toBeGreaterThanOrEqual(beganAt + 60_000);
+      expect(failover!.startedAt).toBeGreaterThanOrEqual(beganAt + 90_000);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('leaves the Connect deliveries queued for the holder when the poll lost the lock', async () => {
+    // The sample observe is not the only ledger mutation a deposed poll
+    // reaches: the Connect-event take runs before it, and without its own
+    // `holding` gate the suspended poll takes the rows after keepLock has
+    // drained the tracker, where `observeEvents` folds them to nothing --
+    // taken from under the interim holder and lost to both workers. The
+    // delivery must still be queued for whoever holds the lock.
+    vi.useFakeTimers();
+    const cfg = config();
+    storeSettings(cfg, {
+      PODIUM_STABILITY: 'true',
+      PODIUM_STABILITY_POLL_MS: '10000',
+      PODIUM_CONNECT_EVENTS: 'true',
+      PODIUM_CONNECT_URL: 'http://podium:3456',
+    });
+
+    // The first poll always reaches the Connect API (`connectSignature`
+    // starts empty), so hanging the integrations list suspends the poll
+    // before the event take.
+    let hang: Promise<void> | null = null;
+    let releasePoll: () => void = () => {};
+    const log: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/proxy/ts/status')) {
+          return new Response(JSON.stringify({ channels: status, count: status.length }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/api/connect/integrations/')) {
+          if (init?.method === 'POST') {
+            log.push('create');
+            return new Response(JSON.stringify({ id: 1 }), {
+              status: 201,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          log.push('list');
+          if (hang) await hang;
+          return new Response(JSON.stringify([]), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.includes('/subscriptions/set/')) {
+          log.push(`subscribe: ${String(init?.body)}`);
+          return new Response('[]', {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ count: 0, results: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    hang = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    stop = await startWorker(cfg, () => {});
+    await vi.advanceTimersByTimeAsync(10_000); // poll 1 is suspended inside the Connect sync
+    expect(log).toContain('list');
+
+    // One delivery mid-gap, queued for the next poll to fold.
+    const writer = new Store(cfg.dbPath);
+    try {
+      writer.recordConnectEvents([
+        {
+          event: 'stream_switch',
+          channelKey: 'podium-test-channel-key',
+          streamId: 77177,
+          previousStreamId: 77013,
+          reason: 'buffering_timeout',
+          receivedAt: Date.now(),
+        },
+      ]);
+    } finally {
+      writer.close();
+    }
+
+    // The takeover, the same stale-heartbeat trick as the test above.
+    const interim = new Store(cfg.dbPath);
+    try {
+      const db = (interim as unknown as { db: Database.Database }).db;
+      db.prepare('UPDATE worker_lock SET heartbeat = ? WHERE id = 1').run(Date.now() - 121_000);
+      expect(interim.acquireLock('interim').ok).toBe(true);
+    } finally {
+      interim.close();
+    }
+
+    await vi.advanceTimersByTimeAsync(30_000); // the beat discovers the loss and drains
+    releasePoll(); // the deposed poll resumes
+    await vi.advanceTimersByTimeAsync(1); // let it settle without taking the rows
+
+    const store = new Store(cfg.dbPath);
+    try {
+      // A deposed poll that took the rows would fold them against the
+      // drained tracker, where `observeEvents` drops every event with no
+      // leg -- the queue would come back empty here.
+      const events = store.takeConnectEvents(60_000);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.streamId).toBe(77177);
     } finally {
       store.close();
     }
