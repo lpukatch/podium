@@ -805,9 +805,11 @@ export type DeadReason = (typeof DEAD_REASONS)[number];
  *
  * `client_error` is the provider refusing the request for a reason that is
  * neither a login nor a missing stream. ffmpeg names 400, 401, 403 and 404 and
- * folds every other 4xx -- a rate limit, a connection cap -- into "4XX Client
- * Error, but not one of 40{0,1,3,4}". Before it had a bucket, that message was
- * 129 of one live provider's 130 dead streams, all filed under `other`.
+ * folds every other 4xx into "4XX Client Error, but not one of 40{0,1,3,4}".
+ * Since 7.1 -- the version this image ships -- a rate limit is named like the
+ * other codes and no longer rides that fold. Before the naming existed, the
+ * fold was 129 of one live provider's 130 dead streams, all filed under
+ * `other`.
  *
  * `probe_error` is deliberately separate: a missing ffprobe or an unparseable
  * payload is our failure, not the provider's, and smearing it across providers

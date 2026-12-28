@@ -34,19 +34,20 @@ export function providerProbeRoute(providerId: number, profileId: number, proxie
 }
 
 export function providerFailure(error: string): Exclude<ProviderOutcome, 'playable'> {
+  // ffmpeg names 400, 401, 403, 404 and -- on 7.1, the version this image
+  // ships -- 429, so a real rate limit arrives as the literal code, mid-log
+  // as "HTTP error 429 Too Many Requests" and as the final line "Server
+  // returned 429 Too Many Requests". The folded "4XX Client Error, but not
+  // one of 40{0,1,3,4}" is every other 4xx and is deliberately not a rate
+  // limit: reading it as one paced probe routes because a provider answered
+  // 408 or 410, stalling recovery probes on something that never recovers.
   const status =
-    /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|Server returned)\s+(401|403|404|429|4xx)\b/i
-      .exec(error)?.[1]
-      ?.toLowerCase();
+    /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|Server returned)\s+(401|403|404|429)\b/i.exec(
+      error,
+    )?.[1];
   if (status === '401' || status === '403') return 'access_denied';
   if (status === '404') return 'not_found';
-  // The literal code is the rare answer. ffmpeg names 400, 401, 403 and 404
-  // and folds every other 4xx -- the rate limit and the connection cap this
-  // pacing exists for -- into "4XX Client Error, but not one of 40{0,1,3,4}"
-  // (the same fold deadReason buckets as client_error). Reading only the
-  // literal code filed every real rate limit under no_media, and a route
-  // answering 429 was probed at full speed pass after pass.
-  if (status === '429' || status === '4xx') return 'rate_limited';
+  if (status === '429') return 'rate_limited';
   if (
     /\b(?:connection refused|connection timed out|network is unreachable|no route to host|temporary failure in name resolution)\b/i.test(
       error,

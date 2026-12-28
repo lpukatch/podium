@@ -65,15 +65,17 @@ describe('provider incidents', () => {
     ).toEqual([]);
   });
 
-  it('reads the rate limit in the error ffmpeg actually prints', () => {
-    // ffmpeg names 400, 401, 403 and 404 and folds every other 4xx -- the
-    // rate limit and the connection cap -- into the message below (the same
-    // string deadReason buckets as client_error). A literal 429 is the rare
-    // answer. Classification decides whether the route gets paced at all.
-    expect(providerFailure('Server returned 4XX Client Error, but not one of 40{0,1,3,4}')).toBe(
-      'rate_limited',
-    );
+  it('reads the rate limit in the error the shipped ffmpeg prints', () => {
+    // ffmpeg 7.1 -- the version this image ships -- names the rate limit like
+    // every other code (ff_http_averror maps 429 to its own AVERROR), so the
+    // literal matcher is what a real 429 trips. The folded message is every
+    // other 4xx and is deliberately not a rate limit: pacing on it would
+    // stall recovery for a plain 408 or 410.
     expect(providerFailure('Server returned 429 Too Many Requests')).toBe('rate_limited');
+    expect(providerFailure('HTTP error 429 Too Many Requests')).toBe('rate_limited');
+    expect(providerFailure('Server returned 4XX Client Error, but not one of 40{0,1,3,4}')).toBe(
+      'no_media',
+    );
     // The named codes keep their own causes.
     expect(providerFailure('Server returned 401 Unauthorized')).toBe('access_denied');
     expect(providerFailure('Server returned 403 Forbidden')).toBe('access_denied');
@@ -84,12 +86,11 @@ describe('provider incidents', () => {
     expect(providerFailure('Server returned 410 Gone')).toBe('no_media');
   });
 
-  it('paces a probe route whose provider answers with the folded rate-limit text', () => {
+  it('paces a probe route whose provider answers with a named rate limit', () => {
     // Observations recorded the way the runner records them -- the outcome is
     // providerFailure of real probe stderr -- must yield a nextProbeAt for
-    // the selection loop to defer on. Before the fold was read, this route
-    // classified as no_media and was probed at full speed throughout.
-    const outcome = providerFailure('Server returned 4XX Client Error, but not one of 40{0,1,3,4}');
+    // the selection loop to defer on.
+    const outcome = providerFailure('Server returned 429 Too Many Requests');
     const prior = [1, 2, 3, 4].map((id) =>
       sample(id, { at: now - 2 * INCIDENT_WINDOW_MS, route: 'direct_probe', outcome: 'playable' }),
     );
