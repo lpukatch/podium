@@ -4989,7 +4989,40 @@ export class Runner {
                 // soak's sampler and an ordinary leg that lost the sampler to
                 // a concurrent soak; sampler_reserved covers a row planned
                 // while a serial lane held it. Either way the row stays
-                // queued to run again once it can have the sampler.
+                // queued to run again once it can have the sampler. The same
+                // holds when the sampler was never configured at all -- no
+                // cached verdict to set it up from: a stream that still
+                // served media would close the viewer's complaint on audio
+                // alone. But only while the silence about video is still an
+                // open question. An audio-only verdict has answered it: video
+                // will never be sampled on that stream, the audio soak is its
+                // complete evidence, and holding would re-soak the row every
+                // pass forever on the serial lane. A parsed dead verdict
+                // answers it the same way on an unclassified channel, whose
+                // probes can never carry the audio-only flag. Served media is
+                // what separates an open question from the dead address,
+                // whose failed dial is an honest answer and still spends.
+                const servedMedia =
+                  (result.diagnostics?.audio?.observedSeconds ?? 0) > 0 ||
+                  (result.diagnostics?.progress?.observedMs ?? 0) > 0;
+                // An unclassified channel can never carry an audio-only
+                // verdict: the flag is the assumption a probe ran under, and
+                // a video-less stream probed video-strict parses as plain
+                // dead -- parsePayload short-circuits to DEAD, zeroing even
+                // the audio fields. A dead verdict with no error is that
+                // completed parse -- ffprobe ran to the end, looked for
+                // video, and found none -- the same answer an audio-only
+                // verdict carries, so it ends the hold too. A dead verdict
+                // with an error is a probe that never spoke (refused, timed
+                // out) and leaves the question open -- but a timeout is not
+                // a probe that never spoke so much as one whose ceiling the
+                // soak outlasts: the diagnostic watched longer than the
+                // probe was given, and every re-probe hits the same ceiling,
+                // so that question never reopens. Its hold is capped at one
+                // backed-off dead TTL, past which the probe has had every
+                // chance to rewrite the verdict.
+                const probeFoundNoVideo =
+                  verdict !== undefined && !verdict.alive && verdict.result.error === '';
                 store.finishSoak(
                   job.streamId,
                   {
@@ -5003,7 +5036,12 @@ export class Runner {
                   },
                   (request?.reportedLoop || request?.pendingReport) &&
                     (result.diagnostics?.videoCoverage?.reason === 'sampler_busy' ||
-                      result.diagnostics?.videoCoverage?.reason === 'sampler_reserved')
+                      result.diagnostics?.videoCoverage?.reason === 'sampler_reserved' ||
+                      (!knownVideo &&
+                        servedMedia &&
+                        !verdict?.audioOnly &&
+                        !probeFoundNoVideo &&
+                        Date.now() - (request?.queuedAt ?? 0) < config.PODIUM_DEAD_TTL_MAX_MS))
                     ? undefined
                     : request,
                   stream?.streamHash,
