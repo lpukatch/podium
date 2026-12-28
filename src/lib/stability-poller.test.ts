@@ -8,6 +8,7 @@
  * the loop.
  */
 
+import type Database from 'better-sqlite3';
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -159,6 +160,99 @@ describe('the session poller', () => {
       const legs = store.stabilityLegs(77013);
       expect(legs).toHaveLength(1);
       expect(legs[0]?.ended).toBe('drain');
+    } finally {
+      store.close();
+    }
+  });
+
+  it('does not reopen the legs a lost lock just drained', async () => {
+    // keepLock drains the tracker on a takeover. A poll suspended between its
+    // awaits resumes after that drain: observing its samples would open fresh
+    // legs on the emptied tracker, legs the interim holder is already writing
+    // its own version of -- and the first poll after re-acquiring the lock
+    // folds them, billing the whole interregnum a second time as watch time.
+    // With the stream moved underneath, it reads as a phantom failover.
+    vi.useFakeTimers();
+    const cfg = config();
+    storeSettings(cfg, { PODIUM_STABILITY: 'true', PODIUM_STABILITY_POLL_MS: '10000' });
+
+    // The second poll hangs mid-flight, so the takeover below lands while it
+    // is suspended -- the exact shape the drain has to survive.
+    let hang: Promise<void> | null = null;
+    // Assigned inside the promise executor below, which TS cannot see; the
+    // no-op default keeps the call site honest without a cast.
+    let releasePoll: () => void = () => {};
+    let polls = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes('/proxy/ts/status')) {
+          polls += 1;
+          if (polls === 2 && hang) await hang;
+          return new Response(JSON.stringify({ channels: status, count: status.length }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ count: 0, results: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const lines: string[] = [];
+    const beganAt = Date.now();
+    stop = await startWorker(cfg, (m) => lines.push(m));
+    await vi.advanceTimersByTimeAsync(10_000); // poll 1 opens the leg on 77013
+
+    hang = new Promise<void>((resolve) => {
+      releasePoll = resolve;
+    });
+    await vi.advanceTimersByTimeAsync(10_000); // poll 2 starts and hangs
+
+    // The takeover: the worker's heartbeats went stale, so another process
+    // claimed the lock the same way `acquireLock` does.
+    const interim = new Store(cfg.dbPath);
+    try {
+      const db = (interim as unknown as { db: Database.Database }).db;
+      db.prepare('UPDATE worker_lock SET heartbeat = ? WHERE id = 1').run(Date.now() - 121_000);
+      expect(interim.acquireLock('interim').ok).toBe(true);
+    } finally {
+      interim.close();
+    }
+
+    await vi.advanceTimersByTimeAsync(30_000); // the beat discovers the loss and drains
+    expect(lines.join('\n')).toContain('another worker has taken the lock');
+
+    status = [live({ total_bytes: 5_000_000 })];
+    releasePoll(); // the deposed poll resumes
+    await vi.advanceTimersByTimeAsync(1); // let it settle without touching the ledger
+
+    const releaser = new Store(cfg.dbPath);
+    try {
+      releaser.releaseLock('interim');
+    } finally {
+      releaser.close();
+    }
+
+    await vi.advanceTimersByTimeAsync(60_000); // re-acquire at the retry; poll at t=70s
+    status = [live({ stream_id: 77177, total_bytes: 100 })];
+    await vi.advanceTimersByTimeAsync(10_000); // poll at t=80s: the stream fails over
+
+    const store = new Store(cfg.dbPath);
+    try {
+      const legs = store.stabilityLegs(77013);
+      // The drain leg the takeover wrote, plus the failover measured after
+      // the lock came back. The discriminator is where that leg *begins*: a
+      // leg reopened by the deposed poll starts at its suspended poll and
+      // swallows the whole outage, while an honest one starts at the first
+      // poll after re-acquiring -- keepLock at +30s, retry at +60s.
+      expect(legs.some((leg) => leg.ended === 'drain')).toBe(true);
+      const failover = legs.find((leg) => leg.ended === 'failover');
+      expect(failover).toBeDefined();
+      expect(failover!.startedAt).toBeGreaterThanOrEqual(beganAt + 60_000);
     } finally {
       store.close();
     }

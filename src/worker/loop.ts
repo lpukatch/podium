@@ -828,14 +828,24 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
       // the same lock the poll holds, or two workers would each take half the
       // deliveries and fold half a failure each. Only while the setting is
       // on: with it off, deliveries still in flight from a subscription the
-      // take-down has not yet reached are dropped rather than folded.
+      // take-down has not yet reached are dropped rather than folded. And
+      // only while the lock is still ours: a poll suspended across a takeover
+      // must not take deliveries the interim holder would have folded --
+      // against a tracker keepLock just emptied they would fold to nothing
+      // (`observeEvents` skips events with no leg) after being taken, lost
+      // to both workers.
       if (live.PODIUM_CONNECT_EVENTS) {
-        const events = store.takeConnectEvents(MAX_CONNECT_EVENT_AGE_MS);
-        if (events.length > 0) {
-          flushLegs(tracker.observeEvents(toLedgerEvents(events)));
-          if (scheduleViewerDiagnostics && viewerEvidence?.source === evidenceSource) {
-            const now = Date.now();
-            store.queueViewerDiagnostics(viewerDiagnosticTargets(events, viewerEvidence, now), now);
+        if (holding) {
+          const events = store.takeConnectEvents(MAX_CONNECT_EVENT_AGE_MS);
+          if (events.length > 0) {
+            flushLegs(tracker.observeEvents(toLedgerEvents(events)));
+            if (scheduleViewerDiagnostics && viewerEvidence?.source === evidenceSource) {
+              const now = Date.now();
+              store.queueViewerDiagnostics(
+                viewerDiagnosticTargets(events, viewerEvidence, now),
+                now,
+              );
+            }
           }
         }
       } else {
@@ -881,7 +891,18 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
         totalBytes: channel.totalBytes,
         clientCount: channel.clientCount,
       }));
-      flushLegs(tracker.observe(samples, at));
+      // The same test the playback record above applies. A poll that was
+      // suspended across a takeover resumes after keepLock has drained the
+      // tracker, and observing these samples would open fresh legs on the
+      // emptied tracker: legs the interim holder is already writing its own
+      // version of. The first poll after re-acquiring the lock then folds
+      // them -- billing the whole interregnum a second time, as watch time
+      // when the session survived it and as a phantom failover when it did
+      // not. The samples are not lost, only left to the worker that owns
+      // them: the interim holder polls the same sessions itself.
+      if (holding) {
+        flushLegs(tracker.observe(samples, at));
+      }
       // A poll that landed ends the outage; the next failure escalates from
       // one interval again rather than resuming the old climb.
       pollFailures = 0;
@@ -1067,8 +1088,10 @@ export async function startWorker(config: Config, log: Log): Promise<() => Promi
     sessionTimer = null;
     // Before the other worker starts sampling the same sessions. Its legs
     // would otherwise overlap ours and both would be written, which is the
-    // double-count the lock exists to prevent -- and `holding` is already
-    // false above, so `pollSessions` will not reopen them.
+    // double-count the lock exists to prevent. A poll already in flight
+    // resumes after this drain, so it re-checks `holding` before it touches
+    // the tracker -- see the folds in `pollSessions`, which skip everything
+    // once the lock is gone.
     flushLegs(tracker.drain(Date.now()));
     retry = setTimeout(acquire, LOCK_RETRY_MS);
     return false;
