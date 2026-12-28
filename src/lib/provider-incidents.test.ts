@@ -64,4 +64,44 @@ describe('provider incidents', () => {
       ),
     ).toEqual([]);
   });
+
+  it('reads the rate limit in the error the shipped ffmpeg prints', () => {
+    // ffmpeg 7.1 -- the version this image ships -- names the rate limit like
+    // every other code (ff_http_averror maps 429 to its own AVERROR), so the
+    // literal matcher is what a real 429 trips. The folded message is every
+    // other 4xx and is deliberately not a rate limit: pacing on it would
+    // stall recovery for a plain 408 or 410.
+    expect(providerFailure('Server returned 429 Too Many Requests')).toBe('rate_limited');
+    expect(providerFailure('HTTP error 429 Too Many Requests')).toBe('rate_limited');
+    expect(providerFailure('Server returned 4XX Client Error, but not one of 40{0,1,3,4}')).toBe(
+      'no_media',
+    );
+    // The named codes keep their own causes.
+    expect(providerFailure('Server returned 401 Unauthorized')).toBe('access_denied');
+    expect(providerFailure('Server returned 403 Forbidden')).toBe('access_denied');
+    expect(providerFailure('Server returned 404 Not Found')).toBe('not_found');
+    // A 400 is a bad request, not a rate limit, and neither is any 4xx the
+    // text names explicitly.
+    expect(providerFailure('Server returned 400 Bad Request')).toBe('no_media');
+    expect(providerFailure('Server returned 410 Gone')).toBe('no_media');
+  });
+
+  it('paces a probe route whose provider answers with a named rate limit', () => {
+    // Observations recorded the way the runner records them -- the outcome is
+    // providerFailure of real probe stderr -- must yield a nextProbeAt for
+    // the selection loop to defer on.
+    const outcome = providerFailure('Server returned 429 Too Many Requests');
+    const prior = [1, 2, 3, 4].map((id) =>
+      sample(id, { at: now - 2 * INCIDENT_WINDOW_MS, route: 'direct_probe', outcome: 'playable' }),
+    );
+    const limited = [1, 2, 3, 4].map((id) => sample(id, { route: 'direct_probe', outcome }));
+    expect(providerIncidents([...prior, ...limited], now)).toMatchObject([
+      {
+        cause: 'rate_limited',
+        route: 'direct_probe',
+        confidence: 'elevated',
+        nextProbeAt: now - 60_000 + 5 * 60_000,
+      },
+    ]);
+  });
 });

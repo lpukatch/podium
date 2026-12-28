@@ -34,6 +34,13 @@ export function providerProbeRoute(providerId: number, profileId: number, proxie
 }
 
 export function providerFailure(error: string): Exclude<ProviderOutcome, 'playable'> {
+  // ffmpeg names 400, 401, 403, 404 and -- on 7.1, the version this image
+  // ships -- 429, so a real rate limit arrives as the literal code, mid-log
+  // as "HTTP error 429 Too Many Requests" and as the final line "Server
+  // returned 429 Too Many Requests". The folded "4XX Client Error, but not
+  // one of 40{0,1,3,4}" is every other 4xx and is deliberately not a rate
+  // limit: reading it as one paced probe routes because a provider answered
+  // 408 or 410, stalling recovery probes on something that never recovers.
   const status =
     /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|Server returned)\s+(401|403|404|429)\b/i.exec(
       error,
