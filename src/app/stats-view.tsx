@@ -243,6 +243,12 @@ export function StatsView() {
                     </>
                   )}
                 </p>
+                {incident.nextProbeAt != null && (
+                  <p className="text-[var(--color-muted)]">
+                    Background probes limited to one per pass on this route. Next eligible:{' '}
+                    {new Date(incident.nextProbeAt).toLocaleTimeString()}.
+                  </p>
+                )}
               </li>
             ))}
           </ul>
