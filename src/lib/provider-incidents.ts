@@ -35,12 +35,18 @@ export function providerProbeRoute(providerId: number, profileId: number, proxie
 
 export function providerFailure(error: string): Exclude<ProviderOutcome, 'playable'> {
   const status =
-    /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|Server returned)\s+(401|403|404|429)\b/i.exec(
-      error,
-    )?.[1];
+    /\b(?:HTTP(?:\/\d(?:\.\d)?)?(?: error)?|Server returned)\s+(401|403|404|429|4xx)\b/i
+      .exec(error)?.[1]
+      ?.toLowerCase();
   if (status === '401' || status === '403') return 'access_denied';
   if (status === '404') return 'not_found';
-  if (status === '429') return 'rate_limited';
+  // The literal code is the rare answer. ffmpeg names 400, 401, 403 and 404
+  // and folds every other 4xx -- the rate limit and the connection cap this
+  // pacing exists for -- into "4XX Client Error, but not one of 40{0,1,3,4}"
+  // (the same fold deadReason buckets as client_error). Reading only the
+  // literal code filed every real rate limit under no_media, and a route
+  // answering 429 was probed at full speed pass after pass.
+  if (status === '429' || status === '4xx') return 'rate_limited';
   if (
     /\b(?:connection refused|connection timed out|network is unreachable|no route to host|temporary failure in name resolution)\b/i.test(
       error,
