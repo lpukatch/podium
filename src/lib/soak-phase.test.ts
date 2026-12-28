@@ -9,6 +9,7 @@
  * when an account starts closing connections as fast as it opens them.
  */
 
+import Database from 'better-sqlite3';
 import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -1433,6 +1434,115 @@ describe('the soak phase', () => {
         'http://provider.example/live/101.ts',
         expect.objectContaining({ sampleVideo: false }),
       );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        status: 'complete',
+      });
+      expect(store.pendingSoaks()).toEqual([]);
+    } finally {
+      globalThis.fetch = originalStub;
+    }
+  });
+
+  it('caps the no-video hold at one backed-off dead TTL, so a timeout that never reopens cannot hold a report forever', async () => {
+    store.clearSoaks();
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        channels: [],
+        groups: { 1: { mode: 'assigned', measure_only: true } },
+      }),
+    );
+    const originalStub = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('/channels/channels/')) {
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [{ id: 1, name: 'Main', channel_group_id: 1, streams: [101] }],
+        });
+      }
+      return originalStub(input);
+    }) as typeof fetch;
+    try {
+      // A slow-start stream: first media arrives after the probe's ceiling
+      // but inside the soak's budget, so every probe times out while every
+      // diagnostic serves audio. The cached verdict stays dead with an
+      // error -- no audio-only flag, no completed no-video parse -- so none
+      // of the earlier answers ends the hold. What ends it is age: past one
+      // backed-off dead TTL the probe has had every chance to rewrite the
+      // verdict, and holding past that would re-soak the row every pass
+      // forever on the serial lane while the viewer's report never closes.
+      const timedOut = {
+        alive: false,
+        width: 0,
+        height: 0,
+        fps: 0,
+        bitrateKbps: 0,
+        videoCodec: '',
+        audioCodec: '',
+        pixelFormat: '',
+        audioChannels: 0,
+        channelLayout: '',
+        audioBitrateKbps: 0,
+        audioSampleRate: 0,
+        elapsedMs: 20_000,
+        error: 'timeout',
+      } as ProbeResult;
+      store.put(101, 'h101', timedOut);
+      store.reportPlayback({ channelId: 1, streamId: 101, symptom: 'looping' });
+      expect(store.pendingSoaks()).toMatchObject([
+        { streamId: 101, source: 'diagnostic', reportedLoop: true },
+      ]);
+
+      const dial = vi.fn(
+        async (_url: string, options: SoakOptions) =>
+          ({
+            ...clean((options.seconds ?? 0) * 1000),
+            diagnostics: {
+              audio: {
+                kind: 'audible',
+                track: 0,
+                observedSeconds: options.seconds ?? 0,
+                longestQuietSeconds: 0,
+              },
+            },
+          }) satisfies SoakResult,
+      );
+      script.run = dial;
+      // A tiny refresh horizon: the hold is bounded by it, while the dead
+      // verdict itself keeps its full (raised-to-base) TTL and stays cached.
+      const env = {
+        PODIUM_SOAK_COOLDOWN_MS: '0',
+        PODIUM_LANE_STAGGER_MS: '0',
+        PODIUM_DEAD_TTL_MS: String(365 * 24 * 3_600_000),
+        PODIUM_DEAD_TTL_MAX_MS: '1000',
+      };
+
+      // The row is fresh, so the hold still applies: the soak served media
+      // without ever sampling a frame of video, and the probe has not yet
+      // had its chance.
+      await runner(env).runOnce();
+      expect(dial).toHaveBeenCalledWith(
+        'http://provider.example/live/101.ts',
+        expect.objectContaining({ sampleVideo: false }),
+      );
+      expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
+        result: undefined,
+      });
+      expect(store.pendingSoaks().map(({ streamId, source }) => ({ streamId, source }))).toEqual([
+        { streamId: 101, source: 'diagnostic' },
+      ]);
+
+      // Past one backed-off dead TTL -- back-dating the row's queue time past
+      // the horizon -- the verdict has been given its chances and never
+      // changed: the row spends and the viewer gets the audio verdict rather
+      // than a report that never closes.
+      new Database(join(dir, 'podium.db'))
+        .prepare('UPDATE soak_requests SET queued_at = ? WHERE stream_id = 101')
+        .run(Date.now() - 5000);
+      await runner(env).runOnce();
       expect(store.playbackReports(1).find(({ streamId }) => streamId === 101)).toMatchObject({
         status: 'complete',
       });

@@ -5014,7 +5014,13 @@ export class Runner {
                 // video, and found none -- the same answer an audio-only
                 // verdict carries, so it ends the hold too. A dead verdict
                 // with an error is a probe that never spoke (refused, timed
-                // out) and leaves the question open.
+                // out) and leaves the question open -- but a timeout is not
+                // a probe that never spoke so much as one whose ceiling the
+                // soak outlasts: the diagnostic watched longer than the
+                // probe was given, and every re-probe hits the same ceiling,
+                // so that question never reopens. Its hold is capped at one
+                // backed-off dead TTL, past which the probe has had every
+                // chance to rewrite the verdict.
                 const probeFoundNoVideo =
                   verdict !== undefined && !verdict.alive && verdict.result.error === '';
                 store.finishSoak(
@@ -5031,7 +5037,11 @@ export class Runner {
                   (request?.reportedLoop || request?.pendingReport) &&
                     (result.diagnostics?.videoCoverage?.reason === 'sampler_busy' ||
                       result.diagnostics?.videoCoverage?.reason === 'sampler_reserved' ||
-                      (!knownVideo && servedMedia && !verdict?.audioOnly && !probeFoundNoVideo))
+                      (!knownVideo &&
+                        servedMedia &&
+                        !verdict?.audioOnly &&
+                        !probeFoundNoVideo &&
+                        Date.now() - (request?.queuedAt ?? 0) < config.PODIUM_DEAD_TTL_MAX_MS))
                     ? undefined
                     : request,
                   stream?.streamHash,
