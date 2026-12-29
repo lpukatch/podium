@@ -365,9 +365,9 @@ describe('renderMetrics', () => {
     expect(
       m.get('podium_soak_follow_up_verdicts{work="confirmation",verdict="confirmed_fault"}'),
     ).toBe(1);
-    // A recovery verdict is confirmation's business, not recovery's: the
-    // family is zero-filled per work so a missing series cannot masquerade
-    // as an answer.
+    // confirmed_fault is a confirmation verdict -- recovery never writes it
+    // -- but the family is zero-filled per work, so a missing series cannot
+    // masquerade as an answer.
     expect(m.get('podium_soak_follow_up_verdicts{work="recovery",verdict="confirmed_fault"}')).toBe(
       0,
     );

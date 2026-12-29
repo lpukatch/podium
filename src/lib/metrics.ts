@@ -457,9 +457,11 @@ export function renderMetrics(store: Store, options: MetricsOptions): string {
   // CI coverage report by hand. These gauges are what a field gate (#657)
   // watches instead: whether follow-ups are being scheduled, picked up and
   // answered, and which answer they give. Rows are retained seven days past
-  // their due time and the table trims at 50k, so these are window gauges over
-  // what is kept, not lifetime counters -- a rate() over them reads the recent
-  // past, which is the only past this table speaks for.
+  // their due time and the table trims at 50k, so these are window levels,
+  // not lifetime counters: rate() would read rows aging out the same as
+  // checks finishing -- deltas between scrapes are the closest thing to
+  // throughput, and a drop with no verdicts to match is retention, not a
+  // stoppage.
   try {
     const followUps = store.soakFollowUpCounts(now);
     const zero = () => ({

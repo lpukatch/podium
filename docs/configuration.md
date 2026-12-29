@@ -868,6 +868,8 @@ Four gauges summarise the [stability ledger](usage.md#stability-the-failure-a-ch
 | `podium_stability_flapping_streams` | streams with at least two breaks *and* more than one an hour |
 | `podium_stability_dead_channels` | channels where every stream has been measured and every one drops |
 | `podium_soak_queue` | streams waiting to be soaked, labelled `source="manual"` / `"now"` / `"sweep"` |
+| `podium_soak_follow_ups` | soak follow-up checks in the retained window, labelled `work="confirmation"` / `"recovery"` and `state="pending"` / `"started"` / `"superseded"` / `"expired"` |
+| `podium_soak_follow_up_verdicts` | verdicts delivered in the retained window, labelled `work` and `verdict` — `confirmed_fault`, `ruled_out`, `reconfirmed_fault`, `verified_recovery`, `holding_screen` |
 
 `podium_soak_queue` is split by source because the three mean different things:
 `manual` drains whenever a pass has capacity, `now` is a baseline run going as
@@ -880,6 +882,15 @@ the state reordering cannot improve, so it is the one that needs a person.
 `podium_stability_flapping_streams` It is counted per stream rather than derived
 from the two above it, because a rate over a sum is not the same thing: one
 dreadful stream and a hundred good ones average out to fine.
+
+The two `podium_soak_follow_up_*` families answer what the soak follow-ups are
+doing: whether second looks are being scheduled, picked up and answered, and
+what they found. Rows live seven days past their due time and the table trims
+at 50k, so these are window levels, not lifetime totals — a drop can be rows
+aging out rather than checks stopping, and `rate()` on them reads retention as
+readily as throughput. Every `work` × `state` and `work` × `verdict`
+combination is zero-filled, so a series that vanishes is a scrape error, not a
+zero.
 
 Aggregates only, with no per-stream labels — a catalogue's worth of stream ids
 is exactly the cardinality `PODIUM_METRICS_CHANNELS` exists to gate. The
