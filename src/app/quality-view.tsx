@@ -1030,7 +1030,7 @@ export function QualityView() {
                   <th className="py-2 pr-3 font-normal">Channel</th>
                   <th className="py-2 pr-3 font-normal">Your rules picked</th>
                   <th className="py-2 pr-3 text-right font-normal">Scored</th>
-                  <th className="py-2 pr-3 font-normal">Measurement picked</th>
+                  <th className="py-2 pr-3 font-normal">Podium picked</th>
                   <th className="py-2 text-right font-normal">Bitrate lost</th>
                 </tr>
               </thead>
@@ -1173,7 +1173,7 @@ export function QualityView() {
                           <tr className="border-b border-[var(--color-line)]">
                             <th className="py-2 pr-3 font-normal">Channel</th>
                             <th className="py-2 pr-3 font-normal">Your rules picked</th>
-                            <th className="py-2 pr-3 font-normal">Measurement picked</th>
+                            <th className="py-2 pr-3 font-normal">Podium picked</th>
                             <th className="py-2 text-right font-normal">Bitrate lost</th>
                           </tr>
                         </thead>
