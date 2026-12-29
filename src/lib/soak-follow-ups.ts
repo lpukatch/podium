@@ -5,6 +5,21 @@ export type FollowUpWork = 'confirmation' | 'recovery';
 export type FollowUpVerdict =
   'confirmed_fault' | 'ruled_out' | 'reconfirmed_fault' | 'verified_recovery' | 'holding_screen';
 
+/** The work values, as a runtime list for metrics labels and aggregation. */
+export const FOLLOW_UP_WORKS = [
+  'confirmation',
+  'recovery',
+] as const satisfies readonly FollowUpWork[];
+
+/** The verdicts, as a runtime list for metrics labels and aggregation. */
+export const FOLLOW_UP_VERDICTS = [
+  'confirmed_fault',
+  'ruled_out',
+  'reconfirmed_fault',
+  'verified_recovery',
+  'holding_screen',
+] as const satisfies readonly FollowUpVerdict[];
+
 export interface SoakFollowUp {
   key: string;
   scope: string;

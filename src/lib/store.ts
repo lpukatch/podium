@@ -90,7 +90,14 @@ import {
   type SoakContentSummary,
   summarizeSoakContent,
 } from './soak-content';
-import { followUpVerdict, type SoakFollowUp } from './soak-follow-ups';
+import {
+  FOLLOW_UP_VERDICTS,
+  FOLLOW_UP_WORKS,
+  type FollowUpVerdict,
+  type FollowUpWork,
+  followUpVerdict,
+  type SoakFollowUp,
+} from './soak-follow-ups';
 import {
   LOOP_HISTORY_LIMIT,
   LOOP_HISTORY_TTL_MS,
@@ -5168,6 +5175,90 @@ export class Store {
       `UPDATE soak_follow_ups SET first_started_at = ?
        WHERE key = ? AND first_started_at IS NULL AND superseded_at IS NULL`,
     ).run(at, key);
+  }
+
+  /**
+   * Lifecycle and verdict counts over the retained follow-up rows, for the
+   * metrics exposition. The verdict column used to be written and never read
+   * by the running app -- the only reader was pulling the database and running
+   * the CI coverage report by hand -- so a canary could confirm faults and
+   * verify recoveries for weeks with nothing watching but the filesystem.
+   *
+   * The five states partition every retained row: pending (recorded, not yet
+   * started, still inside its expiry), started (opened, no verdict yet),
+   * superseded (a newer cycle for the same scope replaced it), expired (its
+   * expiry passed without a verdict) and, for delivered rows, the verdict
+   * itself. Retention bounds the window -- rows live seven days past their due
+   * time and the table trims at 50,000 -- so these are window gauges, not
+   * lifetime counters. Unknown work or verdict strings are skipped rather than
+   * invented as labels.
+   */
+  soakFollowUpCounts(now: number): Map<
+    FollowUpWork,
+    {
+      pending: number;
+      started: number;
+      superseded: number;
+      expired: number;
+      verdicts: Map<FollowUpVerdict, number>;
+    }
+  > {
+    const works = new Set<string>(FOLLOW_UP_WORKS);
+    const verdicts = new Set<string>(FOLLOW_UP_VERDICTS);
+    const out = new Map<
+      FollowUpWork,
+      {
+        pending: number;
+        started: number;
+        superseded: number;
+        expired: number;
+        verdicts: Map<FollowUpVerdict, number>;
+      }
+    >();
+    const stateRows = this.sql(
+      `SELECT work,
+              COUNT(CASE WHEN superseded_at IS NULL AND verdict IS NULL
+                    AND first_started_at IS NULL AND expires_at > ? THEN 1 END) AS pending,
+              COUNT(CASE WHEN superseded_at IS NULL AND verdict IS NULL
+                    AND first_started_at IS NOT NULL AND expires_at > ? THEN 1 END) AS started,
+              COUNT(CASE WHEN verdict IS NULL AND superseded_at IS NOT NULL THEN 1 END) AS superseded,
+              COUNT(CASE WHEN verdict IS NULL AND superseded_at IS NULL
+                    AND expires_at <= ? THEN 1 END) AS expired
+       FROM soak_follow_ups GROUP BY work`,
+    ).all(now, now, now) as Array<{
+      work: string;
+      pending: number;
+      started: number;
+      superseded: number;
+      expired: number;
+    }>;
+    for (const row of stateRows) {
+      if (!works.has(row.work)) continue;
+      out.set(row.work as FollowUpWork, {
+        pending: row.pending,
+        started: row.started,
+        superseded: row.superseded,
+        expired: row.expired,
+        verdicts: new Map(),
+      });
+    }
+    const verdictRows = this.sql(
+      `SELECT work, verdict, COUNT(*) AS count
+       FROM soak_follow_ups WHERE verdict IS NOT NULL GROUP BY work, verdict`,
+    ).all() as Array<{ work: string; verdict: string; count: number }>;
+    for (const row of verdictRows) {
+      if (!works.has(row.work) || !verdicts.has(row.verdict)) continue;
+      const entry = out.get(row.work as FollowUpWork) ?? {
+        pending: 0,
+        started: 0,
+        superseded: 0,
+        expired: 0,
+        verdicts: new Map<FollowUpVerdict, number>(),
+      };
+      entry.verdicts.set(row.verdict as FollowUpVerdict, row.count);
+      out.set(row.work as FollowUpWork, entry);
+    }
+    return out;
   }
 
   recordSoakBaseline(at: number, baseline: SoakBaseline, source: string): void {
