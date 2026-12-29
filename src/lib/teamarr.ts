@@ -461,7 +461,7 @@ export function checkRules(
         stability,
       }),
     );
-    const measured = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
+    const ranked = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
 
     const factsById = new Map(channel.streams.map(({ facts }) => [facts.streamId, facts]));
     const view = (streamId: number): PickView => {
@@ -482,7 +482,7 @@ export function checkRules(
     };
 
     const teamarrPick = byPoints[0]!.facts.streamId;
-    const podiumPick = measured[0]!;
+    const podiumPick = ranked[0]!;
     const top = scores.get(teamarrPick)?.points ?? 0;
     const runnerUp = scores.get(byPoints[1]!.facts.streamId)?.points ?? 0;
     const teamarr = view(teamarrPick);
