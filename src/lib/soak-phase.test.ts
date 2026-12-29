@@ -207,6 +207,96 @@ describe('the soak phase', () => {
     }
   });
 
+  it('pauses an idle pass between rate-limited retries instead of crawling', async () => {
+    // The deferral above is the scheduling half. This is its cost: between
+    // retries there is no work a pass could run, and with nobody watching --
+    // which is when the overnight sweep meets the rate limit -- every lane is
+    // free, so the deferral is the incident pacing and nothing else. The pass
+    // must then hold the stream catalogue it already has until
+    // `nextEligibleAt` rather than re-fetching streams, EPG and groups every
+    // tick to defer the same streams again. The channel listing still runs --
+    // that is the read that notices deletions -- and the activity read stays,
+    // so a viewer arriving still replans within one tick.
+    store.clearSoaks();
+    writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
+    const fetch = globalThis.fetch;
+    const crawls: string[] = [];
+    const listings: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/api/channels/channels/') {
+        listings.push(path);
+        return Response.json({
+          count: 1,
+          next: null,
+          results: [
+            { id: 1, name: 'Linear', channel_group_id: 1, streams: STREAMS, uuid: 'linear' },
+          ],
+        });
+      }
+      if (path === '/api/channels/streams/') crawls.push(path);
+      return fetch(input, init);
+    };
+    const started = Date.now();
+    const minute = 60_000;
+    const source = reorderChannelKey('http://dispatcharr:9191', undefined);
+    for (const streamId of STREAMS) {
+      const route = {
+        providerId: ACCOUNT,
+        profileId: 0,
+        route: 'direct_probe',
+        streamId,
+        channelId: streamId,
+      } as const;
+      store.recordProviderObservation(source, {
+        ...route,
+        at: started - 2 * INCIDENT_WINDOW_MS,
+        outcome: 'playable',
+      });
+      store.recordProviderObservation(source, {
+        ...route,
+        at: started,
+        outcome: 'rate_limited',
+      });
+    }
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started + minute);
+    try {
+      const worker = runner({ PODIUM_DRY_RUN: 'true' });
+      const first = await worker.runOnce();
+      expect(first.paused).toBe(false);
+      expect(first).toMatchObject({
+        probed: 0,
+        deferred: STREAMS.length,
+        nextEligibleAt: started + 5 * minute,
+      });
+      const streamsBefore = crawls.length;
+      const runsBefore = store.recentRuns().length;
+
+      // Still idle, still before the retry: the pause holds, the stream
+      // catalogue is not re-fetched, no run row is written, and the deferred
+      // count and retry time stand.
+      const second = await worker.runOnce();
+      expect(second.paused).toBe(true);
+      expect(second.deferred).toBe(STREAMS.length);
+      expect(second.nextEligibleAt).toBe(started + 5 * minute);
+      expect(crawls).toHaveLength(streamsBefore);
+      expect(listings).toHaveLength(2);
+      expect(store.recentRuns()).toHaveLength(runsBefore);
+
+      // The retry time ends the pause on schedule: the recovery probe runs,
+      // and that pass pays the catalogue it needed.
+      clock.mockReturnValue(started + 5 * minute);
+      const third = await worker.runOnce();
+      expect(third.paused).toBe(false);
+      expect(third.probed).toBe(1);
+      expect(crawls.length).toBeGreaterThan(streamsBefore);
+    } finally {
+      clock.mockRestore();
+      globalThis.fetch = fetch;
+    }
+  });
+
   const clean = (heldMs = 10_000): SoakResult => ({
     legs: [{ startedAt: Date.now(), heldMs, dropped: false, failedDial: false, error: '' }],
     heldMs,
