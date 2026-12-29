@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { renderMetrics } from './metrics';
 import type { ProbeResult } from './probe';
 import { score } from './scoring';
+import { followUpCycle } from './soak-follow-ups';
 import { Store } from './store';
 import { VERSION } from './version';
 
@@ -292,6 +293,84 @@ describe('renderMetrics', () => {
     expect(m.get('podium_teamarr_sync_total{outcome="refused"}')).toBe(0);
     expect(m.get('podium_teamarr_sync_total{outcome="failed"}')).toBe(0);
     expect(m.get('podium_teamarr_last_push_timestamp_seconds')).toBe(0);
+  });
+
+  it('zero-fills the soak follow-up series before any follow-up exists', () => {
+    const m = parse(renderMetrics(store, { maxAgeMs: 3600_000, now: NOW }));
+    for (const work of ['confirmation', 'recovery']) {
+      for (const state of ['pending', 'started', 'superseded', 'expired']) {
+        expect(m.get(`podium_soak_follow_ups{work="${work}",state="${state}"}`)).toBe(0);
+      }
+      for (const verdict of [
+        'confirmed_fault',
+        'ruled_out',
+        'reconfirmed_fault',
+        'verified_recovery',
+        'holding_screen',
+      ]) {
+        expect(m.get(`podium_soak_follow_up_verdicts{work="${work}",verdict="${verdict}"}`)).toBe(
+          0,
+        );
+      }
+    }
+  });
+
+  it('partitions retained follow-ups by lifecycle state and verdict', () => {
+    // One of each: opened but unanswered, recorded but not started, past
+    // expiry unanswered, replaced by a newer cycle, and one that delivered.
+    const startedCycle = followUpCycle('confirmation', [1], ['e'], NOW - 60_000, NOW + 600_000);
+    const pendingCycle = followUpCycle('confirmation', [2], ['e'], NOW, NOW + 600_000);
+    const expiredCycle = followUpCycle('recovery', [4], ['e'], NOW - 120_000, NOW - 1);
+    const supersededCycle = followUpCycle('recovery', [5], ['old'], NOW, NOW + 600_000);
+    const replacementCycle = followUpCycle('recovery', [5], ['new'], NOW, NOW + 600_000);
+    const verdictCycle = followUpCycle('confirmation', [6], ['e'], NOW, NOW + 600_000);
+    store.recordSoakFollowUps(
+      [startedCycle, pendingCycle, expiredCycle, supersededCycle, replacementCycle, verdictCycle],
+      NOW,
+    );
+    store.startSoakFollowUp(startedCycle.key, NOW - 30_000);
+    // What finishSoak writes when a delivered soak closes the cycle
+    // (store.ts saveSoakResult); written directly so this test stays about
+    // the aggregation, not about re-deriving a verdict from evidence.
+    (
+      store as unknown as {
+        sql: (text: string) => { run: (...p: unknown[]) => { changes: number } };
+      }
+    )
+      .sql('UPDATE soak_follow_ups SET finished_at = ?, verdict = ? WHERE key = ?')
+      .run(NOW, 'confirmed_fault', verdictCycle.key);
+
+    const counts = store.soakFollowUpCounts(NOW);
+    expect(counts.get('confirmation')).toMatchObject({
+      pending: 1,
+      started: 1,
+      superseded: 0,
+      expired: 0,
+    });
+    expect(counts.get('recovery')).toMatchObject({
+      // The replacement itself is recorded and unanswered: its own pending row.
+      pending: 1,
+      started: 0,
+      superseded: 1,
+      expired: 1,
+    });
+    expect(counts.get('confirmation')?.verdicts.get('confirmed_fault')).toBe(1);
+
+    const m = parse(renderMetrics(store, { maxAgeMs: 3600_000, now: NOW }));
+    expect(m.get('podium_soak_follow_ups{work="confirmation",state="started"}')).toBe(1);
+    expect(m.get('podium_soak_follow_ups{work="confirmation",state="pending"}')).toBe(1);
+    expect(m.get('podium_soak_follow_ups{work="recovery",state="pending"}')).toBe(1);
+    expect(m.get('podium_soak_follow_ups{work="recovery",state="superseded"}')).toBe(1);
+    expect(m.get('podium_soak_follow_ups{work="recovery",state="expired"}')).toBe(1);
+    expect(
+      m.get('podium_soak_follow_up_verdicts{work="confirmation",verdict="confirmed_fault"}'),
+    ).toBe(1);
+    // confirmed_fault is a confirmation verdict -- recovery never writes it
+    // -- but the family is zero-filled per work, so a missing series cannot
+    // masquerade as an answer.
+    expect(m.get('podium_soak_follow_up_verdicts{work="recovery",verdict="confirmed_fault"}')).toBe(
+      0,
+    );
   });
 
   it('counts cached verdicts by liveness', () => {

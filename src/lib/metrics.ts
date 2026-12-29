@@ -12,6 +12,7 @@
 
 import { DEAD_REASONS, type DeadReason, deadReason, type ProbeResult } from './probe';
 import { belowBitrateFloor, DEFAULT_WEIGHTS, isUsable, score } from './scoring';
+import { FOLLOW_UP_VERDICTS, FOLLOW_UP_WORKS, type FollowUpVerdict } from './soak-follow-ups';
 import { channelStability, dropsPerHour, MIN_FAILURES } from './stability';
 import { type Progress, STALE_LOCK_MS, type Store } from './store';
 import { VERSION } from './version';
@@ -447,6 +448,52 @@ export function renderMetrics(store: Store, options: MetricsOptions): string {
   } catch {
     // The ledger is an extra, not a dependency: a table that cannot be read
     // must not take the whole metrics endpoint down with it.
+  }
+
+  // --- soak follow-up verdicts ----------------------------------------------
+  // Confirmation and recovery checks close with a verdict -- confirmed fault,
+  // ruled out, verified recovery -- but the column was written and never read
+  // by the running app: the only reader pulled the database file and ran the
+  // CI coverage report by hand. These gauges are what a field gate (#657)
+  // watches instead: whether follow-ups are being scheduled, picked up and
+  // answered, and which answer they give. Rows are retained seven days past
+  // their due time and the table trims at 50k, so these are window levels,
+  // not lifetime counters: rate() would read rows aging out the same as
+  // checks finishing -- deltas between scrapes are the closest thing to
+  // throughput, and a drop with no verdicts to match is retention, not a
+  // stoppage.
+  try {
+    const followUps = store.soakFollowUpCounts(now);
+    const zero = () => ({
+      pending: 0,
+      started: 0,
+      superseded: 0,
+      expired: 0,
+      verdicts: new Map<FollowUpVerdict, number>(),
+    });
+    for (const work of FOLLOW_UP_WORKS) {
+      const counts = followUps.get(work) ?? zero();
+      for (const state of ['pending', 'started', 'superseded', 'expired'] as const) {
+        out.add(
+          'podium_soak_follow_ups',
+          'Follow-up checks in the retained window, by lifecycle state. pending: recorded, not started, inside its expiry; started: opened, no verdict yet; superseded: replaced by a newer cycle; expired: past expiry with no verdict.',
+          'gauge',
+          counts[state],
+          { work, state },
+        );
+      }
+      for (const verdict of FOLLOW_UP_VERDICTS) {
+        out.add(
+          'podium_soak_follow_up_verdicts',
+          'Verdicts delivered by follow-up checks in the retained window: what the second look found. confirmed_fault/reconfirmed_fault for confirmation/recovery on a live fault, ruled_out when the fault did not repeat, verified_recovery when the stream healed, holding_screen when a saved reference matched.',
+          'gauge',
+          counts.verdicts.get(verdict) ?? 0,
+          { work, verdict },
+        );
+      }
+    }
+  } catch {
+    // As above: an unreadable follow-up table must not suppress the rest.
   }
 
   // --- freshness -----------------------------------------------------------

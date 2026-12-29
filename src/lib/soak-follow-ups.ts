@@ -1,9 +1,23 @@
 import { createHash } from 'crypto';
 import type { SoakContentEvidence } from './soak-content';
 
-export type FollowUpWork = 'confirmation' | 'recovery';
-export type FollowUpVerdict =
-  'confirmed_fault' | 'ruled_out' | 'reconfirmed_fault' | 'verified_recovery' | 'holding_screen';
+/**
+ * The work values, as the runtime list metrics label and aggregate by. The
+ * unions are derived from these lists -- not the other way round -- so a new
+ * member cannot appear in one and silently vanish from the other.
+ */
+export const FOLLOW_UP_WORKS = ['confirmation', 'recovery'] as const;
+export type FollowUpWork = (typeof FOLLOW_UP_WORKS)[number];
+
+/** The verdicts followUpVerdict can deliver. */
+export const FOLLOW_UP_VERDICTS = [
+  'confirmed_fault',
+  'ruled_out',
+  'reconfirmed_fault',
+  'verified_recovery',
+  'holding_screen',
+] as const;
+export type FollowUpVerdict = (typeof FOLLOW_UP_VERDICTS)[number];
 
 export interface SoakFollowUp {
   key: string;
