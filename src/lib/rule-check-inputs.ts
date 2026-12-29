@@ -23,7 +23,7 @@ import {
 } from './server/state';
 import { resolveEnv } from './settings';
 import type { Store } from './store';
-import { type ChannelInput, factsFor, type StreamFacts } from './teamarr';
+import { type ChannelInput, factsFor } from './teamarr';
 import { type MatchIndex, matchKey } from './teamarr-match';
 
 export interface CheckInputs {
@@ -62,7 +62,9 @@ export function checkInputs(snap: Snapshot, store: Store): CheckInputs {
   // Every verdict in one read rather than per channel: a stream on several
   // channels is one row, and the chunking already lives in the store. The
   // ledger read beside it for the same reason -- the stats each row is scored
-  // against must carry the same stability view a publish would write.
+  // against must carry the same stability view a publish would write, and so
+  // must the rank that chooses Podium's pick, or the two sides of one row
+  // would disagree about how stable a stream is.
   const verdicts = store.verdicts([...new Set(snap.channels.flatMap((c) => c.streams))]);
   const stability = store.stabilityRecords();
 
@@ -72,7 +74,7 @@ export function checkInputs(snap: Snapshot, store: Store): CheckInputs {
     const groupName = channel.groupId === null ? undefined : groupNames.get(channel.groupId);
     const policy = eligibility.policyFor(channel.groupId, groupName);
 
-    const streams: Array<{ facts: StreamFacts; stepOrder: number }> = [];
+    const streams: ChannelInput['streams'] = [];
     channel.streams.forEach((streamId, position) => {
       const stream = streamById.get(streamId);
       const verdict = verdicts.get(streamId);
@@ -90,6 +92,7 @@ export function checkInputs(snap: Snapshot, store: Store): CheckInputs {
           stability.get(streamId),
         ),
         stepOrder: position,
+        stability: stability.get(streamId),
       });
     });
 
