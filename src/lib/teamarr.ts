@@ -307,7 +307,7 @@ interface ChannelCheck {
    * is worse than one that reads `true` for a reason.
    */
   managed: boolean;
-  /** Teamarr's first pick is the one the measurements would have chosen. */
+  /** Teamarr's first pick is the one Podium's ranking would have chosen. */
   agree: boolean;
   /**
    * Two or more streams tie at the top of Teamarr's ordering.
@@ -405,8 +405,8 @@ export function byTeamarrPoints<T extends { points: number; stepOrder: number }>
 }
 
 /**
- * Compare the order Teamarr's rules produce against the order the measurements
- * justify, channel by channel.
+ * Compare the order Teamarr's rules produce against the order Podium's ranking
+ * would write, channel by channel.
  *
  * Podium's side is `rank()` -- the same function that decides what a pass would
  * write -- rather than a second opinion assembled here. If the two disagreed,
