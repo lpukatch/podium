@@ -383,6 +383,13 @@ export interface ChannelInput {
     facts: StreamFacts;
     stepOrder: number;
     /**
+     * The owning provider, when the caller has it. In `provider` mode `rank`
+     * orders equally-stable streams by provider tier before it ever reaches
+     * quality, so leaving this out collapses every entry onto one tier and
+     * the check measures an order no pass would write.
+     */
+    providerId?: number;
+    /**
      * The ledger's view of the stream, when the caller has one. `rank` sinks
      * a stream the ledger shows flapping and moves the score by the stability
      * weight, so leaving this out ranks Podium's side without the terms a
@@ -441,13 +448,19 @@ export function checkRules(
         points: scores.get(facts.streamId)!.points,
       }))
       .sort(byTeamarrPoints);
-    const entries: RankEntry[] = channel.streams.map(({ facts, stepOrder, stability }) => ({
-      streamId: facts.streamId,
-      stepOrder,
-      providerId: 0,
-      result: facts.result,
-      stability,
-    }));
+    const entries: RankEntry[] = channel.streams.map(
+      ({ facts, stepOrder, providerId, stability }) => ({
+        streamId: facts.streamId,
+        stepOrder,
+        // 0 is the standing stand-in for an unknown provider -- the pass's
+        // own entry builder falls back to it -- and no provider account is
+        // ever named 0, so the default ranks exactly as an absent preference
+        // did. The seam only closes when the caller supplies the real id.
+        providerId: providerId ?? 0,
+        result: facts.result,
+        stability,
+      }),
+    );
     const measured = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
 
     const factsById = new Map(channel.streams.map(({ facts }) => [facts.streamId, facts]));

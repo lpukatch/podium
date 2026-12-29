@@ -480,6 +480,7 @@ describe('checkRules', () => {
     streams: Array<{
       facts: ReturnType<typeof facts>;
       stepOrder: number;
+      providerId?: number;
       stability?: StabilityRecord;
     }>,
     over: { channelId?: number; channelName?: string; managed?: boolean } = {},
@@ -603,6 +604,56 @@ describe('checkRules', () => {
     expect(check.channels[0]?.podium.streamId).toBe(2);
     expect(check.summary.disagreed).toBe(1);
     // The flapping stream is still watchable: a disagreement, not a dead lead.
+    expect(check.summary.deadFirst).toBe(0);
+  });
+
+  it("ranks Podium's side under the provider order", () => {
+    // In provider mode a pass orders equally-stable streams by provider tier
+    // before it ever reaches quality. The check must see those same tiers:
+    // an entry left on the unknown-provider fallback ties on tier with
+    // everything else, quality decides instead, and the measured column
+    // reports an order no pass in this mode would write.
+    const strategy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      mode: 'provider',
+      providerRank: new Map([
+        [1, 0],
+        [2, 1],
+      ]),
+    };
+    const streams = [
+      {
+        // The rules' and quality's pick: 16Mbps from the second-tier provider.
+        facts: facts(1, { providerName: 'Provider A' }, { bitrateKbps: 16_000 }),
+        stepOrder: 0,
+        providerId: 2,
+      },
+      {
+        // 3Mbps from the preferred provider: what a pass writes first.
+        facts: facts(2, { providerName: 'Provider C' }, { bitrateKbps: 3000 }),
+        stepOrder: 1,
+        providerId: 1,
+      },
+    ];
+
+    // With no provider ids every tier is absent, the comparison is inert and
+    // quality decides -- the control, so the assertions below catch the tiers
+    // and nothing else.
+    expect(
+      checkRules(
+        [channel(streams.map((stream) => ({ ...stream, providerId: undefined })))],
+        LIVE_RULES,
+        strategy,
+      ).channels[0]?.podium.streamId,
+    ).toBe(1);
+
+    const check = checkRules([channel(streams)], LIVE_RULES, strategy);
+    expect(check.channels[0]?.podium.streamId).toBe(2);
+    expect(check.summary.disagreed).toBe(1);
+    // Negative: the tier the pass prefers carries less bitrate than the pick
+    // it displaces. The check reports the delta, not a judgement.
+    expect(check.channels[0]?.gapKbps).toBe(-13_000);
+    // Both watchable: a disagreement, not a dead lead.
     expect(check.summary.deadFirst).toBe(0);
   });
 

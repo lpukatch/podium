@@ -92,6 +92,9 @@ export function checkInputs(snap: Snapshot, store: Store): CheckInputs {
           stability.get(streamId),
         ),
         stepOrder: position,
+        // The pass ranks on this in provider mode; the check must see the
+        // same tier a publish would apply.
+        providerId: stream.providerId,
         stability: stability.get(streamId),
       });
     });
