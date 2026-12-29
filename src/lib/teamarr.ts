@@ -307,7 +307,7 @@ interface ChannelCheck {
    * is worse than one that reads `true` for a reason.
    */
   managed: boolean;
-  /** Teamarr's first pick is the one the measurements would have chosen. */
+  /** Teamarr's first pick is the one Podium's ranking would have chosen. */
   agree: boolean;
   /**
    * Two or more streams tie at the top of Teamarr's ordering.
@@ -383,6 +383,13 @@ export interface ChannelInput {
     facts: StreamFacts;
     stepOrder: number;
     /**
+     * The owning provider, when the caller has it. In `provider` mode `rank`
+     * orders equally-stable streams by provider tier before it ever reaches
+     * quality, so leaving this out collapses every entry onto one tier and
+     * the check measures an order no pass would write.
+     */
+    providerId?: number;
+    /**
      * The ledger's view of the stream, when the caller has one. `rank` sinks
      * a stream the ledger shows flapping and moves the score by the stability
      * weight, so leaving this out ranks Podium's side without the terms a
@@ -398,8 +405,8 @@ export function byTeamarrPoints<T extends { points: number; stepOrder: number }>
 }
 
 /**
- * Compare the order Teamarr's rules produce against the order the measurements
- * justify, channel by channel.
+ * Compare the order Teamarr's rules produce against the order Podium's ranking
+ * would write, channel by channel.
  *
  * Podium's side is `rank()` -- the same function that decides what a pass would
  * write -- rather than a second opinion assembled here. If the two disagreed,
@@ -441,14 +448,20 @@ export function checkRules(
         points: scores.get(facts.streamId)!.points,
       }))
       .sort(byTeamarrPoints);
-    const entries: RankEntry[] = channel.streams.map(({ facts, stepOrder, stability }) => ({
-      streamId: facts.streamId,
-      stepOrder,
-      providerId: 0,
-      result: facts.result,
-      stability,
-    }));
-    const measured = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
+    const entries: RankEntry[] = channel.streams.map(
+      ({ facts, stepOrder, providerId, stability }) => ({
+        streamId: facts.streamId,
+        stepOrder,
+        // 0 is the standing stand-in for an unknown provider -- the pass's
+        // own entry builder falls back to it -- and no provider account is
+        // ever named 0, so the default ranks exactly as an absent preference
+        // did. The seam only closes when the caller supplies the real id.
+        providerId: providerId ?? 0,
+        result: facts.result,
+        stability,
+      }),
+    );
+    const ranked = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
 
     const factsById = new Map(channel.streams.map(({ facts }) => [facts.streamId, facts]));
     const view = (streamId: number): PickView => {
@@ -469,7 +482,7 @@ export function checkRules(
     };
 
     const teamarrPick = byPoints[0]!.facts.streamId;
-    const podiumPick = measured[0]!;
+    const podiumPick = ranked[0]!;
     const top = scores.get(teamarrPick)?.points ?? 0;
     const runnerUp = scores.get(byPoints[1]!.facts.streamId)?.points ?? 0;
     const teamarr = view(teamarrPick);

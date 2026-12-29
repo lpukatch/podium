@@ -60,6 +60,45 @@ describe('checkInputs audio classification', () => {
   });
 });
 
+describe('checkInputs provider threading', () => {
+  it('carries the owning provider beside the facts, so rank sees the tier a pass sees', () => {
+    // In provider mode `checkRules` ranks on this field. A builder that
+    // dropped it would leave every entry on the unknown-provider fallback and
+    // the check would measure an order no pass in that mode writes.
+    const store = new Store(':memory:');
+    try {
+      for (const id of [1, 2]) {
+        store.put(id, 'h', { alive: true, bitrateKbps: 128, audioCodec: 'aac' } as ProbeResult);
+      }
+      // Ids crossed against providers: a fixture where stream id and provider
+      // id move together cannot tell a copied id from the real one.
+      const snap = {
+        channels: [{ id: 1, name: 'Channel', groupId: 1, isRadio: false, streams: [1, 2] }],
+        streams: [
+          { id: 1, name: 'Stream 1', providerId: 7, groupId: 1 },
+          { id: 2, name: 'Stream 2', providerId: 3, groupId: 1 },
+        ],
+        providers: [
+          { id: 3, name: 'Preferred' },
+          { id: 7, name: 'Second tier' },
+        ],
+        groups: [{ id: 1, name: 'General' }],
+        fetchedAt: Date.now(),
+      } as Snapshot;
+      const byStream = new Map(
+        (checkInputs(snap, store).channels[0]?.streams ?? []).map((s) => [
+          s.facts.streamId,
+          s.providerId,
+        ]),
+      );
+      expect(byStream.get(1)).toBe(7);
+      expect(byStream.get(2)).toBe(3);
+    } finally {
+      store.close();
+    }
+  });
+});
+
 describe('checkInputs stability threading', () => {
   it('carries the ledger record beside the facts, so rank sees what a pass sees', () => {
     // `factsFor` folds the record into `stats.quality_score`, but `checkRules`

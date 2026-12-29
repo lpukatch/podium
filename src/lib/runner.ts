@@ -3741,6 +3741,7 @@ export class Runner {
             stability.get(streamId),
           ),
           stepOrder: position,
+          providerId: stream.providerId,
           stability: stability.get(streamId),
         });
       });
