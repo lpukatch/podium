@@ -1785,7 +1785,20 @@ export class Runner {
         (previous.nextDueAt === null || previous.nextDueAt > now) &&
         (previous.nextEligibleAt === null || previous.nextEligibleAt > now);
 
-      if (catalogueUnchanged && !activity.idle && previous.deferred > 0) {
+      // Idle belongs in this pause too. When nobody is watching every lane
+      // opens at its full cap -- `laneLimits` reserves nothing and subtracts
+      // no viewers -- so capacity cannot defer anything, and a deferred-only
+      // idle pass means the rate-limit back-off is holding a route until
+      // `nextEligibleAt`, which the gate already honours: the pause ends
+      // exactly when the recovery probe becomes due. Excluding idle used to
+      // send those passes into a full catalogue crawl every tick for the
+      // length of the incident -- the same once-a-minute crawl to defer the
+      // same streams again that the unrunnable exclusion below exists to
+      // prevent -- because the loop counts deferred work as `worked` and
+      // never takes the idle sleep either. Nothing waits longer than it
+      // would have: a viewer arriving changes activityKey, due and eligible
+      // times end the pause by clock, and the freshness bound above caps it.
+      if (catalogueUnchanged && previous.deferred > 0) {
         this.emit({
           phase: 'paused',
           deferred: previous.deferred,
