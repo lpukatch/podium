@@ -379,7 +379,17 @@ export interface ChannelInput {
   /** The channel's resolution ceiling, resolved the same way. */
   maxResolution?: MaxResolution;
   preferredAudioLanguage?: string;
-  streams: Array<{ facts: StreamFacts; stepOrder: number }>;
+  streams: Array<{
+    facts: StreamFacts;
+    stepOrder: number;
+    /**
+     * The ledger's view of the stream, when the caller has one. `rank` sinks
+     * a stream the ledger shows flapping and moves the score by the stability
+     * weight, so leaving this out ranks Podium's side without the terms a
+     * pass applies -- and the check reports an order no pass would write.
+     */
+    stability?: StabilityRecord;
+  }>;
 }
 
 /** Score order, using the catalogue order to break ties. */
@@ -431,11 +441,12 @@ export function checkRules(
         points: scores.get(facts.streamId)!.points,
       }))
       .sort(byTeamarrPoints);
-    const entries: RankEntry[] = channel.streams.map(({ facts, stepOrder }) => ({
+    const entries: RankEntry[] = channel.streams.map(({ facts, stepOrder, stability }) => ({
       streamId: facts.streamId,
       stepOrder,
       providerId: 0,
       result: facts.result,
+      stability,
     }));
     const measured = rank(entries, withChannelRanking(strategy, channel), channel.audioOnly);
 

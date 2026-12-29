@@ -10,8 +10,9 @@ import { describe, expect, it } from 'vitest';
 import { ASSIGNED, DEFAULT_POLICY, Eligibility } from './eligibility';
 import type { ProbeResult } from './probe';
 import { reorderChannelKey } from './reorder-history';
-import { DEFAULT_STRATEGY } from './scoring';
+import { DEFAULT_STRATEGY, type RankStrategy } from './scoring';
 import type { Snapshot } from './server/state';
+import type { StabilityRecord } from './stability';
 import { MAX_MISSES_PER_CHECK, Store } from './store';
 import {
   checkRules,
@@ -476,7 +477,11 @@ describe('compileRules', () => {
 
 describe('checkRules', () => {
   const channel = (
-    streams: Array<{ facts: ReturnType<typeof facts>; stepOrder: number }>,
+    streams: Array<{
+      facts: ReturnType<typeof facts>;
+      stepOrder: number;
+      stability?: StabilityRecord;
+    }>,
     over: { channelId?: number; channelName?: string; managed?: boolean } = {},
   ) => ({
     channelId: over.channelId ?? 1,
@@ -554,6 +559,51 @@ describe('checkRules', () => {
       DEFAULT_STRATEGY,
     );
     expect(capped.channels[0]?.podium.streamId).toBe(2);
+  });
+
+  it("ranks Podium's side under the ledger's drop-rate view", () => {
+    // A pass hands `rank` the stability ledger, and `rank` sinks a stream it
+    // shows flapping below every fit one. The measured column is only what a
+    // pass would write if that record travels with the stream into the check.
+    const strategy: RankStrategy = {
+      ...DEFAULT_STRATEGY,
+      weights: { ...DEFAULT_STRATEGY.weights, maxDropsPerHour: 1 },
+    };
+    const flapping: StabilityRecord = {
+      streamId: 1,
+      legs: 4,
+      breaks: 3,
+      stalls: 0,
+      // Three minutes of watching, three failovers: 60 drops an hour, against
+      // the 1 the policy allows, on a stream the rules score highest.
+      watchedMs: 180_000,
+      stalledMs: 0,
+      lastSeenAt: 900,
+    };
+    const streams = [
+      {
+        facts: facts(1, { providerName: 'Provider A' }, { bitrateKbps: 16_000 }),
+        stepOrder: 0,
+        stability: flapping,
+      },
+      { facts: facts(2, { providerName: 'Provider C' }, { bitrateKbps: 3000 }), stepOrder: 1 },
+    ];
+
+    // Without the record the rules' pick stands -- the control, so what the
+    // assertions below catch is the ledger and nothing else.
+    expect(
+      checkRules(
+        [channel(streams.map((stream) => ({ ...stream, stability: undefined })))],
+        LIVE_RULES,
+        strategy,
+      ).channels[0]?.podium.streamId,
+    ).toBe(1);
+
+    const check = checkRules([channel(streams)], LIVE_RULES, strategy);
+    expect(check.channels[0]?.podium.streamId).toBe(2);
+    expect(check.summary.disagreed).toBe(1);
+    // The flapping stream is still watchable: a disagreement, not a dead lead.
+    expect(check.summary.deadFirst).toBe(0);
   });
 
   it('agrees when the rules and the measurements point the same way', () => {

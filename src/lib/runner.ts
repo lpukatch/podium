@@ -3741,6 +3741,7 @@ export class Runner {
             stability.get(streamId),
           ),
           stepOrder: position,
+          stability: stability.get(streamId),
         });
       });
       if (streams.length < 2) continue;

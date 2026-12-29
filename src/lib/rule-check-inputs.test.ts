@@ -59,3 +59,46 @@ describe('checkInputs audio classification', () => {
     }
   });
 });
+
+describe('checkInputs stability threading', () => {
+  it('carries the ledger record beside the facts, so rank sees what a pass sees', () => {
+    // `factsFor` folds the record into `stats.quality_score`, but `checkRules`
+    // builds Podium's pick from the tuple itself: if the record stops at the
+    // stats, the row reports a score its own ordering was computed without.
+    const store = new Store(':memory:');
+    try {
+      const now = Date.now();
+      for (const id of [1, 2]) {
+        store.put(id, 'h', { alive: true, bitrateKbps: 128, audioCodec: 'aac' } as ProbeResult);
+      }
+      store.recordLegs(
+        [1, 2].map((streamId) => ({
+          channelKey: 'k',
+          channelId: 1,
+          streamId,
+          startedAt: now - 600_000,
+          endedAt: now - 300_000,
+          watchedMs: 300_000,
+          stalledMs: 0,
+          stalls: 0,
+          ended: 'failover',
+        })),
+      );
+      const snap = {
+        channels: [{ id: 1, name: 'Channel', groupId: 1, isRadio: false, streams: [1, 2] }],
+        streams: [1, 2].map((id) => ({ id, name: `Stream ${id}`, providerId: 1, groupId: 1 })),
+        providers: [{ id: 1, name: 'Provider' }],
+        groups: [{ id: 1, name: 'General' }],
+        fetchedAt: now,
+      } as Snapshot;
+      const streams = checkInputs(snap, store).channels[0]?.streams ?? [];
+      expect(streams).toHaveLength(2);
+      for (const stream of streams) {
+        expect(stream.stability?.legs).toBeGreaterThan(0);
+        expect(stream.stability?.breaks).toBeGreaterThan(0);
+      }
+    } finally {
+      store.close();
+    }
+  });
+});
