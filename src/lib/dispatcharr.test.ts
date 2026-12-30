@@ -379,6 +379,18 @@ describe('transformUrl', () => {
     expect(transformUrl(url, grouped, '\\g<1>/live/ahh/999/\\g<2>')).toBe(expected);
   });
 
+  it('reads the numeric $<n> spelling, rather than copying it through', () => {
+    // Dispatcharr converts `$<2>` to `\\g<2>` exactly as it converts `$<user>`
+    // to `\\g<user>`, and re.sub reads the result as group 2 -- so a profile
+    // authored this way works upstream. JS group names cannot be all digits,
+    // so copied through, `$<2>` stays literal text in the URL the probe
+    // fetches, where `\\g<2>` of the same profile would have substituted.
+    const grouped = '^(.*)/live/[^/]+/[^/]+/(.*)$';
+    const expected = 'http://crx.watch/live/ahh/999/1234.ts';
+    expect(transformUrl(url, grouped, '$<1>/live/ahh/999/$<2>')).toBe(expected);
+    expect(transformUrl(url, grouped, '\\g<1>/live/ahh/999/$<2>')).toBe(expected);
+  });
+
   it('backreferences a Python-style named group with (?P=name)', () => {
     expect(transformUrl('http://a/x-crx-crx/1.ts', '(?P<h>crx)-(?P=h)', 'ok')).toBe(
       'http://a/x-ok/1.ts',

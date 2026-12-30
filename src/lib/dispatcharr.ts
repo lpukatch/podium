@@ -504,7 +504,11 @@ function toJsSearch(searchPattern: string): string {
  * both must land on the same URL here. That cuts three ways:
  *
  *   - JS spellings (`$1`, `$<name>`) pass through, since `String.replace`
- *     already reads them as Dispatcharr's conversion of them does.
+ *     already reads them as Dispatcharr's conversion of them does -- except
+ *     a numeric `$<n>`, which becomes `$n`. JS group names cannot be all
+ *     digits, so `String.replace` reads `$<n>` as a named reference no
+ *     group can carry and copies it through as literal text, where the
+ *     `\g<n>` spelling of the same profile substitutes.
  *   - Python spellings (`\1`, `\g<1>`, `\g<name>`) become their JS
  *     equivalents. Left alone they are literal text to `String.replace`, which
  *     is how a working second login ends up probing a URL like
@@ -524,9 +528,15 @@ function toJsReplacement(replacePattern: string): string | null {
     const ch = replacePattern.charAt(i);
 
     if (ch === '$') {
-      const ref = /^(?:\d{1,2}|<[A-Za-z_][A-Za-z0-9_]*>)/.exec(rest);
-      out += ref ? `$${ref[0]}` : '$$';
-      i += 1 + (ref ? ref[0].length : 0);
+      const ref = /^(?:(\d{1,2})|<(?:([A-Za-z_][A-Za-z0-9_]*)|(\d{1,2}))>)/.exec(rest);
+      if (!ref) {
+        out += '$$';
+        i += 1;
+        continue;
+      }
+      const [whole, bare, name, bracketed] = ref;
+      out += name !== undefined ? `$<${name}>` : `$${bare ?? bracketed}`;
+      i += 1 + whole.length;
       continue;
     }
     if (ch !== '\\') {
