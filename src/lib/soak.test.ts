@@ -258,7 +258,10 @@ describe('soakStream', () => {
         seconds: 240,
         ffmpegPath: ffmpeg,
         backoffMs: [0],
+        // `now` stamps the legs, `monotonic` runs their durations: the point
+        // of the fake clock is a held time no wall clock could fake.
         now: () => clock,
+        monotonic: () => clock,
         onConnect: (at, retryAfter) => {
           opens.push({ at, cause: retryAfter });
           clock += 48_000;
@@ -852,10 +855,45 @@ describe('soakStream', () => {
   });
 
   it('spends nothing when the budget is already gone', async () => {
-    // `now` is injected so the loop's own deadline arithmetic can be driven
-    // without waiting for a clock.
-    const result = await soakStream(URL_, { seconds: 0, now: () => 1_000 });
+    // A zero-second window is empty before the first dial: no leg runs.
+    const result = await soakStream(URL_, { seconds: 0 });
     expect(result.legs).toEqual([]);
     expect(result.heldMs).toBe(0);
+  });
+
+  it.runIf(usable)('keeps its window through a wall-clock step backwards', async () => {
+    // NTP corrections step Date.now while this process keeps running -- the
+    // worker loop treats those steps as real (loop.ts). The soak's budget and
+    // the durations it reports are measured on the monotonic clock, so a step
+    // backwards mid-leg must neither grant the window extra time nor shrink
+    // the held time a drop is judged by. (The leg's own kill is a timer, so
+    // it never followed the wall clock.)
+    const realNow = Date.now;
+    const t0 = realNow();
+    let calls = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      calls += 1;
+      return calls === 1 ? t0 : t0 - 30_000;
+    });
+    const closed: number[] = [];
+    try {
+      const result = await soakStream(URL_, {
+        seconds: 3,
+        ffmpegPath: holds,
+        onDisconnect: (heldMs) => closed.push(heldMs),
+      });
+      // One clean leg of the asked-for length: not the extra 30s a backwards
+      // step would grant the window, and not a negative or shrunken held time.
+      expect(result.legs).toHaveLength(1);
+      expect(result.legs[0]?.dropped).toBe(false);
+      expect(result.legs[0]?.failedDial).toBe(false);
+      expect(result.legs[0]?.heldMs).toBeGreaterThanOrEqual(2_500);
+      expect(result.legs[0]?.heldMs).toBeLessThan(4_500);
+      expect(result.heldMs).toBe(result.legs[0]?.heldMs);
+      expect(closed).toEqual([result.legs[0]?.heldMs]);
+    } finally {
+      vi.mocked(Date.now).mockRestore();
+    }
+    expect(realNow() - t0).toBeLessThan(5_500);
   });
 });

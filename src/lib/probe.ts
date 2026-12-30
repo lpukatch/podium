@@ -1005,13 +1005,16 @@ export interface SoakResult {
  *
  * So ffmpeg is given no length at all, and this process kills it on its own
  * clock. The question being asked is "did the connection end before we ended
- * it", and only a wall-clock deadline can answer that; no media timestamp
- * can.
+ * it", and only this process's own deadline can answer that; no media
+ * timestamp can. That deadline, and every duration the soak reports, run on
+ * the monotonic clock rather than the wall clock: NTP steps both of them, and
+ * a step backwards mid-soak would otherwise grant the window extra time and
+ * shrink a leg's held time until a real drop read as a failed dial.
  */
 export async function soakStream(
   url: string,
   options: {
-    /** Total wall time to spend, across every connection. */
+    /** Total time to spend, across every connection, on the monotonic clock. */
     seconds?: number;
     userAgent?: string;
     ffmpegPath?: string;
@@ -1059,8 +1062,22 @@ export async function soakStream(
      * precisely the capacity the abort exists to hand back.
      */
     stop?: () => boolean;
-    /** Injected by the tests; defaults to the real clock. */
+    /**
+     * Stamps the wall-clock timestamps a soak reports -- each leg's
+     * `startedAt`, the `onConnect` calls -- so they line up with the rest of
+     * the store. The window itself and every duration are measured on the
+     * monotonic clock whatever this returns, so a test cannot drive the
+     * budget through it. Injected by the tests; defaults to the real clock.
+     */
     now?: () => number;
+    /**
+     * The clock durations are measured on -- the window, the backoff waits,
+     * each leg's held time. The wall clock that `now` reads is stepped by
+     * NTP while this process keeps running, so durations may not follow it.
+     * Injected by the tests to fake long legs instantly; defaults to the
+     * process's monotonic clock.
+     */
+    monotonic?: () => number;
   } = {},
 ): Promise<SoakResult> {
   const {
@@ -1087,7 +1104,17 @@ export async function soakStream(
   };
   if (rejectUrl(url)) return empty;
 
-  const deadline = now() + seconds * 1000;
+  // The window and every duration below are measured on this process's
+  // monotonic clock, not the wall clock the worker loop treats as steppable
+  // (loop.ts cites NTP among the steps it must survive). A correction stepped
+  // backwards must not let a soak overrun its budget or shrink a leg's held
+  // time until the far end's drop reads as a failed dial; one stepped forward
+  // must not cut the window short. Only the stamps (`startedAt`, onConnect)
+  // stay on the caller's clock, so they keep lining up with the rest of the
+  // store. The leg's own kill is already a timer, which no wall-clock step
+  // moves.
+  const monotonic = options.monotonic ?? (() => performance.now());
+  const deadline = monotonic() + seconds * 1000;
   const legs: SoakLeg[] = [];
   let deadInARow = 0;
   let retries = 0;
@@ -1126,7 +1153,7 @@ export async function soakStream(
     stopped: wasStopped,
   });
 
-  while (now() < deadline) {
+  while (monotonic() < deadline) {
     if (stop?.()) {
       wasStopped = true;
       break;
@@ -1140,24 +1167,27 @@ export async function soakStream(
       const wait = Math.max(stepped ?? 0, minGapMs);
       retries += 1;
       if ((wait ?? 0) > 0) {
-        const waitUntil = Math.min(now() + (wait ?? 0), deadline);
-        while (now() < waitUntil) {
+        const waitUntil = Math.min(monotonic() + (wait ?? 0), deadline);
+        while (monotonic() < waitUntil) {
           if (stop?.()) {
             wasStopped = true;
             break;
           }
-          await new Promise((resolve) => setTimeout(resolve, Math.min(250, waitUntil - now())));
+          await new Promise((resolve) =>
+            setTimeout(resolve, Math.min(250, waitUntil - monotonic())),
+          );
         }
         if (wasStopped) break;
       }
     }
 
-    const remainingMs = deadline - now();
+    const remainingMs = deadline - monotonic();
     // Too little left for a connection to establish and show anything; it
     // would only be recorded as a failed dial it did not earn.
     if (remainingMs < SOAK_DIAL_FLOOR_MS) break;
 
     const startedAt = now();
+    const legStarted = monotonic();
     onConnect?.(startedAt, retryAfter);
     const leg = await runSoakLeg(url, {
       ms: remainingMs,
@@ -1172,7 +1202,7 @@ export async function soakStream(
     });
     const { error, stopped, ranOut, matchedLoop } = leg;
     const completed = ranOut || Boolean(matchedLoop);
-    const heldMs = now() - startedAt;
+    const heldMs = Math.round(monotonic() - legStarted);
     onDisconnect?.(heldMs);
     if (stopped) {
       // Killed on the way out, not dropped by the far end. Recording it as a
@@ -1281,7 +1311,7 @@ function mergeSoakVideoCoverage(
 function runSoakLeg(
   url: string,
   options: {
-    /** Wall clock to hold the connection for, after which this process ends it. */
+    /** How long to hold the connection for, after which this process ends it. */
     ms: number;
     userAgent: string;
     ffmpegPath: string;
