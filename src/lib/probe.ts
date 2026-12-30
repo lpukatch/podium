@@ -898,7 +898,7 @@ const SOAK_BACKOFF_MS = [2_000, 5_000, 15_000];
 interface SoakLeg {
   /** When the connection was opened, on the soak's clock. */
   startedAt: number;
-  /** Wall time of the attempt, in milliseconds. */
+  /** Held time of the attempt, in milliseconds, on the monotonic clock. */
   heldMs: number;
   /**
    * True when a connection that had been serving was ended by the far end
@@ -990,7 +990,7 @@ export interface SoakResult {
  * wall time it lasted is the leg. The passive ledger records the same events
  * from the playback side, so both feed the same score.
  *
- * ## Why the deadline is a wall-clock kill and not `-t`
+ * ## Why the deadline is a kill on this process's own clock and not `-t`
  *
  * This used to hand ffmpeg `-t <seconds>` and call any leg that came back early
  * a drop. `-t` is *media* time. A live provider sends a burst of buffered
@@ -1048,7 +1048,7 @@ export async function soakStream(
     minGapMs?: number;
     /** Called at each open, with the reason for a retry if this is a reopen. */
     onConnect?: (at: number, retryAfter?: SoakRetryCause) => void;
-    /** Wall time of every open attempt, including aborted or sampler-failed legs. */
+    /** Held time of every open attempt, including aborted or sampler-failed legs, on the monotonic clock. */
     onDisconnect?: (heldMs: number) => void;
     /**
      * Polled to decide whether to stop early -- a viewer arriving, or the
@@ -1371,7 +1371,8 @@ function runSoakLeg(
     ...(visual ? ['-max_pixels:v', String(SOAK_VIDEO_MAX_PIXELS)] : []),
     ...userAgentArgs(url, options.userAgent),
     ...protocolArgs(url),
-    // Deliberately no `-t`. See "Why the deadline is a wall-clock kill" on
+    // Deliberately no `-t`. See "Why the deadline is a kill on this process's
+    // own clock" on
     // `soakStream`: a media-time limit is reached early by any feed that
     // bursts on connect, which every live provider does.
     '-i',
