@@ -197,8 +197,13 @@ describe('the soak phase', () => {
         deferred: STREAMS.length - 1,
       });
       clock.mockReturnValue(started + 6 * minute);
+      // The recovery probe re-rate-limited the route, so nothing else may run
+      // until the new retry. That pass used to re-fetch the whole stream
+      // catalogue to learn the same deferral again; it now reads the retry
+      // back from the stored incidents, pauses, and carries the wake forward.
       expect(await worker.runOnce()).toMatchObject({
-        probed: 0,
+        paused: true,
+        probed: 1,
         deferred: STREAMS.length - 1,
         nextEligibleAt: started + 10 * minute,
       });
@@ -291,6 +296,75 @@ describe('the soak phase', () => {
       expect(third.paused).toBe(false);
       expect(third.probed).toBe(1);
       expect(crawls.length).toBeGreaterThan(streamsBefore);
+    } finally {
+      clock.mockRestore();
+      globalThis.fetch = fetch;
+    }
+  });
+
+  it('runs a past-due recovery probe instead of pausing on the expired retry', async () => {
+    // Carrying the earliest incident retry into the pause only works while it
+    // is still ahead of the clock. Once the loop has missed past it, the retry
+    // is not a wake, it is work due now: pausing on it recorded an eligible
+    // time in the past, idled a tick, and only then ran the recovery slot
+    // planning would have spent immediately.
+    store.clearSoaks();
+    writeFileSync(join(dir, 'rules.json'), JSON.stringify({ groups: { 1: 'assigned' } }));
+    const fetch = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      if (new URL(String(input)).pathname !== '/api/channels/channels/') return fetch(input, init);
+      return Response.json({
+        count: 1,
+        next: null,
+        results: [{ id: 1, name: 'Linear', channel_group_id: 1, streams: STREAMS, uuid: 'linear' }],
+      });
+    };
+    const started = Date.now();
+    const minute = 60_000;
+    const source = reorderChannelKey('http://dispatcharr:9191', undefined);
+    for (const streamId of STREAMS) {
+      const route = {
+        providerId: ACCOUNT,
+        profileId: 0,
+        route: 'direct_probe',
+        streamId,
+        channelId: streamId,
+      } as const;
+      store.recordProviderObservation(source, {
+        ...route,
+        at: started - 2 * INCIDENT_WINDOW_MS,
+        outcome: 'playable',
+      });
+      store.recordProviderObservation(source, {
+        ...route,
+        at: started,
+        outcome: 'rate_limited',
+      });
+    }
+
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started + minute);
+    try {
+      const worker = runner({ PODIUM_DRY_RUN: 'true' });
+      expect(await worker.runOnce()).toMatchObject({
+        probed: 0,
+        deferred: STREAMS.length,
+        nextEligibleAt: started + 5 * minute,
+      });
+
+      // The retry time ends the first pause: the recovery slot is spent here.
+      clock.mockReturnValue(started + 5 * minute);
+      expect(await worker.runOnce()).toMatchObject({
+        probed: 1,
+        deferred: STREAMS.length - 1,
+      });
+
+      // Now the loop skips the whole recovery window. The stored incident's
+      // retry sits behind the clock, so the pass must run and probe -- not
+      // pause on the expired time.
+      clock.mockReturnValue(started + 11 * minute);
+      const late = await worker.runOnce();
+      expect(late.paused).toBe(false);
+      expect(late.probed).toBe(1);
     } finally {
       clock.mockRestore();
       globalThis.fetch = fetch;

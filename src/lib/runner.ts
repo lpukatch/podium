@@ -1290,11 +1290,15 @@ export interface RunSummary {
    */
   nextEligibleAt: number | null;
   /**
-   * Streams needing a probe that a provider lane actually existed for this
-   * pass. The subset of `backlog` the loop may sleep on: jobs on a saturated
-   * provider are counted as deferred work, and jobs on an inactive one can
-   * never run at all, but anything left here is work this install could have
-   * done and must come straight back to.
+   * Streams still needing a probe that a provider lane actually existed for:
+   * opened by the pass but not settled with a verdict -- the slice the pacer
+   * left for later, plus anything skipped or failed. The subset of `backlog`
+   * the loop may sleep on: jobs on a saturated provider are counted as
+   * deferred work, and jobs on an inactive one can never run at all, but
+   * anything left here is work this install could have done and must come
+   * straight back to. Streams the pass served earned verdicts and no longer
+   * count: keeping them made every productive pass look backlogged, which
+   * held the catalogue-reuse gates shut after partial progress.
    */
   runnableBacklog: number;
   /**
@@ -1799,16 +1803,48 @@ export class Runner {
       // would have: a viewer arriving changes activityKey, due and eligible
       // times end the pause by clock, and the freshness bound above caps it.
       if (catalogueUnchanged && previous.deferred > 0) {
-        this.emit({
-          phase: 'paused',
-          deferred: previous.deferred,
-          backlog: previous.backlog,
-          dueAt: previous.nextDueAt,
-          message: 'waiting for deferred provider capacity; catalogue unchanged',
-        });
-        const summary = { ...previous, runId, elapsedMs: Date.now() - started, paused: true };
-        this.lastRun = summary;
-        return summary;
+        // The pause copies the previous summary, wake times included. A pass
+        // that spent its recovery slot learned nothing about the retry it just
+        // scheduled -- the new incident lands in the store after that summary
+        // was written -- so its nextEligibleAt can be null while a route is
+        // still held. Read the incidents back (one local query, no catalogue
+        // fetch) and carry the earliest retry forward, or the episode would
+        // keep pausing on a null wake and the recovery probe would never run.
+        let wakeAt = previous.nextEligibleAt;
+        // A retry the clock already passed is not a wake, it is a probe due
+        // now: carrying it into the summary would pause on an eligible time
+        // in the past and push the recovery attempt one tick. Planning spends
+        // one slot on the route the moment it sees the past retry, so let the
+        // pass run instead.
+        let recoveryDue = false;
+        try {
+          for (const incident of providerIncidents(
+            store.providerObservations(providerSource, now),
+            now,
+          )) {
+            if (incident.nextProbeAt === null) continue;
+            if (incident.nextProbeAt <= now) {
+              recoveryDue = true;
+            } else if (wakeAt === null || incident.nextProbeAt < wakeAt) {
+              wakeAt = incident.nextProbeAt;
+            }
+          }
+        } catch (error) {
+          log(`could not read provider incidents: ${errorText(error)}`);
+        }
+        if (!recoveryDue) {
+          this.emit({
+            phase: 'paused',
+            deferred: previous.deferred,
+            backlog: previous.backlog,
+            dueAt: previous.nextDueAt,
+            message: 'waiting for deferred provider capacity; catalogue unchanged',
+          });
+          const summary = { ...previous, runId, elapsedMs: Date.now() - started, paused: true };
+          if (wakeAt !== null) summary.nextEligibleAt = wakeAt;
+          this.lastRun = summary;
+          return summary;
+        }
       }
 
       if (catalogueUnchanged && !previous.paused && previous.deferred === 0) {
@@ -2344,9 +2380,9 @@ export class Runner {
       }
       for (const streamId of openStreams) deferredStreams.delete(streamId);
       counters.deferred = deferredStreams.size;
-      // Before the slice, deliberately: what the pacer chose to leave for later
-      // is still work this install could do right now, and the loop must not
-      // sleep past it.
+      // Coarse for now, refined once the probes settle. Every opened stream
+      // is work this install could do right now, and a pass that dies
+      // mid-probing must still report how much of it stood open.
       counters.runnableBacklog = openStreams.size;
       if (counters.deferred > 0) {
         // Sorted so the same provider set always produces the same key: the
@@ -2521,11 +2557,18 @@ export class Runner {
       for (const job of selected) {
         if (!jobChannel.has(job.streamId)) jobChannel.set(job.streamId, job.channelId);
       }
+      // Streams that settled with a verdict this pass. The settler fires once
+      // per stream, when its last queued probe lands -- a stream whose every
+      // probe failed or was skipped settles with no verdict and stays out of
+      // this set. The runnable backlog is refined against this once the lanes
+      // drain: a stream with a verdict was served, not left runnable.
+      const verdictStreams = new Set<number>();
       const channelById = new Map(channels.map((c) => [c.id, c]));
       const settler = makeStreamSettler(selected, {
         weights: strategy.weights,
         onSettled: (streamId, best, audioOnly) => {
           if (!best) return;
+          verdictStreams.add(streamId);
           counters.probed += 1;
           if (!best.alive) counters.dead += 1;
           // Tag the verdict with the provenance that will outlive its stream,
@@ -2915,6 +2958,14 @@ export class Runner {
         settler.drain();
       }
       counters.skipped = stats.skipped;
+      // Settled streams earned verdicts and are no longer runnable work.
+      // Counting them kept `runnableBacklog` positive after every productive
+      // pass, which held both catalogue-reuse gates shut -- they read
+      // `previous.runnableBacklog === 0` -- and sent the next pass back to a
+      // full catalogue crawl after partial progress. What is left is the
+      // slice the pacer held back plus anything skipped or failed: exactly
+      // the work the loop must come straight back to.
+      counters.runnableBacklog = openStreams.size - verdictStreams.size;
 
       // After the probing, on whatever capacity it left, and never when a
       // viewer aborted the pass. Best-effort: a soak is extra information, and
