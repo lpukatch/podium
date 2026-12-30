@@ -1811,29 +1811,40 @@ export class Runner {
         // fetch) and carry the earliest retry forward, or the episode would
         // keep pausing on a null wake and the recovery probe would never run.
         let wakeAt = previous.nextEligibleAt;
+        // A retry the clock already passed is not a wake, it is a probe due
+        // now: carrying it into the summary would pause on an eligible time
+        // in the past and push the recovery attempt one tick. Planning spends
+        // one slot on the route the moment it sees the past retry, so let the
+        // pass run instead.
+        let recoveryDue = false;
         try {
           for (const incident of providerIncidents(
             store.providerObservations(providerSource, now),
             now,
           )) {
-            if (incident.nextProbeAt !== null && (wakeAt === null || incident.nextProbeAt < wakeAt)) {
+            if (incident.nextProbeAt === null) continue;
+            if (incident.nextProbeAt <= now) {
+              recoveryDue = true;
+            } else if (wakeAt === null || incident.nextProbeAt < wakeAt) {
               wakeAt = incident.nextProbeAt;
             }
           }
         } catch (error) {
           log(`could not read provider incidents: ${errorText(error)}`);
         }
-        this.emit({
-          phase: 'paused',
-          deferred: previous.deferred,
-          backlog: previous.backlog,
-          dueAt: previous.nextDueAt,
-          message: 'waiting for deferred provider capacity; catalogue unchanged',
-        });
-        const summary = { ...previous, runId, elapsedMs: Date.now() - started, paused: true };
-        if (wakeAt !== null) summary.nextEligibleAt = wakeAt;
-        this.lastRun = summary;
-        return summary;
+        if (!recoveryDue) {
+          this.emit({
+            phase: 'paused',
+            deferred: previous.deferred,
+            backlog: previous.backlog,
+            dueAt: previous.nextDueAt,
+            message: 'waiting for deferred provider capacity; catalogue unchanged',
+          });
+          const summary = { ...previous, runId, elapsedMs: Date.now() - started, paused: true };
+          if (wakeAt !== null) summary.nextEligibleAt = wakeAt;
+          this.lastRun = summary;
+          return summary;
+        }
       }
 
       if (catalogueUnchanged && !previous.paused && previous.deferred === 0) {
@@ -2546,9 +2557,11 @@ export class Runner {
       for (const job of selected) {
         if (!jobChannel.has(job.streamId)) jobChannel.set(job.streamId, job.channelId);
       }
-      // Streams whose every queued probe landed a verdict this pass. The
-      // runnable backlog is refined against this once the lanes drain: a
-      // settled stream is served, not runnable work.
+      // Streams that settled with a verdict this pass. The settler fires once
+      // per stream, when its last queued probe lands -- a stream whose every
+      // probe failed or was skipped settles with no verdict and stays out of
+      // this set. The runnable backlog is refined against this once the lanes
+      // drain: a stream with a verdict was served, not left runnable.
       const verdictStreams = new Set<number>();
       const channelById = new Map(channels.map((c) => [c.id, c]));
       const settler = makeStreamSettler(selected, {
