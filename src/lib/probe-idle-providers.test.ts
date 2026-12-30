@@ -18,6 +18,7 @@ import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadConfig } from './config';
 import { type Activity, busyUnknown, Pacer, viewersByProvider } from './pacer';
+import * as probes from './probe';
 import { RulesSource } from './rules-source';
 import { laneBudgets, Runner } from './runner';
 import { Store } from './store';
@@ -569,5 +570,162 @@ describe('a watching pass, end to end', () => {
       watching,
     );
     expect(counts.get(7)).toBe(1);
+  });
+
+  /**
+   * One due stream per provider, one rule covering both. The viewer sits on
+   * provider 5, so its lane is yielded entirely; provider 6's lane stays open.
+   * The pass probes 6's stream to a verdict and defers 5's on capacity --
+   * partial progress, which is the state the hand-written summaries in the
+   * gate tests above imitate and the planner could never produce before.
+   */
+  function stubTwoStreams() {
+    const paths: string[] = [];
+    globalThis.fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      paths.push(new URL(url).pathname);
+      const body = url.includes('/accounts/token/')
+        ? { access: 'a', refresh: 'r' }
+        : url.includes('/proxy/stats/')
+          ? {
+              live: { channels: [{ channel_id: 1, m3u_profile_id: 12 }], count: 1 },
+              vod: { vod_connections: [] },
+              catchup: { timeshift_sessions: [] },
+            }
+          : url.includes('/m3u/accounts/')
+            ? {
+                count: 2,
+                next: null,
+                results: [
+                  {
+                    id: 5,
+                    name: 'Watched',
+                    max_streams: 3,
+                    profiles: [{ id: 12, name: 'Default', is_default: true, is_active: true }],
+                  },
+                  {
+                    id: 6,
+                    name: 'Spare',
+                    max_streams: 3,
+                    profiles: [{ id: 13, name: 'Default', is_default: true, is_active: true }],
+                  },
+                ],
+              }
+            : url.includes('/api/channels/channels/')
+              ? {
+                  count: 1,
+                  next: null,
+                  results: [{ id: 1, name: 'ESPN', streams: [100, 200] }],
+                }
+              : url.includes('/api/channels/streams/')
+                ? {
+                    count: 2,
+                    next: null,
+                    results: [
+                      {
+                        id: 100,
+                        name: 'ESPN',
+                        url: 'http://p/watched',
+                        m3u_account: 5,
+                        stream_hash: 'hw',
+                      },
+                      {
+                        id: 200,
+                        name: 'ESPN',
+                        url: 'http://p/spare',
+                        m3u_account: 6,
+                        stream_hash: 'hs',
+                      },
+                    ],
+                  }
+                : { count: 0, next: null, results: [] };
+      return {
+        ok: true,
+        status: 200,
+        json: async () => body,
+        text: async () => JSON.stringify(body),
+      } as Response;
+    }) as unknown as typeof fetch;
+    return paths;
+  }
+
+  it('counts no runnable backlog after a pass that served its whole slice', async () => {
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        defaults: {},
+        channels: [{ channel_id: 1, aliases: ['ESPN'] }],
+      }),
+      'utf8',
+    );
+    const paths = stubTwoStreams();
+    const worker = runner();
+    vi.spyOn(probes, 'probe').mockImplementation(async () => ({
+      ...probes.DEAD,
+      alive: true,
+      width: 1920,
+      height: 1080,
+      bitrateKbps: 8000,
+      elapsedMs: 1,
+      error: '',
+    }));
+    // The ranking write is noise here: what matters is that the pass moved no
+    // Dispatcharr state, so the next pass reads as catalogue-unchanged.
+    vi.spyOn(
+      worker as unknown as {
+        reorder: (
+          client: unknown,
+          channelId: number,
+          entries: unknown[],
+          counters: Record<string, number>,
+          log: (m: string) => void,
+        ) => Promise<void>;
+      },
+      'reorder',
+    ).mockResolvedValue(undefined);
+
+    const first = await worker.runOnce();
+    expect(first.paused).toBe(false);
+    // Sanity on the shape: one stream served, its provider partner deferred
+    // on capacity, and the ranking write mocked away.
+    expect(first.probed).toBe(1);
+    expect(first.deferred).toBe(1);
+    expect(first.reordered).toBe(0);
+    // The served stream has a fresh verdict; the deferred one is not runnable.
+    // Counting the served one used to report 1 here, which held both
+    // catalogue-reuse gates shut after partial progress.
+    expect(first.runnableBacklog).toBe(0);
+
+    const crawls = () => paths.filter((path) => path === '/api/channels/streams/').length;
+    const before = crawls();
+    const second = await worker.runOnce();
+    expect(second.paused).toBe(true);
+    expect(crawls()).toBe(before);
+    vi.restoreAllMocks();
+  });
+
+  it('keeps counting streams whose probes all failed', async () => {
+    // The mirror guard for the refinement: a probe that blows up settles with
+    // no verdict, so the stream is still due and still runnable. Dropping it
+    // from the backlog would let nextWait idle-sleep past work a lane existed
+    // for, which is exactly what the counter exists to prevent.
+    writeFileSync(
+      join(dir, 'rules.json'),
+      JSON.stringify({
+        schema: 2,
+        defaults: {},
+        channels: [{ channel_id: 1, aliases: ['ESPN'] }],
+      }),
+      'utf8',
+    );
+    stubTwoStreams();
+    vi.spyOn(probes, 'probe').mockRejectedValue(new Error('boom'));
+    const summary = await runner().runOnce();
+
+    expect(summary.probed).toBe(0);
+    expect(summary.deferred).toBe(1);
+    expect(summary.runnableBacklog).toBe(1);
+    vi.restoreAllMocks();
   });
 });

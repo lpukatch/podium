@@ -197,8 +197,13 @@ describe('the soak phase', () => {
         deferred: STREAMS.length - 1,
       });
       clock.mockReturnValue(started + 6 * minute);
+      // The recovery probe re-rate-limited the route, so nothing else may run
+      // until the new retry. That pass used to re-fetch the whole stream
+      // catalogue to learn the same deferral again; it now reads the retry
+      // back from the stored incidents, pauses, and carries the wake forward.
       expect(await worker.runOnce()).toMatchObject({
-        probed: 0,
+        paused: true,
+        probed: 1,
         deferred: STREAMS.length - 1,
         nextEligibleAt: started + 10 * minute,
       });
