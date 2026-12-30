@@ -893,6 +893,42 @@ describe('writes', () => {
     await expect(client.setStreamOrder(1, [1])).rejects.toBeInstanceOf(DispatcharrError);
     await expect(client.setStreamStats(1, {})).rejects.toBeInstanceOf(DispatcharrError);
   });
+
+  it('does not echo a non-JSON body from a rejected order write', async () => {
+    // The apply, reorder-history and unassign routes send this message back to
+    // their caller through `responseErrorText`, which strips addresses and
+    // paths but not body text: echoing the body would hand whoever can reach
+    // those routes the same slice of an arbitrary service the settings test
+    // line was closed against. The status is all the reader needs.
+    stubFetch(() => ({ status: 400, text: 'SECRET-INTERNAL-BODY' }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.setStreamOrder(1, [1])).rejects.toThrow(
+      'PATCH channel 1 -> 400: the response was not JSON',
+    );
+  });
+
+  it('carries a JSON detail from a rejected order write', async () => {
+    stubFetch(() => ({ status: 503, body: { detail: 'maintenance' } }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.setStreamOrder(1, [1])).rejects.toThrow(
+      'PATCH channel 1 -> 503: maintenance',
+    );
+  });
+
+  it('reduces a field-keyed DRF rejection to its status', async () => {
+    // A bad stream id comes back as {"streams": ["Invalid hyperlink..."]} --
+    // DRF validation errors are field-keyed, not a top-level `detail`. The
+    // deliberate trade: that body is still bytes from a settings-chosen host,
+    // so nothing but the status is echoed.
+    stubFetch(() => ({
+      status: 400,
+      body: { streams: ['Invalid hyperlink - Object does not exist.'] },
+    }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.setStreamOrder(1, [1])).rejects.toThrow(
+      'PATCH channel 1 -> 400: no JSON detail in the response',
+    );
+  });
 });
 
 describe('channel', () => {
@@ -951,6 +987,23 @@ describe('channel', () => {
     await expect(
       new DispatcharrClient('http://d', { apiKey: 'k' }).channel(1),
     ).rejects.toBeInstanceOf(DispatcharrError);
+  });
+
+  it('does not echo a non-JSON body from a rejected channel read', async () => {
+    // 400 keeps this off the GET retry backoff, which would sleep ~2s.
+    stubFetch(() => ({ status: 400, text: 'SECRET-INTERNAL-BODY' }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.channel(1)).rejects.toThrow(
+      'GET /api/channels/channels/1/ -> 400: the response was not JSON',
+    );
+  });
+
+  it('carries a JSON detail from a rejected channel read', async () => {
+    stubFetch(() => ({ status: 400, body: { detail: 'maintenance' } }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.channel(1)).rejects.toThrow(
+      'GET /api/channels/channels/1/ -> 400: maintenance',
+    );
   });
 
   describe('streamUrlsVisible', () => {
@@ -1023,5 +1076,48 @@ describe('channel', () => {
     expect(streams).toHaveLength(1);
     expect(streams[0]!.url).toBe(longUrl);
     expect(streams[0]!.url.length).toBe(8192);
+  });
+});
+
+describe('connect integration writes', () => {
+  // Their rejection messages land in the worker log today and ride the same
+  // client-wide rule as every other message: the body of a rejected response
+  // is bytes from a settings-chosen host, so nothing but a JSON detail (or the
+  // status alone) is echoed.
+  it('does not echo a non-JSON body from a rejected create', async () => {
+    stubFetch(() => ({ status: 400, text: 'SECRET-INTERNAL-BODY' }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.createConnectIntegration('n', 'http://w', {})).rejects.toThrow(
+      'POST /api/connect/integrations/ -> 400: the response was not JSON',
+    );
+  });
+
+  it('does not echo a non-JSON body from a rejected update', async () => {
+    // The update reads the existing integration first; only the PATCH fails.
+    stubFetch((call) =>
+      call.method === 'GET'
+        ? { body: { id: 7, config: { url: 'http://w' } } }
+        : { status: 400, text: 'SECRET-INTERNAL-BODY' },
+    );
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.updateConnectIntegration(7, { enabled: false })).rejects.toThrow(
+      'PATCH /api/connect/integrations/7/ -> 400: the response was not JSON',
+    );
+  });
+
+  it('does not echo a non-JSON body from a rejected subscription set', async () => {
+    stubFetch(() => ({ status: 400, text: 'SECRET-INTERNAL-BODY' }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.setConnectSubscriptions(7, ['channel_stopped'])).rejects.toThrow(
+      'PUT /api/connect/integrations/7/subscriptions/set/ -> 400: the response was not JSON',
+    );
+  });
+
+  it('carries a JSON detail from a rejected subscription set', async () => {
+    stubFetch(() => ({ status: 503, body: { detail: 'maintenance' } }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.setConnectSubscriptions(7, ['channel_stopped'])).rejects.toThrow(
+      'PUT /api/connect/integrations/7/subscriptions/set/ -> 503: maintenance',
+    );
   });
 });

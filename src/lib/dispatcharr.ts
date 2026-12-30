@@ -459,10 +459,12 @@ export class DispatcharrError extends Error {
 /**
  * What a failed Dispatcharr response may say for itself.
  *
- * These messages reach whoever called the settings test endpoint, and the base
- * URL they were fetched from is theirs to choose -- so echoing the raw response
- * body would turn "test my Dispatcharr address" into a way to read a slice of
- * any http service the container can reach and any host that answers it. A JSON
+ * Every rejection message this class throws reaches a reader outside the
+ * process -- the settings test line, the routes that send `responseErrorText`
+ * back to their caller, the worker log -- and the base URL these requests
+ * were fetched from is settings that point anywhere -- so echoing the raw
+ * response body would let a rejection read a slice of any http service the
+ * container can reach and any host that answers it. A JSON
  * `detail` is Dispatcharr answering in its own terms (DRF puts its rejection
  * reason there, which is the difference between "login failed" and knowing the
  * account is inactive); anything else gets its status and nothing more, which
@@ -1082,10 +1084,7 @@ export class DispatcharrClient {
     if (resp.status === 404) return null;
     if (!resp.ok) {
       throw new DispatcharrError(
-        `GET /api/channels/channels/${channelId}/ -> ${resp.status}: ${(await resp.text()).slice(
-          0,
-          200,
-        )}`,
+        `GET /api/channels/channels/${channelId}/ -> ${resp.status}: ${await responseDetail(resp)}`,
         resp.status,
       );
     }
@@ -1438,7 +1437,7 @@ export class DispatcharrClient {
     });
     if (!resp.ok) {
       throw new DispatcharrError(
-        `PATCH channel ${channelId} -> ${resp.status}: ${(await resp.text()).slice(0, 200)}`,
+        `PATCH channel ${channelId} -> ${resp.status}: ${await responseDetail(resp)}`,
       );
     }
   }
@@ -1501,7 +1500,7 @@ export class DispatcharrClient {
     });
     if (!resp.ok) {
       throw new DispatcharrError(
-        `POST /api/connect/integrations/ -> ${resp.status}: ${(await resp.text()).slice(0, 200)}`,
+        `POST /api/connect/integrations/ -> ${resp.status}: ${await responseDetail(resp)}`,
       );
     }
     const body = (await resp.json()) as { id?: number };
@@ -1525,7 +1524,7 @@ export class DispatcharrClient {
     const resp = await this.request('PATCH', `/api/connect/integrations/${id}/`, body);
     if (!resp.ok) {
       throw new DispatcharrError(
-        `PATCH /api/connect/integrations/${id}/ -> ${resp.status}: ${(await resp.text()).slice(0, 200)}`,
+        `PATCH /api/connect/integrations/${id}/ -> ${resp.status}: ${await responseDetail(resp)}`,
       );
     }
   }
@@ -1554,9 +1553,7 @@ export class DispatcharrClient {
     );
     if (!resp.ok) {
       throw new DispatcharrError(
-        `PUT /api/connect/integrations/${integrationId}/subscriptions/set/ -> ${resp.status}: ${(
-          await resp.text()
-        ).slice(0, 200)}`,
+        `PUT /api/connect/integrations/${integrationId}/subscriptions/set/ -> ${resp.status}: ${await responseDetail(resp)}`,
       );
     }
   }
