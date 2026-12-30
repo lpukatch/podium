@@ -275,6 +275,43 @@ describe('auth', () => {
     await expect(client.login()).rejects.toBeInstanceOf(DispatcharrError);
   });
 
+  it('does not echo a non-JSON body from a rejected login', async () => {
+    // The message lands in the settings test line, and the token URL is
+    // whoever called the test endpoint's to choose: echoing the body would
+    // let "test my address" read a response off any service the container
+    // can reach. The status is all the reader needs to tell a 401 from a 502.
+    stubFetch(() => ({ status: 401, text: 'SECRET-INTERNAL-BODY' }));
+    const client = new DispatcharrClient('http://d', { username: 'u', password: 'p' });
+    await expect(client.login()).rejects.toThrow('login failed: 401 the response was not JSON');
+  });
+
+  it('carries a JSON detail from a rejected login -- Dispatcharr answering in its own terms', async () => {
+    stubFetch(() => ({
+      status: 400,
+      text: '{"detail":"No active account found with the given credentials"}',
+    }));
+    const client = new DispatcharrClient('http://d', { username: 'u', password: 'p' });
+    await expect(client.login()).rejects.toThrow(
+      'login failed: 400 No active account found with the given credentials',
+    );
+  });
+
+  it('does not echo a non-JSON body from a failed listing', async () => {
+    stubFetch(() => ({ status: 500, text: 'SECRET-INTERNAL-BODY' }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.paged('/api/x')).rejects.toThrow(
+      'GET /api/x?page=1&page_size=500 -> 500: the response was not JSON',
+    );
+  });
+
+  it('carries a JSON detail from a failed listing', async () => {
+    stubFetch(() => ({ status: 503, body: { detail: 'maintenance' } }));
+    const client = new DispatcharrClient('http://d', { apiKey: 'k' });
+    await expect(client.paged('/api/x')).rejects.toThrow(
+      'GET /api/x?page=1&page_size=500 -> 503: maintenance',
+    );
+  });
+
   it('refreshes once on a 401 and retries the request', async () => {
     let first = true;
     const { calls } = stubFetch((c) => {

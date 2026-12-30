@@ -457,6 +457,30 @@ export class DispatcharrError extends Error {
 }
 
 /**
+ * What a failed Dispatcharr response may say for itself.
+ *
+ * These messages reach whoever called the settings test endpoint, and the base
+ * URL they were fetched from is theirs to choose -- so echoing the raw response
+ * body would turn "test my Dispatcharr address" into a way to read a slice of
+ * any http service the container can reach and any host that answers it. A JSON
+ * `detail` is Dispatcharr answering in its own terms (DRF puts its rejection
+ * reason there, which is the difference between "login failed" and knowing the
+ * account is inactive); anything else gets its status and nothing more, which
+ * is all the reader needs to tell a 401 from a 502.
+ */
+async function responseDetail(resp: Response): Promise<string> {
+  const text = await resp.text();
+  let detail = 'no JSON detail in the response';
+  try {
+    const parsed = JSON.parse(text) as { detail?: unknown };
+    if (typeof parsed.detail === 'string') detail = parsed.detail.slice(0, 300);
+  } catch {
+    detail = 'the response was not JSON';
+  }
+  return detail;
+}
+
+/**
  * Translate a profile's search pattern into one JS can compile.
  *
  * Dispatcharr matches with Python's `regex` module, which takes JS spellings
@@ -767,7 +791,7 @@ export class DispatcharrClient {
       });
       if (!resp.ok) {
         throw new DispatcharrError(
-          `login failed: ${resp.status} ${await resp.text()}`,
+          `login failed: ${resp.status} ${await responseDetail(resp)}`,
           resp.status,
         );
       }
@@ -867,7 +891,7 @@ export class DispatcharrClient {
     const resp = await this.request('GET', path);
     if (!resp.ok) {
       throw new DispatcharrError(
-        `GET ${path} -> ${resp.status}: ${(await resp.text()).slice(0, 200)}`,
+        `GET ${path} -> ${resp.status}: ${await responseDetail(resp)}`,
         resp.status,
       );
     }
