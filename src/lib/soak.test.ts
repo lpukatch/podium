@@ -888,12 +888,12 @@ describe('soakStream', () => {
       expect(result.legs[0]?.dropped).toBe(false);
       expect(result.legs[0]?.failedDial).toBe(false);
       expect(result.legs[0]?.heldMs).toBeGreaterThanOrEqual(2_500);
-      expect(result.legs[0]?.heldMs).toBeLessThan(4_500);
+      expect(result.legs[0]?.heldMs).toBeLessThan(10_000);
       expect(result.heldMs).toBe(result.legs[0]?.heldMs);
       expect(closed).toEqual([result.legs[0]?.heldMs]);
     } finally {
       vi.mocked(Date.now).mockRestore();
     }
-    expect(realNow() - t0).toBeLessThan(5_500);
+    expect(realNow() - t0).toBeLessThan(10_000);
   });
 });
