@@ -990,18 +990,19 @@ describe('channel', () => {
   });
 
   it('does not echo a non-JSON body from a rejected channel read', async () => {
-    stubFetch(() => ({ status: 500, text: 'SECRET-INTERNAL-BODY' }));
+    // 400 keeps this off the GET retry backoff, which would sleep ~2s.
+    stubFetch(() => ({ status: 400, text: 'SECRET-INTERNAL-BODY' }));
     const client = new DispatcharrClient('http://d', { apiKey: 'k' });
     await expect(client.channel(1)).rejects.toThrow(
-      'GET /api/channels/channels/1/ -> 500: the response was not JSON',
+      'GET /api/channels/channels/1/ -> 400: the response was not JSON',
     );
   });
 
   it('carries a JSON detail from a rejected channel read', async () => {
-    stubFetch(() => ({ status: 503, body: { detail: 'maintenance' } }));
+    stubFetch(() => ({ status: 400, body: { detail: 'maintenance' } }));
     const client = new DispatcharrClient('http://d', { apiKey: 'k' });
     await expect(client.channel(1)).rejects.toThrow(
-      'GET /api/channels/channels/1/ -> 503: maintenance',
+      'GET /api/channels/channels/1/ -> 400: maintenance',
     );
   });
 
