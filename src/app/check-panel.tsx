@@ -671,7 +671,7 @@ export function CheckPanel({
                 onChange={(e) => setCheckConsensus(e.target.checked)}
                 className="contrast-checkbox h-3.5 w-3.5 shrink-0"
               />
-              <span>Compare audio across feeds</span>
+              <span>Compare feeds</span>
             </label>
           </div>
           <button
@@ -783,13 +783,17 @@ export function CheckPanel({
                       : 'bg-[var(--color-accent-soft)] text-[var(--color-accent)]'
                 }`}
               >
-                {result.consensus.outliers.length > 0
-                  ? `${result.consensus.outliers.length} audio outlier(s)`
-                  : result.consensus.status === 'confirmed'
-                    ? 'audio consensus confirmed'
-                    : result.consensus.status === 'partial'
-                      ? `${result.consensus.consensusCluster.length} of ${result.consensus.analyzedCount} feeds share audio`
-                      : 'audio comparison inconclusive'}
+                {result.consensus.status === 'metadata'
+                  ? result.consensus.metadata?.liveEdges
+                    ? 'playlist timing measured'
+                    : 'matching segments'
+                  : result.consensus.outliers.length > 0
+                    ? `${result.consensus.outliers.length} audio outlier(s)`
+                    : result.consensus.status === 'confirmed'
+                      ? 'audio consensus confirmed'
+                      : result.consensus.status === 'partial'
+                        ? `${result.consensus.consensusCluster.length} of ${result.consensus.analyzedCount} feeds share audio`
+                        : 'audio comparison inconclusive'}
               </span>
             )}
             {nothingToChange ? (
@@ -837,6 +841,40 @@ export function CheckPanel({
                   `(${result.channelStability.total} on the channel). ` +
                   `Soak the rest to find out whether any of them holds.`}
             </p>
+          )}
+
+          {result.consensus?.metadata?.liveEdges && (
+            <div className="mt-3 text-sm">
+              <div className="font-semibold">Delay to the latest complete segment</div>
+              <p className="mt-1 text-xs text-[var(--color-muted)]">
+                Based on the provider’s playlist clock. Audio was not sampled, so this does not show
+                whether the feeds carry the same programme.
+              </p>
+              <ul className="mt-1 space-y-0.5 text-xs">
+                {result.consensus.metadata.liveEdges.map(({ streamId, seconds }) => (
+                  <li key={streamId}>
+                    {streamLabel(result.rows, streamId)}: {seconds.toFixed(1)} s
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {result.consensus?.metadata?.matchingSegments && (
+            <div className="mt-3 text-sm">
+              <div className="font-semibold">Identical sampled segments</div>
+              <p className="mt-1 text-xs text-[var(--color-muted)]">
+                Each pair served the same segment bytes. This does not measure feed lag.
+                {result.consensus.status === 'metadata' && ' Audio was not sampled.'}
+              </p>
+              <ul className="mt-1 space-y-0.5 text-xs">
+                {result.consensus.metadata.matchingSegments.map(([a, b]) => (
+                  <li key={`${a}:${b}`}>
+                    {streamLabel(result.rows, a)} &harr; {streamLabel(result.rows, b)}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
 
           {result.consensus && result.consensus.outliers.length > 0 && (
@@ -953,8 +991,11 @@ export function CheckPanel({
 
           {result.consensus && result.consensus.failures.length > 0 && (
             <p className="mt-3 text-sm text-[var(--color-muted)]">
-              Audio could not be compared for {result.consensus.failures.length} feed(s). Agreement
-              between the remaining feeds does not verify those feeds.
+              {result.consensus.status === 'metadata'
+                ? 'Could not compare'
+                : 'Could not compare audio for'}{' '}
+              {result.consensus.failures.length} feed(s). Agreement between the remaining feeds does
+              not verify those feeds.
             </p>
           )}
 

@@ -20,6 +20,7 @@
  */
 
 import { type ChildProcess, spawn } from 'child_process';
+import { type FeedPlaylist, hashFeedSegment, inspectFeedPlaylist } from './feed-playlist';
 import { protocolArgs, rejectUrl, trackChild, userAgentArgs } from './probe';
 import { laneKey, type ProbeJob, runLanes } from './scheduler';
 
@@ -83,8 +84,14 @@ export interface ConsensusReport {
    * `partial`: a unique agreeing clique that is not a majority (two of four,
    * say) -- the agreement is real, the remaining feeds are just unverified.
    * `inconclusive`: nothing verifiable was learned.
+   * `metadata`: playlist or segment evidence was reported without sampling audio.
    */
-  status: 'confirmed' | 'divergent' | 'partial' | 'inconclusive';
+  status: 'confirmed' | 'divergent' | 'partial' | 'inconclusive' | 'metadata';
+  /** Playlist timing or exact sampled segment matches, independent of audio verdicts. */
+  metadata?: {
+    liveEdges?: Array<{ streamId: number; seconds: number }>;
+    matchingSegments?: Array<[number, number]>;
+  };
   /** Feeds whose audio could not be compared, with the caller's reason where one exists. */
   failures: Array<{ streamId: number; name?: string; reason: string }>;
   /** Feeds with a fingerprint that could be compared against at least one other. */
@@ -762,6 +769,10 @@ export function describeConsensus(report: ConsensusReport): string {
   const failed = report.failures.length > 0 ? `, ${report.failures.length} failed extraction` : '';
   const cluster = report.consensusCluster.length;
   switch (report.status) {
+    case 'metadata':
+      return report.metadata?.liveEdges
+        ? `playlist live edges measured for ${report.metadata.liveEdges.length} feeds`
+        : `identical segments across ${report.analyzedCount} feeds`;
     case 'confirmed':
       return `confirmed -- all ${report.analyzedCount} feeds agree (${pair}${lead})`;
     case 'divergent':
@@ -946,6 +957,8 @@ export async function checkStreamConsensus(
     limits?: Map<string, number>;
     /** How fingerprints are aligned. The default is the historic two-second search. */
     alignment?: AlignmentOptions;
+    /** Try bounded HLS playlist and segment reads first. */
+    playlistMetadata?: boolean;
     extractPcm?: (url: string, opts: ExtractAudioOptions) => Promise<Buffer>;
   } = {},
 ): Promise<ConsensusReport> {
@@ -1004,23 +1017,81 @@ export async function checkStreamConsensus(
       stepOrder,
     });
   }
-  await runLanes(jobs, {
-    limits,
-    maxConcurrent: options.maxConcurrent ?? 2,
-    probe: async (job) => {
-      const input = await extractOne(job);
-      inputs.push(input);
-      return input;
-    },
-    onChannelComplete: async () => {},
-  });
-
   for (const stream of streams.slice(candidateCap)) {
     inputs.push({ streamId: stream.id, name: stream.name, error: 'Candidate limit exceeded' });
   }
+
+  const run = <T>(phaseJobs: ProbeJob[], probe: (job: ProbeJob) => Promise<T>) =>
+    runLanes(phaseJobs, {
+      limits,
+      maxConcurrent: options.maxConcurrent ?? 2,
+      probe,
+      onChannelComplete: async () => {},
+    });
+  let metadata: ConsensusReport['metadata'];
+  if (options.playlistMetadata && jobs.length >= 2) {
+    const playlists = new Map<number, FeedPlaylist>();
+    await run(jobs, async (job) => {
+      const playlist = await inspectFeedPlaylist(job.url, job.userAgent ?? options.userAgent);
+      if (playlist) playlists.set(job.streamId, playlist);
+      return playlist;
+    });
+    const liveEdges = jobs.flatMap(({ streamId }) => {
+      const seconds = playlists.get(streamId)?.liveEdgeSeconds;
+      return seconds === undefined ? [] : [{ streamId, seconds }];
+    });
+    const segmentJobs = jobs.filter(({ streamId }) => playlists.get(streamId)?.segment);
+    const matchingSegments: Array<[number, number]> = [];
+    if (liveEdges.length === streams.length) {
+      metadata = { liveEdges };
+    } else if (segmentJobs.length >= 2) {
+      const hashes = new Map<number, string>();
+      await run(segmentJobs, async (job) => {
+        const segment = playlists.get(job.streamId)?.segment;
+        const hash =
+          segment && (await hashFeedSegment(segment, job.userAgent ?? options.userAgent));
+        if (hash) hashes.set(job.streamId, hash);
+        return hash;
+      });
+      for (const [index, { streamId: a }] of segmentJobs.entries()) {
+        const hash = hashes.get(a);
+        if (!hash) continue;
+        for (const { streamId: b } of segmentJobs.slice(index + 1)) {
+          if (hash === hashes.get(b)) matchingSegments.push([a, b]);
+        }
+      }
+      if (matchingSegments.length > 0) metadata = { matchingSegments };
+    }
+    const allPairs = (jobs.length * (jobs.length - 1)) / 2;
+    if (metadata?.liveEdges || matchingSegments.length === allPairs) {
+      return {
+        status: 'metadata',
+        metadata,
+        failures: inputs.map(({ streamId, name, error }) => ({
+          streamId,
+          name,
+          reason: error ?? 'Feed unavailable',
+        })),
+        analyzedCount: jobs.length,
+        consensusCluster: [],
+        outliers: [],
+        pairwise: {},
+      };
+    }
+  }
+
+  // A partial segment match is still useful evidence, but all audio captures
+  // start from the same phase so unmatched pairs can share enough audio.
+  await run(jobs, async (job) => {
+    const input = await extractOne(job);
+    inputs.push(input);
+    return input;
+  });
+
   // Completion order under the scheduler varies run to run; the verdict
   // does not depend on input order, but a stable order keeps the report
   // comparable across two checks of the same channel.
   inputs.sort((a, b) => a.streamId - b.streamId);
-  return evaluateConsensus(inputs, MATCH_THRESHOLD, options.alignment);
+  const report = evaluateConsensus(inputs, MATCH_THRESHOLD, options.alignment);
+  return metadata ? { ...report, metadata } : report;
 }

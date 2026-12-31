@@ -881,11 +881,21 @@ these fingerprints to find matching feeds, feeds with different audio, and how
 far ahead one matching feed is of another.
 
 1. Open a channel in the channel editor.
-2. Under **Check now**, select **Compare audio across feeds**.
-3. Select **Check this channel** and wait for the results. Podium records a
-   minute of audio from each feed, so the check takes about a minute.
-4. Read the audio result, the line beside each pair of feeds, and the labels
-   beside each stream.
+2. Under **Check now**, select **Compare feeds**.
+3. Select **Check channel** and wait for the results.
+4. Read the playlist or audio result and the labels beside each stream.
+
+Podium first looks for HLS playlist timestamps. If every feed has a usable
+timestamp, the check shows how far the latest complete segment is behind the
+clock. This depends on the provider's timestamps and does not say whether the
+feeds carry the same programme. Otherwise, Podium compares one complete
+MPEG-TS segment from each eligible playlist. Identical bytes show that a pair
+served the same segment. Different bytes do not rule out the same broadcast:
+even repackaging a feed can change its bytes.
+
+If some feeds can be read but still need to be compared, Podium records about a
+minute of audio per feed. Both the short playlist and segment reads and the
+audio captures use the existing provider connection limits.
 
 Podium records every feed at the same time and searches for lags of up to 40
 seconds. Two feeds of one channel are rarely in step. A player, and Podium,
