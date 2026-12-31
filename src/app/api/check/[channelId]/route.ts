@@ -1,6 +1,13 @@
 import { NextResponse } from 'next/server';
 import { requireCredentials } from '@/lib/config';
-import { type ConsensusReport, checkStreamConsensus, describeConsensus } from '@/lib/consensus';
+import {
+  type ConsensusReport,
+  checkStreamConsensus,
+  describeConsensus,
+  FEED_ALIGNMENT,
+  FEED_SAMPLE_SECONDS,
+  FEED_SAMPLE_TIMEOUT_MS,
+} from '@/lib/consensus';
 import { contentOrderPolicy, readContentOrderInputs } from '@/lib/content-order';
 import { publishProbeStats } from '@/lib/content-publication';
 import { DispatcharrClient } from '@/lib/dispatcharr';
@@ -518,30 +525,44 @@ export async function POST(request: Request, context: { params: Promise<{ channe
           const job = jobMeta.get(sId);
           const s = streamById.get(sId);
           if (!res?.alive || !job?.url) return null;
-          return { id: sId, url: job.url, name: s?.name, userAgent: job.userAgent };
+          return {
+            id: sId,
+            url: job.url,
+            name: s?.name,
+            userAgent: job.userAgent,
+            providerId: job.providerId,
+            profileId: job.profileId,
+          };
         })
         .filter((c): c is NonNullable<typeof c> => c !== null)
         .slice(0, 4);
 
       // Consensus is a comparison, and fewer than two alive feeds have nothing
-      // to compare against. Sampling the one feed anyway would spend up to
-      // twelve seconds of extraction to report an inconclusive the operator
-      // could have been told for free, so the work is skipped outright and the
-      // report stays absent from the response.
+      // to compare against. Sampling the one feed anyway would spend a minute
+      // of extraction to report an inconclusive the operator could have been
+      // told for free, so the work is skipped outright and the report stays
+      // absent from the response.
       if (topCandidates.length >= 2) {
         try {
           // Consensus opens provider connections too, so it takes the same
           // single on-demand slot as the probe phase: without the mutex a
           // second check's probes would start while this one samples, and the
           // two would stack slots on a provider exactly the way the mutex
-          // exists to prevent. Two extractions at a time keeps the ffmpeg
-          // fan-out comparable to what the probe phase allows itself.
+          // exists to prevent. The captures also go through the same lane
+          // limits the probe phase just computed, so a provider's spare
+          // connections bound this phase as they bounded that one -- which
+          // matters more here, since a capture holds its connection for a
+          // minute. Every candidate is sampled at once: the comparison needs
+          // the captures to overlap in time, and two at a time would leave
+          // feeds three and four with no audio in common with one and two.
           consensusReport = await onDemand.run(() =>
             checkStreamConsensus(topCandidates, {
-              sampleSeconds: 8,
-              timeoutMs: 12000,
-              maxConcurrent: 2,
+              sampleSeconds: FEED_SAMPLE_SECONDS,
+              timeoutMs: FEED_SAMPLE_TIMEOUT_MS,
+              maxConcurrent: topCandidates.length,
               userAgent: probeUserAgent(config),
+              limits,
+              alignment: FEED_ALIGNMENT,
             }),
           );
           for (const outlier of consensusReport.outliers) {
@@ -792,6 +813,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         outlier: outlierSet.has(streamId),
         outlierReason: outlierReasonMap.get(streamId),
         consensusMatch: consensusMatchSet.has(streamId),
+        mostLive: consensusReport?.leading?.streamId === streamId,
       };
     };
 
