@@ -1,16 +1,27 @@
 /**
  * Lightweight audio fingerprinting and cross-stream consensus analysis.
  *
- * Compares short, concurrently requested audio samples. Agreement is evidence
+ * Compares concurrently requested audio samples. Agreement is evidence
  * of matching audio, not proof of a particular broadcast source.
- * Audio is decoded as mono 8 kHz PCM; at most four feeds are sampled, with at
- * most two extractions in flight at once.
- * Alignment tolerates up to two seconds of broadcast/startup delay. Larger
- * delays and different local ad breaks can still make a check inconclusive.
+ * Audio is decoded as mono 8 kHz PCM; at most four feeds are sampled.
+ *
+ * Two feeds of one broadcast are rarely in step. ffmpeg starts an HLS stream
+ * three segments from the end of its playlist, so a feed cut in 10 s segments
+ * is read 20 to 30 s behind its live edge against 8 to 12 s for one cut in
+ * 4 s, before any transcode chain. The
+ * alignment therefore searches the whole lag range the captures can share,
+ * and a longer range needs a longer capture. It also needs the captures to
+ * overlap in wall-clock time: two feeds sampled one after the other share
+ * no audio, so a provider with one spare connection compares sequentially
+ * and those pairs say so rather than scoring zero. Local ad breaks are
+ * tolerated by scoring the shared audio in slices, and repetitive audio --
+ * where several lags score as well as the true one -- is reported with its
+ * lag withheld instead of a wrong number.
  */
 
 import { type ChildProcess, spawn } from 'child_process';
 import { protocolArgs, rejectUrl, trackChild, userAgentArgs } from './probe';
+import { laneKey, type ProbeJob, runLanes } from './scheduler';
 
 interface FrameFeature {
   /** Root-mean-square energy of the frame. */
@@ -28,9 +39,32 @@ export interface AudioFingerprint {
 }
 
 export interface ComparisonResult {
+  /**
+   * The score a match is judged on. With fewer than two slices of shared
+   * audio it is the correlation over the whole overlap; from two slices on it
+   * is the mean of the better half of them, so a local ad break on one feed
+   * cannot hide the agreement around it.
+   */
   similarity: number;
+  /**
+   * Seconds A reaches the shared audio before B: positive means A is ahead.
+   * Corrected for captures that did not start together by the caller.
+   */
   offsetSeconds: number;
   matched: boolean;
+  /** Audio the two captures share at the chosen offset. */
+  overlapSeconds: number;
+  /** Slices of the shared audio, and how many of them correlate at the threshold. */
+  slices: { total: number; agreeing: number };
+  /** The best score more than a second away from the chosen offset. */
+  runnerUp: number;
+  /** Nothing to compare: the captures share too little audio anywhere in the lag range. */
+  reason?: 'overlap';
+  /**
+   * The audio repeats, so other lags score as well as the chosen one and
+   * `offsetSeconds` would be a guess. The pair still matches.
+   */
+  uncertain?: 'repetitive';
 }
 
 export interface StreamConsensusInput {
@@ -38,6 +72,8 @@ export interface StreamConsensusInput {
   name?: string;
   fingerprint?: AudioFingerprint | null;
   error?: string;
+  /** When this feed's capture began, in milliseconds since the epoch. */
+  startedAt?: number;
 }
 
 export interface ConsensusReport {
@@ -49,7 +85,9 @@ export interface ConsensusReport {
    * `inconclusive`: nothing verifiable was learned.
    */
   status: 'confirmed' | 'divergent' | 'partial' | 'inconclusive';
+  /** Feeds whose audio could not be compared, with the caller's reason where one exists. */
   failures: Array<{ streamId: number; name?: string; reason: string }>;
+  /** Feeds with a fingerprint that could be compared against at least one other. */
   analyzedCount: number;
   /** Stream IDs in verified audio agreement: the majority for
    * `confirmed`/`divergent`, the agreeing clique alone for `partial`. */
@@ -61,8 +99,23 @@ export interface ConsensusReport {
     similarityToCluster: number;
     reason: string;
   }>;
-  /** Pairwise similarity lookup: "streamA:streamB" -> score in [0, 1]. */
+  /** Pairwise similarity lookup for compared pairs: "streamA:streamB" -> score in [0, 1], mirrored. */
   pairwise: Record<string, number>;
+  /**
+   * Every compared pair by canonical key "low:high": the similarity, the lag,
+   * and why a lag was withheld. Pairs with no shared audio are here too,
+   * with `reason`, and are absent from `pairwise`.
+   */
+  comparisons?: Record<string, ComparisonResult>;
+  /**
+   * Seconds the lower-id feed is ahead of the higher-id one, by the same key,
+   * for matching pairs whose lag is not withheld. Start-skew corrected.
+   */
+  lags?: Record<string, number>;
+  /** The cluster feed ahead of every other cluster feed with a measured lag. */
+  leading?: { streamId: number; minSeconds: number; maxSeconds: number };
+  /** Widest lag the pairs were searched for, in seconds. */
+  maxLagSeconds?: number;
 }
 
 /** Sample rate for fingerprinting (8 kHz mono is sufficient for speech/music envelopes). */
@@ -71,10 +124,66 @@ export const SAMPLE_RATE = 8000;
 export const FRAME_SIZE = 800;
 /** Hop size in samples: 400 samples = 50 ms (50% overlap). */
 const HOP_SIZE = 400;
+/** Fingerprint frames per second of audio. */
+const FRAMES_PER_SECOND = SAMPLE_RATE / HOP_SIZE;
 /** Minimum similarity score to consider two streams carrying the same broadcast. */
 const MATCH_THRESHOLD = 0.65;
 /** Similarity ceiling below which a stream is classified as a divergent outlier. */
 const OUTLIER_THRESHOLD = 0.4;
+/** The historic search: up to two seconds of broadcast or startup delay. */
+const DEFAULT_MAX_LAG_SECONDS = 2;
+/** Below fifteen frames (0.75 s) a correlation says nothing. */
+const MIN_FRAMES = 15;
+/** Length of one slice of shared audio, in seconds. */
+const SLICE_SECONDS = 5;
+const SLICE_FRAMES = SLICE_SECONDS * FRAMES_PER_SECOND;
+/** Offsets this close to the chosen one are the same peak's shoulders, not rivals. */
+const PEAK_EXCLUSION_FRAMES = FRAMES_PER_SECOND;
+
+export interface AlignmentOptions {
+  /** Widest lag to test, in seconds. */
+  maxLagSeconds?: number;
+  /**
+   * Shortest shared audio to trust, in seconds. A correlation over a second
+   * or two of audio reaches the match threshold by chance at some offset in a
+   * wide search; one over ten does not.
+   */
+  minOverlapSeconds?: number;
+  /**
+   * How far the chosen offset's score must stand above the best score more
+   * than a second away before its lag is reported. Repetitive audio matches
+   * at every multiple of its period and fails this.
+   */
+  minPeakMargin?: number;
+  /**
+   * Agreeing slices a match needs before it may rest on slices alone rather
+   * than on the whole overlap. Fifteen seconds at the default.
+   */
+  minAgreeingSlices?: number;
+  /**
+   * Seconds B's capture began after A's. The lag range is shifted by it, so
+   * two captures taken one after the other are still searched where their
+   * audio can meet. `offsetSeconds` stays raw; the caller adds the skew back.
+   */
+  skewSeconds?: number;
+}
+
+/**
+ * Capture and alignment for the on-demand check. A capture must be long
+ * enough to share the minimum overlap at the widest lag, and some more: a
+ * minute covers feeds up to 40 s apart with 20 s to spare, which spans the
+ * gap between a 10 s-segment playout and a 4 s-segment one plus a transcode
+ * chain.
+ */
+export const FEED_ALIGNMENT = {
+  maxLagSeconds: 40,
+  minOverlapSeconds: 10,
+  minPeakMargin: 0.15,
+} as const satisfies AlignmentOptions;
+export const FEED_SAMPLE_SECONDS =
+  FEED_ALIGNMENT.maxLagSeconds + 2 * FEED_ALIGNMENT.minOverlapSeconds;
+/** ffmpeg reads the first segments in a burst and then at playback speed, so a capture runs for less than its length. */
+export const FEED_SAMPLE_TIMEOUT_MS = FEED_SAMPLE_SECONDS * 1000 + 30_000;
 
 /**
  * Compute an acoustic energy & spectral feature fingerprint from raw 16-bit PCM.
@@ -241,76 +350,179 @@ function computeWindowPearson(
 }
 
 /**
- * Cross-correlate two fingerprints across a sliding time window to account for broadcast delays.
+ * Weighted fusion: RMS envelope carries the bulk of musical/speech pacing,
+ * while ZCR and flux confirm spectral shape.
+ */
+function fused(
+  framesA: FrameFeature[],
+  framesB: FrameFeature[],
+  startA: number,
+  startB: number,
+  len: number,
+): number {
+  const { rRms, rZcr, rFlux } = computeWindowPearson(framesA, framesB, startA, startB, len);
+  return Math.max(0, Math.min(1, 0.5 * rRms + 0.25 * rZcr + 0.25 * rFlux));
+}
+
+/**
+ * The mean of the better half of the slices. A local ad break replaces a
+ * stretch of audio on one feed only; averaging every slice lets that stretch
+ * drag a real match under the threshold, and the median already does once
+ * the break fills half the capture.
+ */
+function betterHalf(scores: number[]): number {
+  const kept = scores.toSorted((a, b) => b - a).slice(0, Math.ceil(scores.length / 2));
+  return kept.reduce((sum, value) => sum + value, 0) / kept.length;
+}
+
+interface Candidate {
+  offset: number;
+  overlap: number;
+  /** Correlation over the whole overlap. */
+  whole: number;
+  /** Correlation per `SLICE_SECONDS` slice of it. */
+  slices: number[];
+}
+
+/** Two feeds closer than this are in step; no leader is named between them. */
+const MIN_LEAD_SECONDS = 0.5;
+
+const pairKey = (a: number, b: number): string => `${Math.min(a, b)}:${Math.max(a, b)}`;
+
+/**
+ * Cross-correlate two fingerprints across the whole lag range their
+ * captures can share, and score the best offset on its slices as well as on
+ * the whole overlap.
  *
- * @param fpA First stream fingerprint
- * @param fpB Second stream fingerprint
- * @param maxOffsetFrames Maximum sliding shift in frames (40 frames = 2.0s shift)
+ * A match needs the score at the threshold, backed either by the whole
+ * overlap or by enough agreeing slices. Its lag is reported only when no
+ * rival offset more than a second away scores almost as well: repetitive
+ * audio matches at every multiple of its period, and the first such offset
+ * to win is an artifact of the search order, not a measurement.
+ */
+export function alignFingerprints(
+  fpA: AudioFingerprint,
+  fpB: AudioFingerprint,
+  options: AlignmentOptions = {},
+): ComparisonResult {
+  const nothing = (reason?: 'overlap'): ComparisonResult => ({
+    similarity: 0,
+    offsetSeconds: 0,
+    matched: false,
+    overlapSeconds: 0,
+    slices: { total: 0, agreeing: 0 },
+    runnerUp: 0,
+    ...(reason ? { reason } : {}),
+  });
+  const lenA = fpA.frames.length;
+  const lenB = fpB.frames.length;
+  if (lenA < MIN_FRAMES || lenB < MIN_FRAMES) return nothing();
+
+  const maxLag = Math.round((options.maxLagSeconds ?? DEFAULT_MAX_LAG_SECONDS) * FRAMES_PER_SECOND);
+  const minOverlap = Math.max(
+    MIN_FRAMES,
+    Math.round((options.minOverlapSeconds ?? MIN_FRAMES / FRAMES_PER_SECOND) * FRAMES_PER_SECOND),
+  );
+  const minMargin = options.minPeakMargin ?? 0;
+  const minAgreeing = options.minAgreeingSlices ?? 3;
+  const skew = Math.round((options.skewSeconds ?? 0) * FRAMES_PER_SECOND);
+  // Two captures can be compared only if every lag in range leaves the
+  // minimum overlap. A capture that began `skew` later was open with the
+  // other for `length - skew`; once the widest lag no longer fits beside
+  // that, the lags at one end of the range have too little audio to test, and
+  // a low score at the lags that could be tested is an absence of evidence,
+  // not a verdict. Without a skew the range simply shrinks to what fits.
+  if (Math.min(lenA, lenB) - Math.abs(skew) - (skew ? maxLag : 0) < minOverlap) {
+    return nothing('overlap');
+  }
+
+  // Slide fpB relative to fpA. A positive offset lines B's later audio up
+  // with A's earlier audio, so B plays the same broadcast that much later.
+  // The skew moves the window: a capture that began `skew` later meets the
+  // other one that much further along.
+  const candidates: Candidate[] = [];
+  const minOffset = Math.max(-(maxLag + skew), -(lenA - minOverlap));
+  const maxOffset = Math.min(maxLag - skew, lenB - minOverlap);
+  for (let offset = minOffset; offset <= maxOffset; offset++) {
+    const startA = Math.max(0, -offset);
+    const endA = Math.min(lenA, lenB - offset);
+    const overlap = endA - startA;
+    if (overlap < minOverlap) continue;
+    const whole = fused(fpA.frames, fpB.frames, startA, startA + offset, overlap);
+    const slices: number[] = [];
+    for (let start = startA; start + SLICE_FRAMES <= endA; start += SLICE_FRAMES) {
+      slices.push(fused(fpA.frames, fpB.frames, start, start + offset, SLICE_FRAMES));
+    }
+    candidates.push({ offset, overlap, whole, slices });
+  }
+  if (candidates.length === 0) return nothing('overlap');
+
+  // One slice is the whole overlap seen narrowly; the slice score needs two.
+  const score = (candidate: Candidate): number =>
+    candidate.slices.length >= 2 ? betterHalf(candidate.slices) : candidate.whole;
+  // Ties go to the offset nearest zero: between two equally scored lags the
+  // smaller claim is the honest one.
+  let best = candidates[0]!;
+  for (const candidate of candidates) {
+    if (
+      score(candidate) > score(best) ||
+      (score(candidate) === score(best) && Math.abs(candidate.offset) < Math.abs(best.offset))
+    ) {
+      best = candidate;
+    }
+  }
+  const similarity = score(best);
+  const agreeing = best.slices.filter((value) => value >= MATCH_THRESHOLD).length;
+  const runnerUp = candidates.reduce(
+    (top, candidate) =>
+      Math.abs(candidate.offset - best.offset) > PEAK_EXCLUSION_FRAMES
+        ? Math.max(top, score(candidate))
+        : top,
+    0,
+  );
+  const matched =
+    similarity >= MATCH_THRESHOLD && (best.whole >= MATCH_THRESHOLD || agreeing >= minAgreeing);
+  return {
+    similarity: Math.round(similarity * 1000) / 1000,
+    offsetSeconds: Math.round((best.offset / FRAMES_PER_SECOND) * 100) / 100,
+    matched,
+    overlapSeconds: best.overlap / FRAMES_PER_SECOND,
+    slices: { total: best.slices.length, agreeing },
+    runnerUp: Math.round(runnerUp * 1000) / 1000,
+    ...(matched && similarity - runnerUp < minMargin ? { uncertain: 'repetitive' } : {}),
+  };
+}
+
+/**
+ * The historic comparison: fingerprints slid by at most `maxOffsetFrames`
+ * (40 frames is 2 s) and judged on the whole overlap alone.
  */
 export function compareFingerprints(
   fpA: AudioFingerprint,
   fpB: AudioFingerprint,
   maxOffsetFrames = 40,
 ): ComparisonResult {
-  if (fpA.frames.length < 15 || fpB.frames.length < 15) {
-    return { similarity: 0, offsetSeconds: 0, matched: false };
-  }
-
-  const lenA = fpA.frames.length;
-  const lenB = fpB.frames.length;
-  let bestSim = 0;
-  let bestOffset = 0;
-
-  // Slide fpB relative to fpA
-  const minOffset = -Math.min(maxOffsetFrames, lenA - 15);
-  const maxOffset = Math.min(maxOffsetFrames, lenB - 15);
-
-  for (let offset = minOffset; offset <= maxOffset; offset++) {
-    const startA = Math.max(0, -offset);
-    const endA = Math.min(lenA, lenB - offset);
-    const overlapLen = endA - startA;
-
-    if (overlapLen < 15) continue;
-
-    const startB = startA + offset;
-    const { rRms, rZcr, rFlux } = computeWindowPearson(
-      fpA.frames,
-      fpB.frames,
-      startA,
-      startB,
-      overlapLen,
-    );
-
-    // Weighted fusion: RMS envelope carries the bulk of musical/speech pacing,
-    // while ZCR and flux confirm spectral shape.
-    const fused = 0.5 * rRms + 0.25 * rZcr + 0.25 * rFlux;
-    const similarity = Math.max(0, Math.min(1, fused));
-
-    if (similarity > bestSim) {
-      bestSim = similarity;
-      bestOffset = offset;
-    }
-  }
-
-  return {
-    similarity: Math.round(bestSim * 1000) / 1000,
-    offsetSeconds: Math.round(bestOffset * (HOP_SIZE / SAMPLE_RATE) * 100) / 100,
-    matched: bestSim >= MATCH_THRESHOLD,
-  };
+  return alignFingerprints(fpA, fpB, { maxLagSeconds: maxOffsetFrames / FRAMES_PER_SECOND });
 }
 
 /**
  * Evaluate candidate streams for a channel to discover the consensus broadcast cluster
  * and identify outlier feeds (e.g. news loops).
+ *
+ * A pair whose captures did not overlap in time is not scored at all. A feed
+ * with no scored pair is reported as a failure: "not compared" is not
+ * "divergent", and the outlier rule would read a zero as disagreement.
  */
 export function evaluateConsensus(
   inputs: StreamConsensusInput[],
   threshold = MATCH_THRESHOLD,
+  alignment: AlignmentOptions = {},
 ): ConsensusReport {
-  const valid = inputs.filter((i) => i.fingerprint && i.fingerprint.frames.length >= 15);
-  const pairwise: Record<string, number> = {};
+  const fingerprinted = inputs.filter(
+    (i) => i.fingerprint && i.fingerprint.frames.length >= MIN_FRAMES,
+  );
   const failures = inputs
-    .filter((input) => !valid.includes(input))
+    .filter((input) => !fingerprinted.includes(input))
     .map((input) => ({
       streamId: input.streamId,
       name: input.name,
@@ -318,36 +530,76 @@ export function evaluateConsensus(
       // cap -- is more legible on the panel than a generic failure string.
       reason: input.error ?? 'Insufficient audio to compare',
     }));
+  const pairwise: Record<string, number> = {};
+  const comparisons: Record<string, ComparisonResult> = {};
+  const lags: Record<string, number> = {};
+  const maxLagSeconds = alignment.maxLagSeconds ?? DEFAULT_MAX_LAG_SECONDS;
+  const inconclusive = (analyzed: StreamConsensusInput[]): ConsensusReport => ({
+    status: 'inconclusive',
+    failures,
+    analyzedCount: analyzed.length,
+    consensusCluster: [],
+    outliers: [],
+    pairwise,
+    comparisons,
+    lags,
+    maxLagSeconds,
+  });
 
-  if (valid.length < 2) {
-    return {
-      status: 'inconclusive',
-      failures,
-      analyzedCount: valid.length,
-      consensusCluster: [],
-      outliers: [],
-      pairwise: {},
-    };
-  }
+  if (fingerprinted.length < 2) return inconclusive(fingerprinted);
 
-  // Compute pairwise similarities
+  // Compute pairwise similarities, always with the lower stream id first so
+  // a positive offset means the same thing in every pair.
   const matrix: Map<number, Map<number, number>> = new Map();
-  for (let i = 0; i < valid.length; i++) {
-    const sA = valid[i]!;
-    if (!matrix.has(sA.streamId)) matrix.set(sA.streamId, new Map());
-
-    for (let j = i + 1; j < valid.length; j++) {
-      const sB = valid[j]!;
-      if (!matrix.has(sB.streamId)) matrix.set(sB.streamId, new Map());
-
-      const res = compareFingerprints(sA.fingerprint!, sB.fingerprint!);
-      pairwise[`${sA.streamId}:${sB.streamId}`] = res.similarity;
-      pairwise[`${sB.streamId}:${sA.streamId}`] = res.similarity;
-
-      matrix.get(sA.streamId)!.set(sB.streamId, res.similarity);
-      matrix.get(sB.streamId)!.set(sA.streamId, res.similarity);
+  const byId = new Map(fingerprinted.map((input) => [input.streamId, input]));
+  const compared = new Set<number>();
+  for (let i = 0; i < fingerprinted.length; i++) {
+    for (let j = i + 1; j < fingerprinted.length; j++) {
+      const first = fingerprinted[i]!;
+      const second = fingerprinted[j]!;
+      const [low, high] = first.streamId < second.streamId ? [first, second] : [second, first];
+      // The offset is measured between the starts of the two captures, not
+      // against the clock. A capture that began later was read against a
+      // live edge that had already moved on, so its audio is that much
+      // further along and the offset understates the other feed's lead.
+      const startedLow = byId.get(low.streamId)?.startedAt;
+      const startedHigh = byId.get(high.streamId)?.startedAt;
+      const skewSeconds =
+        startedHigh !== undefined && startedLow !== undefined
+          ? (startedHigh - startedLow) / 1000
+          : 0;
+      const result = alignFingerprints(low.fingerprint!, high.fingerprint!, {
+        ...alignment,
+        skewSeconds,
+      });
+      const key = pairKey(low.streamId, high.streamId);
+      comparisons[key] = result;
+      if (result.reason === 'overlap') continue;
+      compared.add(low.streamId);
+      compared.add(high.streamId);
+      pairwise[`${low.streamId}:${high.streamId}`] = result.similarity;
+      pairwise[`${high.streamId}:${low.streamId}`] = result.similarity;
+      if (!matrix.has(low.streamId)) matrix.set(low.streamId, new Map());
+      if (!matrix.has(high.streamId)) matrix.set(high.streamId, new Map());
+      matrix.get(low.streamId)!.set(high.streamId, result.similarity);
+      matrix.get(high.streamId)!.set(low.streamId, result.similarity);
+      if (result.matched && !result.uncertain) {
+        lags[key] = Math.round((result.offsetSeconds + skewSeconds) * 100) / 100;
+      }
     }
   }
+  const valid = fingerprinted.filter((input) => compared.has(input.streamId));
+  for (const input of fingerprinted) {
+    if (!compared.has(input.streamId)) {
+      failures.push({
+        streamId: input.streamId,
+        name: input.name,
+        reason: 'Captured too far apart in time to share enough audio to compare',
+      });
+    }
+  }
+
+  if (valid.length < 2) return inconclusive(valid);
 
   // Find pairwise-agreeing groups rather than order-dependent seed groups.
   // The capture path limits inputs to four, so this small clique search is bounded.
@@ -377,30 +629,55 @@ export function evaluateConsensus(
   // behind an empty cluster threw away the one solid fact the run had
   // produced: those feeds demonstrably share audio.
   const consensusCluster = unique ? largest : [];
-  if (consensusCluster.length === 0) {
-    return {
-      status: 'inconclusive',
-      failures,
-      analyzedCount: valid.length,
-      consensusCluster: [],
-      outliers: [],
-      pairwise,
-    };
-  }
+
+  /** How far `id` is ahead of `other` by the shared lags; undefined when withheld. */
+  const leadOf = (id: number, other: number): number | undefined => {
+    const lag = lags[pairKey(id, other)];
+    return lag === undefined ? undefined : id < other ? lag : -lag;
+  };
+  /**
+   * The cluster feed ahead of every other cluster feed by more than half a
+   * second, when there is exactly that one. Feeds within half a second are
+   * in step, a feed with a withheld lag is not placed, and a cycle of leads
+   * is noise, so either leaves the report without a leader.
+   */
+  const leader = (cluster: number[]): ConsensusReport['leading'] => {
+    if (cluster.length < 2) return undefined;
+    const leaders: NonNullable<ConsensusReport['leading']>[] = [];
+    for (const id of cluster) {
+      const leads = cluster.filter((other) => other !== id).map((other) => leadOf(id, other));
+      if (!leads.every((lead) => lead !== undefined && lead > MIN_LEAD_SECONDS)) continue;
+      const values = leads.filter((lead): lead is number => lead !== undefined);
+      leaders.push({
+        streamId: id,
+        minSeconds: Math.min(...values),
+        maxSeconds: Math.max(...values),
+      });
+    }
+    return leaders.length === 1 ? leaders[0] : undefined;
+  };
+  const leading = leader(consensusCluster);
+  const report = (
+    status: ConsensusReport['status'],
+    outliers: ConsensusReport['outliers'],
+  ): ConsensusReport => ({
+    status,
+    failures,
+    analyzedCount: valid.length,
+    consensusCluster,
+    outliers,
+    pairwise,
+    comparisons,
+    lags,
+    maxLagSeconds,
+    ...(leading ? { leading } : {}),
+  });
+  if (consensusCluster.length === 0) return report('inconclusive', []);
   // Without a majority there is no "rest of the channel" to judge divergent --
   // two agreeing feeds cannot outvote anything -- so a partial verdict stops
   // at naming who agrees, and outlier classification stays a
   // majority-cluster finding.
-  if (!hasMajority) {
-    return {
-      status: 'partial',
-      failures,
-      analyzedCount: valid.length,
-      consensusCluster,
-      outliers: [],
-      pairwise,
-    };
-  }
+  if (!hasMajority) return report('partial', []);
   const consensusSet = new Set(consensusCluster);
 
   const outliers: ConsensusReport['outliers'] = [];
@@ -425,19 +702,14 @@ export function evaluateConsensus(
     }
   }
 
-  return {
-    status:
-      outliers.length > 0
-        ? 'divergent'
-        : failures.length === 0 && consensusCluster.length === valid.length
-          ? 'confirmed'
-          : 'inconclusive',
-    failures,
-    analyzedCount: valid.length,
-    consensusCluster,
+  return report(
+    outliers.length > 0
+      ? 'divergent'
+      : failures.length === 0 && consensusCluster.length === valid.length
+        ? 'confirmed'
+        : 'inconclusive',
     outliers,
-    pairwise,
-  };
+  );
 }
 
 /**
@@ -466,7 +738,8 @@ export function strongestPair(
 }
 
 /**
- * One loggable line for a report: the verdict, who agreed, how close it came.
+ * One loggable line for a report: the verdict, who agreed, how close it came,
+ * and by how much the leading feed is ahead.
  *
  * Consensus runs nowhere else in the worker, so without a line like this an
  * operator cannot tell from the container logs whether any of it ever ran.
@@ -476,15 +749,20 @@ export function describeConsensus(report: ConsensusReport): string {
   const pair = best
     ? `best pair ${best.a}:${best.b} at ${best.similarity.toFixed(3)}`
     : 'no pair scored';
+  const lead = report.leading
+    ? `, feed ${report.leading.streamId} ahead by ${report.leading.minSeconds} to ${report.leading.maxSeconds} s`
+    : Object.keys(report.lags ?? {}).length > 0
+      ? ', no feed clearly ahead'
+      : '';
   const failed = report.failures.length > 0 ? `, ${report.failures.length} failed extraction` : '';
   const cluster = report.consensusCluster.length;
   switch (report.status) {
     case 'confirmed':
-      return `confirmed -- all ${report.analyzedCount} feeds agree (${pair})`;
+      return `confirmed -- all ${report.analyzedCount} feeds agree (${pair}${lead})`;
     case 'divergent':
-      return `divergent -- ${report.outliers.length} outlier(s) against a ${cluster}-feed majority (${pair})${failed}`;
+      return `divergent -- ${report.outliers.length} outlier(s) against a ${cluster}-feed majority (${pair}${lead})${failed}`;
     case 'partial':
-      return `partial -- ${cluster} of ${report.analyzedCount} feeds agree, rest unverified (${pair})${failed}`;
+      return `partial -- ${cluster} of ${report.analyzedCount} feeds agree, rest unverified (${pair}${lead})${failed}`;
     case 'inconclusive':
       return `inconclusive -- no agreement among ${report.analyzedCount} feeds (${pair})${failed}`;
   }
@@ -623,9 +901,24 @@ async function extractAudioPcm(url: string, options: ExtractAudioOptions = {}): 
  * Run audio consensus check on a list of candidate streams.
  * Requests bounded audio samples together, computes fingerprints,
  * and performs cross-stream pairwise consensus analysis.
+ *
+ * Captures go through the probe scheduler, so a provider's spare
+ * connections bound its feeds here exactly as the probe phase's probes are
+ * bounded, and a feed on a lane with none is reported rather than sampled.
+ * That has a cost to the comparison: two feeds on a lane that allows one
+ * connection are captured one after the other and share no audio, so their
+ * pair is reported as not compared rather than scored.
  */
 export async function checkStreamConsensus(
-  streams: Array<{ id: number; url: string; name?: string; userAgent?: string }>,
+  streams: Array<{
+    id: number;
+    url: string;
+    name?: string;
+    userAgent?: string;
+    /** The stream's provider and login, which pick the lane whose spare connections bound the capture. */
+    providerId?: number;
+    profileId?: number;
+  }>,
   options: {
     sampleSeconds?: number;
     timeoutMs?: number;
@@ -634,59 +927,95 @@ export async function checkStreamConsensus(
     /** Candidate cap, at most four. Excess feeds are skipped, never sampled in later batches. */
     maxCandidates?: number;
     /**
-     * How many extractions run at once. A cap on candidates alone would start
-     * every ffmpeg decode simultaneously; this bounds the decodes in flight the
-     * way the probe phase's own machine-level cap bounds its probes.
+     * How many extractions run at once across every lane. A cap on
+     * candidates alone would start every ffmpeg decode simultaneously; this
+     * bounds the decodes in flight the way the probe phase's own
+     * machine-level cap bounds its probes.
      */
     maxConcurrent?: number;
+    /**
+     * Lane key (`provider:profile`, see `laneKey`) to spare connections, as
+     * the probe phase computed them. A lane absent from the map has none,
+     * as there. Without a map every feed is its own lane with one connection.
+     */
+    limits?: Map<string, number>;
+    /** How fingerprints are aligned. The default is the historic two-second search. */
+    alignment?: AlignmentOptions;
     extractPcm?: (url: string, opts: ExtractAudioOptions) => Promise<Buffer>;
   } = {},
 ): Promise<ConsensusReport> {
   const extractor = options.extractPcm ?? extractAudioPcm;
   const candidateCap = Math.min(4, Math.max(1, Math.floor(options.maxCandidates ?? 4)));
-  const concurrency = Math.max(1, Math.floor(options.maxConcurrent ?? 2));
   const candidates = streams.slice(0, candidateCap);
+  const limits = options.limits ?? new Map<string, number>();
+  const inputs: StreamConsensusInput[] = [];
 
-  const extractOne = async (stream: (typeof candidates)[number]): Promise<StreamConsensusInput> => {
+  const extractOne = async (job: ProbeJob): Promise<StreamConsensusInput> => {
+    const stream = candidates.find((candidate) => candidate.id === job.streamId)!;
+    // Recorded before the dial, not at the first sample: the position ffmpeg
+    // reads from is fixed when it fetches the playlist, moments after it
+    // starts, while the first segments then arrive in a burst.
+    const startedAt = Date.now();
+    const base = { streamId: stream.id, name: stream.name, startedAt };
     try {
       const pcm = await extractor(stream.url, {
         seconds: options.sampleSeconds ?? 8,
         timeoutMs: options.timeoutMs ?? 12000,
         userAgent: stream.userAgent ?? options.userAgent,
       });
-      return {
-        streamId: stream.id,
-        name: stream.name,
-        fingerprint: computeAudioFingerprint(pcm),
-      };
+      return { ...base, fingerprint: computeAudioFingerprint(pcm) };
     } catch (err) {
       return {
-        streamId: stream.id,
-        name: stream.name,
+        ...base,
         fingerprint: null,
         error: err instanceof Error ? err.message : 'Audio extraction failed',
       };
     }
   };
 
-  // A worker pool, not Promise.all: at most `concurrency` extractions in
-  // flight, the next candidate starting only as a slot frees.
-  const inputs: StreamConsensusInput[] = [];
-  let next = 0;
-  const worker = async () => {
-    while (next < candidates.length) {
-      const stream = candidates[next++]!;
-      inputs.push(await extractOne(stream));
+  const jobs: ProbeJob[] = [];
+  for (const [stepOrder, stream] of candidates.entries()) {
+    // A stream without a provider is its own lane.
+    const providerId = stream.providerId ?? stream.id;
+    const profileId = stream.profileId ?? 0;
+    const spare = options.limits
+      ? (options.limits.get(laneKey(providerId, profileId)) ?? 0)
+      : undefined;
+    if (spare !== undefined && spare <= 0) {
+      inputs.push({
+        streamId: stream.id,
+        name: stream.name,
+        error: 'No spare provider connection to sample audio',
+      });
+      continue;
     }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, candidates.length) }, worker));
+    jobs.push({
+      streamId: stream.id,
+      channelId: 0,
+      url: stream.url,
+      providerId,
+      profileId,
+      userAgent: stream.userAgent,
+      stepOrder,
+    });
+  }
+  await runLanes(jobs, {
+    limits,
+    maxConcurrent: options.maxConcurrent ?? 2,
+    probe: async (job) => {
+      const input = await extractOne(job);
+      inputs.push(input);
+      return input;
+    },
+    onChannelComplete: async () => {},
+  });
 
   for (const stream of streams.slice(candidateCap)) {
     inputs.push({ streamId: stream.id, name: stream.name, error: 'Candidate limit exceeded' });
   }
-  // Completion order under the pool varies run to run; the verdict does not
-  // depend on input order, but a stable order keeps the report comparable
-  // across two checks of the same channel.
+  // Completion order under the scheduler varies run to run; the verdict
+  // does not depend on input order, but a stable order keeps the report
+  // comparable across two checks of the same channel.
   inputs.sort((a, b) => a.streamId - b.streamId);
-  return evaluateConsensus(inputs);
+  return evaluateConsensus(inputs, MATCH_THRESHOLD, options.alignment);
 }

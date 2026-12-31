@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   type AudioFingerprint,
+  alignFingerprints,
   checkStreamConsensus,
   compareFingerprints,
   computeAudioFingerprint,
   describeConsensus,
   evaluateConsensus,
+  FEED_ALIGNMENT,
   FRAME_SIZE,
   SAMPLE_RATE,
   strongestPair,
@@ -412,7 +414,9 @@ describe('capture scheduling', () => {
     );
     // The default throttle starts the first two candidates and goes no
     // further until one lands -- all four at once was the behaviour the
-    // option's name promised to prevent.
+    // option's name promised to prevent. The scheduler hands out its slots
+    // on its first tick, so give it one before reading what started.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(started).toEqual(['0', '1']);
     releases.shift()?.();
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -427,5 +431,380 @@ describe('capture scheduling', () => {
     expect(started).toEqual(['0', '1', '2', '3']);
     expect(report.status).toBe('inconclusive');
     expect(report.failures).toHaveLength(5);
+  });
+});
+
+/**
+ * Speech-like and aperiodic, so a lag has one right answer. `generatePcm`'s
+ * modulated tone repeats every cycle of its envelope and would match at any
+ * multiple of that period.
+ */
+function broadcastPcm(seconds: number, seed = 7): Buffer {
+  let state = seed >>> 0;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000;
+  };
+  const numSamples = Math.floor(seconds * SAMPLE_RATE);
+  const out = new Float32Array(numSamples);
+  const twoPi = 2 * Math.PI;
+  const place = (start: number, dur: number, fn: (x: number) => number) => {
+    const first = Math.round(start * SAMPLE_RATE);
+    const count = Math.round(dur * SAMPLE_RATE);
+    for (let i = 0; i < count && first + i < numSamples; i++)
+      out[first + i]! += fn(i / SAMPLE_RATE);
+  };
+  let t = 0.2;
+  while (t < seconds) {
+    const syllables = 1 + Math.floor(random() * 8);
+    for (let s = 0; s < syllables && t < seconds; s++) {
+      const dur = 0.08 + random() * 0.27;
+      const f0 = 85 + random() * 160;
+      const amp = 0.3 + random() * 0.5;
+      const phase = [random(), random(), random(), random()].map((p) => p * twoPi);
+      place(t, dur, (x) => {
+        const envelope = Math.min(1, x * 70) * (0.35 + 0.65 * Math.exp(-x * 6));
+        let harmonic = 0;
+        for (let h = 1; h <= 4; h++)
+          harmonic += (1 / h) * Math.sin(twoPi * f0 * h * x + phase[h - 1]!);
+        return amp * 0.5 * envelope * harmonic;
+      });
+      t += dur + 0.02 + random() * 0.1;
+    }
+    t += random() < 0.04 ? 1.5 + random() * 1.5 : 0.15 + random() * 1.2;
+  }
+  // Every real capture carries a noise floor. Without one, zero crossings in
+  // the quiet frames of the clean feed follow its tone and those of the noisy
+  // feed follow the noise, and the zero-crossing feature anti-correlates.
+  for (let i = 0; i < numSamples; i++) out[i] = out[i]! + (random() - 0.5) * 0.008;
+  return toPcm(out, 1, 0, 0, seed);
+}
+
+/** Apply what a second provider does to the same audio: level, bandwidth, noise. */
+function toPcm(
+  samples: Float32Array,
+  gain: number,
+  noise: number,
+  lowpassHz: number,
+  seed: number,
+): Buffer {
+  let state = seed >>> 0;
+  const random = () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+    return state / 0x100000000 - 0.5;
+  };
+  const buf = Buffer.alloc(samples.length * 2);
+  let smoothed = 0;
+  const decay = lowpassHz ? Math.exp((-2 * Math.PI * lowpassHz) / SAMPLE_RATE) : 0;
+  for (let i = 0; i < samples.length; i++) {
+    let x = samples[i]! * gain + random() * noise;
+    if (lowpassHz) {
+      smoothed = (1 - decay) * x + decay * smoothed;
+      x = smoothed;
+    }
+    buf.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(x * 32767))), i * 2);
+  }
+  return buf;
+}
+
+const cut = (pcm: Buffer, startSeconds: number, seconds: number): Buffer =>
+  pcm.subarray(
+    Math.round(startSeconds * SAMPLE_RATE) * 2,
+    Math.round((startSeconds + seconds) * SAMPLE_RATE) * 2,
+  );
+
+/** A second provider's version of a stretch: half as loud, band-limited, noisier. */
+const impaired = (pcm: Buffer, startSeconds: number, seconds: number, seed = 99): Buffer => {
+  const slice = cut(pcm, startSeconds, seconds);
+  const samples = new Float32Array(slice.length / 2);
+  for (let i = 0; i < samples.length; i++) samples[i] = slice.readInt16LE(i * 2) / 32768;
+  return toPcm(samples, 0.5, 0.02, 3500, seed);
+};
+
+describe('feed alignment', () => {
+  const source = broadcastPcm(240);
+  const fingerprint = (pcm: Buffer) => computeAudioFingerprint(pcm);
+  const capture = Math.round(FEED_ALIGNMENT.maxLagSeconds + 2 * FEED_ALIGNMENT.minOverlapSeconds);
+
+  it('finds a feed tens of seconds behind where the two-second search does not', () => {
+    const a = fingerprint(cut(source, 100, capture));
+    const b = fingerprint(impaired(source, 88, capture));
+    expect(compareFingerprints(a, b).matched).toBe(false);
+    const aligned = alignFingerprints(a, b, FEED_ALIGNMENT);
+    expect(aligned).toMatchObject({ matched: true, slices: { total: 9, agreeing: 9 } });
+    expect(aligned.overlapSeconds).toBeCloseTo(48, 1);
+    expect(aligned).not.toHaveProperty('uncertain');
+    expect(aligned.offsetSeconds).toBeCloseTo(12, 1);
+    expect(aligned.similarity).toBeGreaterThan(0.9);
+    // The sign is the answer to "which is ahead": B reaches A's audio 12 s later.
+    expect(alignFingerprints(b, a, FEED_ALIGNMENT).offsetSeconds).toBeCloseTo(-12, 1);
+  });
+
+  it('refuses to score shared audio shorter than the minimum', () => {
+    const a = fingerprint(cut(source, 100, 30));
+    // 25 s apart leaves 5 s in common. The historic 0.75 s minimum matches on
+    // it; the check's 10 s minimum leaves the pair unmatched rather than
+    // matched on a stretch a chance correlation can cover.
+    const b = fingerprint(impaired(source, 75, 30));
+    expect(alignFingerprints(a, b, { maxLagSeconds: 40 })).toMatchObject({
+      matched: true,
+      offsetSeconds: 25,
+    });
+    expect(alignFingerprints(a, b, FEED_ALIGNMENT).matched).toBe(false);
+    expect(
+      alignFingerprints(a, fingerprint(impaired(source, 88, 30)), FEED_ALIGNMENT).matched,
+    ).toBe(true);
+    // Captures too short to share the minimum anywhere are not compared at all.
+    expect(
+      alignFingerprints(
+        fingerprint(cut(source, 100, 8)),
+        fingerprint(impaired(source, 88, 8)),
+        FEED_ALIGNMENT,
+      ),
+    ).toMatchObject({
+      matched: false,
+      reason: 'overlap',
+    });
+  });
+
+  it('keeps a match through a local ad break on one feed', () => {
+    const a = fingerprint(cut(source, 100, capture));
+    const withAds = Buffer.from(impaired(source, 88, capture));
+    // Twenty seconds of B's capture carry its own adverts instead of the shared programme.
+    impaired(source, 200, 20, 5).copy(withAds, 20 * SAMPLE_RATE * 2);
+    const aligned = alignFingerprints(a, fingerprint(withAds), FEED_ALIGNMENT);
+    expect(aligned).toMatchObject({ matched: true });
+    expect(aligned.offsetSeconds).toBeCloseTo(12, 1);
+    expect(aligned.slices.agreeing).toBeGreaterThanOrEqual(3);
+    expect(aligned.slices.agreeing).toBeLessThan(aligned.slices.total);
+    expect(aligned.similarity).toBeGreaterThan(0.8);
+  });
+
+  it('withholds the lag when the audio repeats', () => {
+    // A kick every half second under two alternating notes: every multiple of
+    // the period lines up as well as the true lag, and so does an unrelated stretch.
+    const music = new Float32Array(60 * SAMPLE_RATE);
+    for (let i = 0; i < music.length; i++) {
+      const t = i / SAMPLE_RATE;
+      const beat = t % 0.5;
+      const note = Math.floor(t / 0.5) % 4 < 2 ? 220 : 330;
+      const bar = t % 1;
+      let melody = 0;
+      for (let h = 1; h <= 5; h += 2) melody += (1 / h) * Math.sin(2 * Math.PI * note * h * bar);
+      music[i] =
+        Math.sin(2 * Math.PI * 55 * beat) * Math.exp(-beat * 18) * 0.9 +
+        0.3 * melody * Math.exp(-bar * 2);
+    }
+    const bed = toPcm(music, 1, 0, 0, 3);
+    const a = fingerprint(cut(bed, 10, 20));
+    for (const start of [17, 31]) {
+      const aligned = alignFingerprints(a, fingerprint(cut(bed, start, 20)), FEED_ALIGNMENT);
+      expect(aligned.matched).toBe(true);
+      expect(aligned.uncertain).toBe('repetitive');
+      expect(aligned.runnerUp).toBeGreaterThan(0.85);
+    }
+    // Varied audio under the same beat has one right answer.
+    const varied = fingerprint(impaired(source, 100, capture));
+    const aligned = alignFingerprints(
+      fingerprint(cut(source, 88, capture)),
+      varied,
+      FEED_ALIGNMENT,
+    );
+    expect(aligned.runnerUp).toBeLessThan(aligned.similarity - FEED_ALIGNMENT.minPeakMargin);
+  });
+
+  it('searches where two captures that did not start together can meet', () => {
+    const a = fingerprint(cut(source, 100, capture));
+    // B's capture began 8 s after A's and B runs 38 s ahead: its first audio
+    // is A's audio from 46 s in, an offset outside the 40 s lag range until
+    // the range is shifted by the stagger.
+    const b = fingerprint(impaired(source, 146, capture));
+    expect(alignFingerprints(a, b, FEED_ALIGNMENT).matched).toBe(false);
+    const aligned = alignFingerprints(a, b, { ...FEED_ALIGNMENT, skewSeconds: 8 });
+    expect(aligned).toMatchObject({ matched: true });
+    expect(aligned.offsetSeconds).toBeCloseTo(-46, 1);
+    // Started 45 s apart, the two were not open together long enough to test
+    // every lag in range, so the pair is not compared at all rather than
+    // scored on the lags that happened to fit.
+    expect(alignFingerprints(a, b, { ...FEED_ALIGNMENT, skewSeconds: 45 })).toMatchObject({
+      matched: false,
+      reason: 'overlap',
+    });
+  });
+
+  it('reports the lag between matching feeds and names the one that is ahead', () => {
+    const inputs = [
+      { streamId: 1, fingerprint: fingerprint(cut(source, 100, capture)), startedAt: 1_000 },
+      { streamId: 2, fingerprint: fingerprint(impaired(source, 88, capture)), startedAt: 1_400 },
+      { streamId: 3, fingerprint: fingerprint(impaired(source, 70, capture)), startedAt: 900 },
+    ];
+    for (const order of [inputs, [...inputs].reverse()]) {
+      const report = evaluateConsensus(order, undefined, FEED_ALIGNMENT);
+      expect(report.status).toBe('confirmed');
+      // A capture that began later was read against a live edge that had
+      // moved on, so its offset understates the other feed's lead by the gap:
+      // feed 2 began 0.4 s after feed 1, and feed 3 0.1 s before it.
+      expect(report.lags).toEqual({ '1:2': 12.4, '1:3': 29.9, '2:3': 17.5 });
+      expect(report.leading).toEqual({ streamId: 1, minSeconds: 12.4, maxSeconds: 29.9 });
+      expect(report.comparisons?.['1:2']).toMatchObject({ matched: true, offsetSeconds: 12 });
+    }
+  });
+
+  it('leaves feeds in step without a leader', () => {
+    const same = fingerprint(cut(source, 100, capture));
+    const report = evaluateConsensus(
+      [
+        { streamId: 1, fingerprint: same, startedAt: 0 },
+        { streamId: 2, fingerprint: same, startedAt: 0 },
+      ],
+      undefined,
+      FEED_ALIGNMENT,
+    );
+    expect(report.status).toBe('confirmed');
+    expect(report.lags).toEqual({ '1:2': 0 });
+    expect(report.leading).toBeUndefined();
+  });
+
+  it('reports a feed captured too late as not compared, not as divergent', () => {
+    const a = fingerprint(cut(source, 100, capture));
+    // Captured 70 s after A, so the two share two seconds of broadcast.
+    const b = fingerprint(impaired(source, 158, capture));
+    const report = evaluateConsensus(
+      [
+        { streamId: 1, fingerprint: a, startedAt: 0 },
+        { streamId: 2, fingerprint: b, startedAt: 70_000 },
+        { streamId: 3, fingerprint: fingerprint(cut(source, 100, capture)), startedAt: 10 },
+      ],
+      undefined,
+      FEED_ALIGNMENT,
+    );
+    expect(report.status).toBe('inconclusive');
+    expect(report.consensusCluster).toEqual([1, 3]);
+    expect(report.outliers).toEqual([]);
+    expect(report.comparisons?.['1:2']).toMatchObject({ reason: 'overlap' });
+    expect(report.pairwise).not.toHaveProperty('1:2');
+    expect(report.failures).toEqual([
+      {
+        streamId: 2,
+        name: undefined,
+        reason: 'Captured too far apart in time to share enough audio to compare',
+      },
+    ]);
+    expect(report.analyzedCount).toBe(2);
+  });
+
+  it('keeps a lag out of a report when the pair is repetitive', () => {
+    const report = evaluateConsensus(
+      [
+        { streamId: 1, fingerprint: fingerprint(cut(broadcastPcm(8, 1), 0, 8)), startedAt: 0 },
+        { streamId: 2, fingerprint: fingerprint(cut(broadcastPcm(8, 1), 0, 8)), startedAt: 0 },
+      ],
+      undefined,
+      { minPeakMargin: 10 },
+    );
+    expect(report.consensusCluster).toEqual([1, 2]);
+    expect(report.comparisons?.['1:2']?.uncertain).toBe('repetitive');
+    expect(report.lags).toEqual({});
+    expect(report.leading).toBeUndefined();
+  });
+
+  it('describes the lead in the log line', () => {
+    const base = {
+      status: 'confirmed' as const,
+      failures: [],
+      analyzedCount: 2,
+      consensusCluster: [1, 2],
+      outliers: [],
+      pairwise: { '1:2': 0.99, '2:1': 0.99 },
+    };
+    expect(describeConsensus({ ...base, lags: { '1:2': 0 } })).toBe(
+      'confirmed -- all 2 feeds agree (best pair 1:2 at 0.990, no feed clearly ahead)',
+    );
+    expect(
+      describeConsensus({
+        ...base,
+        lags: { '1:2': 12 },
+        leading: { streamId: 1, minSeconds: 12, maxSeconds: 12 },
+      }),
+    ).toBe('confirmed -- all 2 feeds agree (best pair 1:2 at 0.990, feed 1 ahead by 12 to 12 s)');
+  });
+
+  describe('capture scheduling by lane', () => {
+    it('captures a feed only on a lane with a spare connection', async () => {
+      const report = await checkStreamConsensus(
+        [
+          { id: 1, url: 'http://stream/1', providerId: 10, profileId: 0 },
+          { id: 2, url: 'http://stream/2', providerId: 11, profileId: 0 },
+        ],
+        {
+          limits: new Map([
+            ['10:0', 1],
+            ['11:0', 0],
+          ]),
+          extractPcm: async () => cut(source, 100, 8),
+        },
+      );
+      expect(report.failures).toEqual([
+        { streamId: 2, name: undefined, reason: 'No spare provider connection to sample audio' },
+      ]);
+    });
+
+    it('never exceeds a lane, so a one-connection lane captures its feeds in turn', async () => {
+      const inFlight = new Map<string, number>();
+      const peak = new Map<string, number>();
+      const report = await checkStreamConsensus(
+        [
+          { id: 1, url: 'http://stream/1', providerId: 10, profileId: 0 },
+          { id: 2, url: 'http://stream/2', providerId: 10, profileId: 0 },
+          { id: 3, url: 'http://stream/3', providerId: 11, profileId: 0 },
+        ],
+        {
+          limits: new Map([
+            ['10:0', 1],
+            ['11:0', 1],
+          ]),
+          maxConcurrent: 3,
+          extractPcm: async (url) => {
+            const lane = url.endsWith('/3') ? '11' : '10';
+            inFlight.set(lane, (inFlight.get(lane) ?? 0) + 1);
+            peak.set(lane, Math.max(peak.get(lane) ?? 0, inFlight.get(lane)!));
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            inFlight.set(lane, inFlight.get(lane)! - 1);
+            return cut(source, 100, 8);
+          },
+        },
+      );
+      expect([...peak]).toEqual([
+        ['10', 1],
+        ['11', 1],
+      ]);
+      expect(report.analyzedCount).toBe(3);
+    });
+
+    it('aligns with the given options and corrects for staggered starts', async () => {
+      // One connection on the lane, so B's capture begins when A's ends,
+      // about 0.1 s later: B's first audio is then A's audio from 11.9 s in.
+      const report = await checkStreamConsensus(
+        [
+          { id: 1, url: 'http://stream/a', name: 'A', providerId: 10, profileId: 0 },
+          { id: 2, url: 'http://stream/b', name: 'B', providerId: 10, profileId: 0 },
+        ],
+        {
+          limits: new Map([['10:0', 1]]),
+          sampleSeconds: 60,
+          alignment: FEED_ALIGNMENT,
+          extractPcm: async (url) => {
+            if (url.endsWith('/b')) return impaired(source, 88.1, 60);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            return cut(source, 100, 60);
+          },
+        },
+      );
+      expect(report.status).toBe('confirmed');
+      expect(report.comparisons?.['1:2']).toMatchObject({ matched: true, offsetSeconds: 11.9 });
+      // The stagger is added to the offset: B is 12 s behind, not 11.9.
+      expect(report.lags?.['1:2']).toBeCloseTo(12, 0);
+      expect(report.leading?.streamId).toBe(1);
+    });
   });
 });
