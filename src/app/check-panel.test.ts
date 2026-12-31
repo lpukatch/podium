@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import type { ComparisonResult } from '@/lib/consensus';
 import {
+  comparisonPairs,
+  describeLag,
   orderToApply,
   pairwisePairs,
   pendingChange,
@@ -145,6 +148,59 @@ describe('pairwise audio similarities', () => {
 
   it('keeps the canonical low:high key whatever way round the report wrote it', () => {
     expect(pairwisePairs({ '9:5': 0.4 })).toEqual([{ a: 5, b: 9, similarity: 0.4, key: '5:9' }]);
+  });
+});
+
+describe('feed comparisons', () => {
+  const label = (id: number) => `Feed ${id}`;
+  const result = (
+    matched: boolean,
+    offsetSeconds = 0,
+    extra: Partial<ComparisonResult> = {},
+  ): ComparisonResult => ({
+    similarity: matched ? 0.99 : 0.2,
+    offsetSeconds,
+    matched,
+    overlapSeconds: 40,
+    slices: { total: 8, agreeing: matched ? 8 : 0 },
+    runnerUp: 0.3,
+    ...extra,
+  });
+
+  it('lists every compared pair once, matching pairs first', () => {
+    expect(
+      comparisonPairs({ '2:3': result(false), '1:2': result(true, 12) }, { '1:2': 12 }),
+    ).toEqual([
+      { a: 1, b: 2, result: result(true, 12), lag: 12 },
+      { a: 2, b: 3, result: result(false) },
+    ]);
+  });
+
+  it('reads a lag for the operator, or says why there is none', () => {
+    // The key is "low:high" and the lag is signed the same way: positive
+    // means the first feed is ahead.
+    expect(describeLag({ a: 1, b: 2, result: result(true, 12), lag: 12 }, label)).toBe(
+      'Feed 1 12.0 s ahead',
+    );
+    expect(describeLag({ a: 1, b: 2, result: result(true, -3.5), lag: -3.5 }, label)).toBe(
+      'Feed 2 3.5 s ahead',
+    );
+    expect(describeLag({ a: 1, b: 2, result: result(true), lag: 0.2 }, label)).toBe('in step');
+    expect(describeLag({ a: 1, b: 2, result: result(true) }, label)).toBe('same audio');
+    expect(
+      describeLag({ a: 1, b: 2, result: result(true, -1, { uncertain: 'repetitive' }) }, label),
+    ).toBe('same audio, lag uncertain: it repeats');
+    expect(describeLag({ a: 1, b: 2, result: result(false) }, label)).toBe('different audio');
+    expect(
+      describeLag(
+        {
+          a: 1,
+          b: 2,
+          result: result(false, 0, { reason: 'overlap', overlapSeconds: 0, similarity: 0 }),
+        },
+        label,
+      ),
+    ).toBe('captured too far apart in time to compare');
   });
 });
 

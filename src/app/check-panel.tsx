@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AudioLanguageEvidence } from '@/lib/audio-language';
-import type { ConsensusReport } from '@/lib/consensus';
+import type { ComparisonResult, ConsensusReport } from '@/lib/consensus';
 import { type ContentOrderDecision, describeContentOrder } from '@/lib/content-display';
 import type { PrimaryDecision } from '@/lib/primary-retention';
 import type { FailoverMove } from '@/lib/provider-failover';
@@ -51,6 +51,8 @@ interface Row {
   outlierReason?: string;
   /** True when audio fingerprint matches the consensus broadcast cluster. */
   consensusMatch?: boolean;
+  /** True when this feed is ahead of every other matching feed by a measured lag. */
+  mostLive?: boolean;
 }
 
 /**
@@ -311,6 +313,52 @@ export function pairwisePairs(pairwise: Record<string, number>): PairwisePair[] 
 /** A stream's display name from the probed rows, or `Stream #id` when unknown. */
 function streamLabel(rows: Row[] | undefined, id: number): string {
   return rows?.find((row) => row.id === id)?.name || `Stream #${id}`;
+}
+
+/** One compared pair, by the report's canonical "low:high" key. */
+interface ComparisonPair {
+  a: number;
+  b: number;
+  result: ComparisonResult;
+  /** Seconds `a` is ahead of `b`; absent when withheld or when the audio differs. */
+  lag?: number;
+}
+
+/** Every compared pair once, matching pairs first, then by stream id. */
+export function comparisonPairs(
+  comparisons: Record<string, ComparisonResult> | undefined,
+  lags: Record<string, number> | undefined,
+): ComparisonPair[] {
+  const pairs: ComparisonPair[] = [];
+  for (const [key, result] of Object.entries(comparisons ?? {})) {
+    const ids = key.split(':').map(Number);
+    if (ids.length !== 2 || ids.some((n) => !Number.isInteger(n))) continue;
+    pairs.push({
+      a: ids[0]!,
+      b: ids[1]!,
+      result,
+      ...(lags?.[key] !== undefined ? { lag: lags[key] } : {}),
+    });
+  }
+  return pairs.sort(
+    (x, y) => Number(y.result.matched) - Number(x.result.matched) || x.a - y.a || x.b - y.b,
+  );
+}
+
+/** Feeds this close are in step; the report names no leader between them. */
+const IN_STEP_SECONDS = 0.5;
+
+/** What a pair's lag means for an operator, or why there is none to read. */
+export function describeLag(pair: ComparisonPair, label: (id: number) => string): string {
+  const { result, lag } = pair;
+  if (result.reason === 'overlap') return 'captured too far apart in time to compare';
+  if (!result.matched) return 'different audio';
+  if (result.uncertain === 'repetitive') return 'same audio, lag uncertain: it repeats';
+  if (lag === undefined) return 'same audio';
+  if (Math.abs(lag) <= IN_STEP_SECONDS) return 'in step';
+  return lag > 0
+    ? `${label(pair.a)} ${lag.toFixed(1)} s ahead`
+    : `${label(pair.b)} ${(-lag).toFixed(1)} s ahead`;
 }
 
 /**
@@ -786,8 +834,8 @@ export function CheckPanel({
             <div className="mt-3 rounded-lg border border-[var(--color-bad)] bg-[var(--color-panel)] p-3 text-sm">
               <div className="font-semibold text-[var(--color-bad)]">Divergent audio detected</div>
               <p className="mt-1 text-xs text-[var(--color-muted)]">
-                One or more sampled feeds differ from the majority. Broadcast delays or local ad
-                breaks can also cause differences.
+                One or more sampled feeds carry different audio from the majority. A different
+                commentary track over the same picture can also read this way.
               </p>
               <ul className="mt-2 list-disc list-inside text-xs space-y-1">
                 {result.consensus.outliers.map((o) => (
@@ -818,8 +866,8 @@ export function CheckPanel({
               <p className="mt-1 text-xs text-[var(--color-muted)]">
                 {result.consensus.consensusCluster.length} of {result.consensus.analyzedCount}{' '}
                 sampled feeds carry matching audio. Only those feeds are verified -- the rest are
-                not proven to carry the broadcast. Regional playouts, local ad breaks, and delays
-                beyond two seconds can all split a channel like this.
+                not proven to carry the broadcast. Regional playouts and delays beyond{' '}
+                {result.consensus.maxLagSeconds ?? 2} seconds can still split a channel like this.
               </p>
               <ul className="mt-2 list-disc list-inside text-xs space-y-1">
                 {result.consensus.consensusCluster.map((sid) => (
@@ -832,7 +880,47 @@ export function CheckPanel({
             </div>
           )}
 
+          {result.consensus?.leading && (
+            <p className="mt-3 text-sm">
+              <span className="font-semibold">Most live: </span>
+              <span className="font-mono">
+                {streamLabel(result.rows, result.consensus.leading.streamId)}
+              </span>
+              {result.consensus.leading.minSeconds === result.consensus.leading.maxSeconds
+                ? ` is ${result.consensus.leading.minSeconds.toFixed(1)} s ahead of the other matching feed.`
+                : ` is ${result.consensus.leading.minSeconds.toFixed(1)} s to ${result.consensus.leading.maxSeconds.toFixed(1)} s ahead of the other matching feeds.`}{' '}
+              That is relative to these feeds, not to the broadcast, and a less live feed is not a
+              worse feed.
+            </p>
+          )}
+
+          {result.consensus?.comparisons &&
+            comparisonPairs(result.consensus.comparisons, result.consensus.lags).length > 0 && (
+              <div className="mt-3 text-xs">
+                <div className="text-[var(--color-muted)]">
+                  Audio between sampled feeds -- a match needs &ge; 0.65, and lags were searched up
+                  to {result.consensus.maxLagSeconds ?? 2} s:
+                </div>
+                <ul className="mt-1 space-y-0.5">
+                  {comparisonPairs(result.consensus.comparisons, result.consensus.lags).map((p) => (
+                    <li key={`${p.a}:${p.b}`} className="flex items-baseline gap-2">
+                      <span className={p.result.matched ? '' : 'text-[var(--color-muted)]'}>
+                        {streamLabel(result.rows, p.a)} &harr; {streamLabel(result.rows, p.b)}
+                      </span>
+                      <span className="ml-auto shrink-0 font-mono tabular-nums">
+                        {p.result.similarity.toFixed(2)}
+                      </span>
+                      <span className="shrink-0 text-[var(--color-muted)]">
+                        {describeLag(p, (id) => streamLabel(result.rows, id))}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
           {result.consensus &&
+            !result.consensus.comparisons &&
             (result.consensus.status === 'partial' || result.consensus.status === 'inconclusive') &&
             pairwisePairs(result.consensus.pairwise).length > 0 && (
               <div className="mt-3 text-xs">
@@ -969,6 +1057,14 @@ export function CheckPanel({
                         {row.consensusMatch && (
                           <span className="ml-1 rounded bg-[var(--color-accent-soft)] px-1.5 py-0.5 text-xs text-[var(--color-accent)] font-medium">
                             consensus match
+                          </span>
+                        )}
+                        {row.mostLive && (
+                          <span
+                            title="Ahead of every other matching feed by a measured lag"
+                            className="ml-1 rounded bg-[var(--color-accent-soft)] px-1.5 py-0.5 text-xs text-[var(--color-accent)] font-medium"
+                          >
+                            most live
                           </span>
                         )}
                         {row.audioLanguageEvidence && result.preferredAudioLanguage && (
