@@ -897,10 +897,11 @@ others is a delayed copy, not a different channel.
 
 The result can confirm agreement, identify audio outliers, show partial
 agreement, or report an inconclusive comparison. Each pair of feeds then reads
-one of four ways:
+one of these ways:
 
 - **`Feed A 12.0 s ahead`**: the same audio, with a lag. Feed A reaches each
   moment of the broadcast 12 seconds before feed B does.
+- **`in step`**: the same audio, within half a second of each other.
 - **`lag uncertain: it repeats`**: the same audio, but what is on air repeats,
   so several lags fit. Podium withholds the number rather than guess. Run the
   check again when the programme resumes.
@@ -908,10 +909,12 @@ one of four ways:
   that was searched. It can indicate the wrong broadcast, but a different
   commentary track over the same picture can also differ. Review the feed
   before acting.
-- **`captured too far apart in time to compare`**: the two feeds could not be
-  recorded at the same time, usually because their provider allows one
-  connection. Podium does not score the pair and does not count either feed as
-  an outlier for it.
+- **`too little audio in common to compare`**, shown with a dash in the
+  similarity column: the captures cannot test every lag while keeping ten
+  seconds in common. That happens when the two feeds could not be recorded at
+  the same time, usually because their provider allows one connection, or when
+  a capture was cut short. Podium does not score the pair and does not count
+  either feed as an outlier for it.
 
 An audio outlier carries audio that differs from the matching feeds. It can
 indicate the wrong broadcast. Review the feed before acting.
