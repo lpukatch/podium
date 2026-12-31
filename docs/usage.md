@@ -877,21 +877,57 @@ not play at all — it is sunk, not condemned. Off by default.
 
 Audio comparison looks for feeds that carry the same broadcast. An audio
 fingerprint is a compact description of a short sound sample. Podium compares
-these fingerprints to find matching feeds and feeds with different audio.
+these fingerprints to find matching feeds, feeds with different audio, and how
+far ahead one matching feed is of another.
 
 1. Open a channel in the channel editor.
 2. Under **Check now**, select **Compare audio across feeds**.
-3. Select **Check this channel** and wait for the results.
-4. Read the audio result and the labels beside each stream.
+3. Select **Check this channel** and wait for the results. Podium records a
+   minute of audio from each feed, so the check takes about a minute.
+4. Read the audio result, the line beside each pair of feeds, and the labels
+   beside each stream.
+
+Podium records every feed at the same time and searches for lags of up to 40
+seconds. Two feeds of one channel are rarely in step. A player, and Podium,
+start a stream three segments from the end of its playlist, so a feed cut
+into 10-second segments is read 20 to 30 seconds behind its live edge, and
+one cut into 4-second segments 8 to 12 seconds behind, before any
+transcoding. A feed that carries the same broadcast 20 seconds behind the
+others is a delayed copy, not a different channel.
 
 The result can confirm agreement, identify audio outliers, show partial
-agreement, or report an inconclusive comparison. An audio outlier carries audio
-that differs from the matching feeds. It can indicate the wrong broadcast, but
-a different commentary track can also differ. Review the feed before acting.
+agreement, or report an inconclusive comparison. Each pair of feeds then reads
+one of four ways:
+
+- **`Feed A 12.0 s ahead`**: the same audio, with a lag. Feed A reaches each
+  moment of the broadcast 12 seconds before feed B does.
+- **`lag uncertain: it repeats`**: the same audio, but what is on air repeats,
+  so several lags fit. Podium withholds the number rather than guess. Run the
+  check again when the programme resumes.
+- **`different audio`**: the feeds do not carry the same broadcast at any lag
+  that was searched. It can indicate the wrong broadcast, but a different
+  commentary track over the same picture can also differ. Review the feed
+  before acting.
+- **`captured too far apart in time to compare`**: the two feeds could not be
+  recorded at the same time, usually because their provider allows one
+  connection. Podium does not score the pair and does not count either feed as
+  an outlier for it.
+
+An audio outlier carries audio that differs from the matching feeds. It can
+indicate the wrong broadcast. Review the feed before acting.
+
+When one matching feed is ahead of every other matching feed by more than half
+a second, the panel names it **most live** and marks its row. The lag is
+relative to the other feeds on the channel, not to the broadcast, so it cannot
+say how far behind the true broadcast a feed is. A feed that is less live is
+not a worse feed: a shorter buffer can mean less stable playback. The lag does
+not affect ranking. Feeds within half a second of each other are in step, and
+no feed is named.
 
 An inconclusive result does not prove that a feed carries the wrong content.
-Podium needs enough readable audio and matching feeds to compare them. The
-check shows the proposed order without writing it. Apply the order separately.
+Podium needs enough readable audio, recorded at the same time, to compare
+feeds. The check shows the proposed order without writing it. Apply the order
+separately.
 
 ### Soaking a stream
 
