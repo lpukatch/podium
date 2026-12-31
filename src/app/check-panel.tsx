@@ -348,10 +348,19 @@ export function comparisonPairs(
 /** Feeds this close are in step; the report names no leader between them. */
 const IN_STEP_SECONDS = 0.5;
 
+/**
+ * The similarity column. A pair that was not scored has a similarity of zero
+ * by construction, and printing `0.00` beside a genuine zero would let an
+ * operator read "not compared" as "compared and found different".
+ */
+export function describeSimilarity(result: ComparisonResult): string {
+  return result.reason === 'overlap' ? '—' : result.similarity.toFixed(2);
+}
+
 /** What a pair's lag means for an operator, or why there is none to read. */
 export function describeLag(pair: ComparisonPair, label: (id: number) => string): string {
   const { result, lag } = pair;
-  if (result.reason === 'overlap') return 'captured too far apart in time to compare';
+  if (result.reason === 'overlap') return 'too little audio in common to compare';
   if (!result.matched) return 'different audio';
   if (result.uncertain === 'repetitive') return 'same audio, lag uncertain: it repeats';
   if (lag === undefined) return 'same audio';
@@ -908,7 +917,7 @@ export function CheckPanel({
                         {streamLabel(result.rows, p.a)} &harr; {streamLabel(result.rows, p.b)}
                       </span>
                       <span className="ml-auto shrink-0 font-mono tabular-nums">
-                        {p.result.similarity.toFixed(2)}
+                        {describeSimilarity(p.result)}
                       </span>
                       <span className="shrink-0 text-[var(--color-muted)]">
                         {describeLag(p, (id) => streamLabel(result.rows, id))}

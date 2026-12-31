@@ -3,6 +3,7 @@ import type { ComparisonResult } from '@/lib/consensus';
 import {
   comparisonPairs,
   describeLag,
+  describeSimilarity,
   orderToApply,
   pairwisePairs,
   pendingChange,
@@ -200,7 +201,16 @@ describe('feed comparisons', () => {
         },
         label,
       ),
-    ).toBe('captured too far apart in time to compare');
+    ).toBe('too little audio in common to compare');
+  });
+
+  it('prints a dash, not a zero, for a pair that was not scored', () => {
+    // An unscored pair carries a similarity of zero by construction; beside
+    // real scores in the same column, `0.00` would read as "compared and
+    // found different".
+    expect(describeSimilarity(result(true, 12))).toBe('0.99');
+    expect(describeSimilarity(result(false))).toBe('0.20');
+    expect(describeSimilarity(result(false, 0, { reason: 'overlap', similarity: 0 }))).toBe('—');
   });
 });
 

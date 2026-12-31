@@ -541,19 +541,44 @@ describe('feed alignment', () => {
   });
 
   it('refuses to score shared audio shorter than the minimum', () => {
-    const a = fingerprint(cut(source, 100, 30));
-    // 25 s apart leaves 5 s in common. The historic 0.75 s minimum matches on
-    // it; the check's 10 s minimum leaves the pair unmatched rather than
-    // matched on a stretch a chance correlation can cover.
-    const b = fingerprint(impaired(source, 75, 30));
+    // 40 s apart with 45 s captures leaves 5 s in common. The historic 0.75 s
+    // minimum matches on it, a stretch a chance correlation can cover. The
+    // check does not score the pair at all: 45 s cannot test 40 s of lag while
+    // keeping 10 s in common, and scoring only the lags that fit would read as
+    // "different audio" for a feed the range never reached.
+    const a = fingerprint(cut(source, 100, 45));
+    const b = fingerprint(impaired(source, 60, 45));
     expect(alignFingerprints(a, b, { maxLagSeconds: 40 })).toMatchObject({
       matched: true,
-      offsetSeconds: 25,
+      offsetSeconds: 40,
     });
-    expect(alignFingerprints(a, b, FEED_ALIGNMENT).matched).toBe(false);
+    expect(alignFingerprints(a, b, FEED_ALIGNMENT)).toMatchObject({
+      matched: false,
+      reason: 'overlap',
+    });
+    // Long enough to test the whole range, the same lag matches: 52 s leaves
+    // 12 s in common at 40 s.
     expect(
-      alignFingerprints(a, fingerprint(impaired(source, 88, 30)), FEED_ALIGNMENT).matched,
-    ).toBe(true);
+      alignFingerprints(
+        fingerprint(cut(source, 100, 52)),
+        fingerprint(impaired(source, 60, 52)),
+        FEED_ALIGNMENT,
+      ),
+    ).toMatchObject({ matched: true, offsetSeconds: 40 });
+    // A capture cut short by a timeout is a shorter capture. Captured at the
+    // same time as a full one, it is refused for the same reason, whatever
+    // the milliseconds between their starts round to: a 30 s capture of a feed
+    // 12 s behind would otherwise be scored on lags -40 to +20 s alone.
+    const cutShort = fingerprint(impaired(source, 88, 30));
+    expect(
+      alignFingerprints(fingerprint(cut(source, 100, 60)), cutShort, FEED_ALIGNMENT),
+    ).toMatchObject({ matched: false, reason: 'overlap' });
+    expect(
+      alignFingerprints(fingerprint(cut(source, 100, 60)), cutShort, {
+        ...FEED_ALIGNMENT,
+        skewSeconds: 0.02,
+      }),
+    ).toMatchObject({ matched: false, reason: 'overlap' });
     // Captures too short to share the minimum anywhere are not compared at all.
     expect(
       alignFingerprints(
@@ -583,7 +608,7 @@ describe('feed alignment', () => {
   it('withholds the lag when the audio repeats', () => {
     // A kick every half second under two alternating notes: every multiple of
     // the period lines up as well as the true lag, and so does an unrelated stretch.
-    const music = new Float32Array(60 * SAMPLE_RATE);
+    const music = new Float32Array(120 * SAMPLE_RATE);
     for (let i = 0; i < music.length; i++) {
       const t = i / SAMPLE_RATE;
       const beat = t % 0.5;
@@ -596,9 +621,9 @@ describe('feed alignment', () => {
         0.3 * melody * Math.exp(-bar * 2);
     }
     const bed = toPcm(music, 1, 0, 0, 3);
-    const a = fingerprint(cut(bed, 10, 20));
-    for (const start of [17, 31]) {
-      const aligned = alignFingerprints(a, fingerprint(cut(bed, start, 20)), FEED_ALIGNMENT);
+    const a = fingerprint(cut(bed, 30, 52));
+    for (const start of [37, 61]) {
+      const aligned = alignFingerprints(a, fingerprint(cut(bed, start, 52)), FEED_ALIGNMENT);
       expect(aligned.matched).toBe(true);
       expect(aligned.uncertain).toBe('repetitive');
       expect(aligned.runnerUp).toBeGreaterThan(0.85);
@@ -687,7 +712,7 @@ describe('feed alignment', () => {
       {
         streamId: 2,
         name: undefined,
-        reason: 'Captured too far apart in time to share enough audio to compare',
+        reason: 'Too little audio in common with the other feeds to compare',
       },
     ]);
     expect(report.analyzedCount).toBe(2);

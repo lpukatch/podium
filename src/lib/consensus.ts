@@ -428,11 +428,14 @@ export function alignFingerprints(
   const skew = Math.round((options.skewSeconds ?? 0) * FRAMES_PER_SECOND);
   // Two captures can be compared only if every lag in range leaves the
   // minimum overlap. A capture that began `skew` later was open with the
-  // other for `length - skew`; once the widest lag no longer fits beside
-  // that, the lags at one end of the range have too little audio to test, and
-  // a low score at the lags that could be tested is an absence of evidence,
-  // not a verdict. Without a skew the range simply shrinks to what fits.
-  if (Math.min(lenA, lenB) - Math.abs(skew) - (skew ? maxLag : 0) < minOverlap) {
+  // other for `length - skew`, and a capture cut short by a timeout is simply
+  // a shorter one; once the widest lag no longer fits beside that, the lags
+  // at one end of the range have too little audio to test, and a low score at
+  // the lags that could be tested is an absence of evidence, not a verdict.
+  // This holds whatever the skew: feeds captured together differ in start by
+  // milliseconds, and a rule that carved out a skew rounded to zero would let
+  // a cut-short capture flip its verdict on that rounding.
+  if (Math.min(lenA, lenB) - Math.abs(skew) - maxLag < minOverlap) {
     return nothing('overlap');
   }
 
@@ -495,7 +498,9 @@ export function alignFingerprints(
 
 /**
  * The historic comparison: fingerprints slid by at most `maxOffsetFrames`
- * (40 frames is 2 s) and judged on the whole overlap alone.
+ * (40 frames is 2 s). For the eight-second captures it was written for the
+ * whole overlap is the score; a longer one is scored on its slices like any
+ * other alignment.
  */
 export function compareFingerprints(
   fpA: AudioFingerprint,
@@ -594,7 +599,7 @@ export function evaluateConsensus(
       failures.push({
         streamId: input.streamId,
         name: input.name,
-        reason: 'Captured too far apart in time to share enough audio to compare',
+        reason: 'Too little audio in common with the other feeds to compare',
       });
     }
   }
