@@ -538,10 +538,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         .slice(0, 4);
 
       // Consensus is a comparison, and fewer than two alive feeds have nothing
-      // to compare against. Sampling the one feed anyway would spend a minute
-      // of extraction to report an inconclusive the operator could have been
-      // told for free, so the work is skipped outright and the report stays
-      // absent from the response.
+      // to compare against, so the report stays absent from the response.
       if (topCandidates.length >= 2) {
         try {
           // Consensus opens provider connections too, so it takes the same
@@ -552,9 +549,8 @@ export async function POST(request: Request, context: { params: Promise<{ channe
           // limits the probe phase just computed, so a provider's spare
           // connections bound this phase as they bounded that one -- which
           // matters more here, since a capture holds its connection for a
-          // minute. Every candidate is sampled at once: the comparison needs
-          // the captures to overlap in time, and two at a time would leave
-          // feeds three and four with no audio in common with one and two.
+          // minute if the metadata pass falls back to audio. Capture all
+          // candidates at once whenever the lane limits allow it.
           consensusReport = await onDemand.run(() =>
             checkStreamConsensus(topCandidates, {
               sampleSeconds: FEED_SAMPLE_SECONDS,
@@ -563,6 +559,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
               userAgent: probeUserAgent(config),
               limits,
               alignment: FEED_ALIGNMENT,
+              playlistMetadata: true,
             }),
           );
           for (const outlier of consensusReport.outliers) {
@@ -592,7 +589,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
           // silently before, which made a broken run indistinguishable from a
           // skipped one.
           console.warn(
-            `${new Date().toISOString()} channel ${id} (${channel.name}): audio consensus failed -- ${errorText(error)}`,
+            `${new Date().toISOString()} channel ${id} (${channel.name}): feed comparison failed -- ${errorText(error)}`,
           );
         }
       }
@@ -601,7 +598,7 @@ export async function POST(request: Request, context: { params: Promise<{ channe
         // Nothing in the worker runs consensus, so absent a line here the
         // container logs carry no trace of it at all.
         console.log(
-          `${new Date().toISOString()} channel ${id} (${channel.name}): audio consensus ${describeConsensus(consensusReport)}`,
+          `${new Date().toISOString()} channel ${id} (${channel.name}): feed comparison ${describeConsensus(consensusReport)}`,
         );
       }
     }
