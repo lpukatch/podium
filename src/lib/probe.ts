@@ -26,13 +26,13 @@ import { mergeSoakProgress, type SoakProgress, SoakProgressMonitor } from './soa
 import {
   emptySoakVideoCoverage,
   SOAK_VIDEO_MAX_PIXELS,
-  SOAK_VISUAL_FILTER,
   type SoakLoopCandidate,
   type SoakVideoCoverage,
   type SoakVideoReason,
   type SoakVisual,
   type SoakVisualCandidates,
   SoakVisualMonitor,
+  soakVisualFilter,
 } from './soak-visual';
 
 const runningChildren = new Set<ChildProcess>();
@@ -1030,6 +1030,7 @@ export async function soakStream(
     /** Request visual sampling, with the last probed dimensions when available. */
     sampleVideo?: SoakVideoRequest;
     captureHoldingSample?: boolean;
+    captureScreen?: boolean;
     /** Benchmark only: finish a visual-only first leg on fresh agreement with this loop. */
     experimentalKnownLoop?: SoakLoopCandidate;
     /** Zero-based audio track to sample; omitted when analysis is disabled. */
@@ -1195,6 +1196,8 @@ export async function soakStream(
       ffmpegPath,
       sampleVideo,
       captureHoldingSample: options.captureHoldingSample,
+      captureScreen: options.captureScreen,
+      now,
       experimentalKnownLoop:
         legs.length === 0 && !samplerFailed ? options.experimentalKnownLoop : undefined,
       audioTrack,
@@ -1225,6 +1228,7 @@ export async function soakStream(
           coverage: leg.videoCoverage,
           candidates: leg.candidates,
           holdingSample: leg.holdingSample,
+          screenCapture: leg.screenCapture,
           reconnected: legs.length > 0 || Boolean(samplerFailed),
           ...(matchedLoop && { loopOnly: true }),
         };
@@ -1317,6 +1321,8 @@ function runSoakLeg(
     ffmpegPath: string;
     sampleVideo: SoakVideoRequest;
     captureHoldingSample?: boolean;
+    captureScreen?: boolean;
+    now: () => number;
     experimentalKnownLoop?: SoakLoopCandidate;
     audioTrack?: number;
     stop?: (() => boolean) | undefined;
@@ -1332,6 +1338,7 @@ function runSoakLeg(
   visual?: SoakVisual;
   candidates?: SoakVisualCandidates;
   holdingSample?: SoakContentObservation['holdingSample'];
+  screenCapture?: SoakContentObservation['screenCapture'];
   videoCoverage?: SoakVideoCoverage;
   audio?: SoakAudio;
   blackout?: SoakBlackout;
@@ -1349,12 +1356,14 @@ function runSoakLeg(
     }
   }
   const visual =
-    video && !deferredVideo ? new SoakVisualMonitor(options.captureHoldingSample) : undefined;
+    video && !deferredVideo
+      ? new SoakVisualMonitor(options.captureHoldingSample, options.captureScreen, options.now)
+      : undefined;
   const blackout = visual ? new SoakBlackoutMonitor((time) => visual.timestamp(time)) : undefined;
   const audioTrack = options.audioTrack;
   const audio = audioTrack !== undefined && !samplingSoakMedia ? new SoakAudioMonitor() : undefined;
   const knownLoop =
-    !options.captureHoldingSample && audioTrack === undefined
+    !options.captureHoldingSample && !options.captureScreen && audioTrack === undefined
       ? options.experimentalKnownLoop
       : undefined;
   const audioMap = `0:a:${audioTrack}`;
@@ -1394,7 +1403,7 @@ function runSoakLeg(
           '-map',
           '0:V:0',
           '-vf',
-          `${SOAK_VISUAL_FILTER},${SOAK_BLACKOUT_FILTER}`,
+          `${soakVisualFilter(Boolean(options.captureScreen))},${SOAK_BLACKOUT_FILTER}`,
           '-filter_threads',
           '1',
           '-fps_mode',
@@ -1569,6 +1578,7 @@ function runSoakLeg(
               : visual?.candidates
             : undefined,
         holdingSample: !videoDecodeFailed && !pixelLimit ? visual?.holdingSample : undefined,
+        screenCapture: !videoDecodeFailed && !pixelLimit ? visual?.screenCapture : undefined,
         videoCoverage: videoCoverage
           ? { ...videoCoverage, reason: videoReason }
           : deferredVideo

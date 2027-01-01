@@ -500,6 +500,8 @@ const configSchema = z.object({
   PODIUM_SOAK_WINDOW: z.string().default(''),
   /** Allow one automatic video investigation per pass around live kickoff. */
   PODIUM_SOAK_EVENT_CHECKS: bool(false),
+  /** Keep thumbnails from existing video checks for later operator review. */
+  PODIUM_SOAK_SCREEN_REVIEW: bool(false),
   /**
    * How long each soak holds its stream.
    *

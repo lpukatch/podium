@@ -772,7 +772,7 @@ unavailable, Podium cannot tell whether the stream stalled.
 When a cached check shows a video track, a soak can sample about one frame per second
 from the same connection. One soak at a time can sample video. The sampler
 looks for a freeze of at least twelve seconds or two matching cycles of about
-four to sixty seconds. Podium stores findings, not frames.
+four to sixty seconds. By default, Podium stores findings without saving images.
 
 These results do not change ranking. A static shot or an intentional replay
 can look like a freeze or loop. Small changes and longer loops can escape
@@ -799,6 +799,27 @@ If the programme guide has a next event, you can snooze a finding until that
 event starts. Suppression hides only that type of finding on that channel.
 Select **Show hidden findings** to restore it. Neither action changes probe
 verdicts or channel order. The dead stream list remains below the inbox.
+
+### Reviewing captured screens
+
+To review regional blackout messages or other holding screens after a
+broadcast, turn on **Capture still screens for review** under **Settings →
+App settings → Checking streams → Stability and long checks**.
+
+When an existing long video check sees a detailed, still picture for at least
+12 seconds, Podium can save one grayscale thumbnail. You can queue a soak on
+a channel or group, or let scheduled soaks capture candidates. A screen can only
+be captured while a check is sampling it. Moving or animated screens may not
+appear in the review queue.
+
+Open **Reliability → Screen review** to see the thumbnail, feed, provider,
+capture time, and programme when available. Podium groups similar captures.
+Enter a label such as “Regional blackout” and select **Remember holding
+screen**, or select **Dismiss** if the picture is ordinary programming. Podium
+keeps at most 128 recent capture records, and thumbnails expire after seven
+days or are removed when you review them. A remembered screen keeps only its
+fingerprint, which future video checks can match across channels. A review
+does not change stream order.
 
 ### Stability: the failure a check cannot see
 

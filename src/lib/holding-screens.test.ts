@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { describeContent } from './content-display';
 import { HOLDING_SAMPLE_TTL_MS, holdingFingerprint, matchesHoldingScreen } from './holding-screens';
 import type { SoakResult } from './probe';
+import { SCREEN_HEIGHT, SCREEN_REVIEW_TTL_MS, SCREEN_WIDTH } from './screen-capture';
 import { SOAK_CONTENT_EXPIRY_MS, SOAK_CONTENT_RETRY_MS } from './soak-content';
 import { CONFIRMATION_SOAK_REASON, targetedSoakCheck } from './soak-plan';
 import { SoakVisualMonitor } from './soak-visual';
@@ -117,6 +118,69 @@ describe('holding screen fingerprints', () => {
 });
 
 describe('holding screen review and follow-up', () => {
+  it('keeps a still thumbnail for later review even after the picture changes', () => {
+    let now = BASE;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const slate = artwork(196);
+    const sampler = new SoakVisualMonitor(false, true, () => now);
+    const feed = (frame: Uint8Array, timestamp: number) => {
+      const pixels = Uint8Array.from({ length: SCREEN_WIDTH * SCREEN_HEIGHT }, (_, i) => {
+        const y = Math.floor(i / SCREEN_WIDTH);
+        const x = i % SCREEN_WIDTH;
+        return frame[Math.floor((y * 8) / SCREEN_HEIGHT) * 9 + Math.floor((x * 9) / SCREEN_WIDTH)]!;
+      });
+      sampler.write(pixels.subarray(0, 100));
+      sampler.write(pixels.subarray(100));
+      sampler.timestamp(timestamp);
+    };
+    for (let i = 0; i < 12; i++) feed(slate, i);
+    expect(sampler.screenCapture).toBeUndefined();
+    feed(slate, 12);
+    now += 1_000;
+    feed(artwork(356), 13);
+    const capture = sampler.screenCapture!;
+    expect(capture.capturedAt).toBe(BASE);
+    expect(capture.png.subarray(1, 4).toString()).toBe('PNG');
+    expect(matchesHoldingScreen(capture.fingerprint, monitor(still(slate)).holdingSample!)).toBe(
+      true,
+    );
+
+    const store = new Store(':memory:');
+    try {
+      const result = finished(still(slate), now);
+      result.contentObservation!.screenCapture = capture;
+      const source = {
+        channel: 'Sports',
+        programme: 'Live game',
+        stream: 'Main feed',
+        provider: 'Provider',
+      };
+      store.finishSoak(USA, result, undefined, 'usa', { screenSource: source });
+      store.finishSoak(ESPN, result, undefined, 'espn', {
+        screenSource: { ...source, stream: 'Alternate feed' },
+      });
+      now += 86_400_000;
+      const groups = store.screenReview();
+      expect(groups).toHaveLength(1);
+      const group = groups[0]!;
+      expect(group.captures).toHaveLength(2);
+      expect(group.captures[0]).toMatchObject({ ...source, capturedAt: BASE });
+      expect(store.screenReviewImage(group.id)).toEqual(capture.png);
+      expect(store.screenReview(BASE + SCREEN_REVIEW_TTL_MS)).toEqual([]);
+      expect(store.screenReviewImage(group.id, BASE + SCREEN_REVIEW_TTL_MS)).toBeUndefined();
+      expect(store.reviewScreen(group.id, 'Regional blackout')).toBe('reviewed');
+      expect(store.screenReview()).toEqual([]);
+      expect(store.screenReviewImage(group.id)).toBeUndefined();
+      expect(store.holdingReferences()).toMatchObject([{ label: 'Regional blackout' }]);
+      store.recordSoakResult(ESPN, finished(still(slate), now), 'espn');
+      expect(store.soakResults([ESPN]).get(ESPN)?.holdingScreenMatch?.label).toBe(
+        'Regional blackout',
+      );
+    } finally {
+      store.close();
+    }
+  });
+
   it('saves an approved USA sample, matches ESPN, and stops matching on disable or deletion', () => {
     let now = BASE;
     vi.spyOn(Date, 'now').mockImplementation(() => now);

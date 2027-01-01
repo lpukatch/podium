@@ -48,6 +48,7 @@ import { ProviderGroupFilterEditor } from './provider-group-filter';
 import { QualityView } from './quality-view';
 import { RankingPreview } from './ranking-preview';
 import { SavedChannelViews } from './saved-channel-views';
+import { ScreenReviewView } from './screen-review-view';
 import { SettingsView } from './settings-view';
 import { SharedStreamClaims } from './shared-stream-claims';
 import { StatsView } from './stats-view';
@@ -311,6 +312,7 @@ const TAB_LABELS = {
   progress: 'Live progress',
   providers: 'Provider groups',
   history: 'Change history',
+  'screen-review': 'Screen review',
   ranking: 'Ranking',
   quality: 'Quality insights',
   matching: 'Name cleanup',
@@ -324,7 +326,7 @@ const AREAS: Array<{ id: string; label: string; views: [Tab, ...Tab[]] }> = [
   {
     id: 'reliability',
     label: 'Reliability',
-    views: ['progress', 'history'],
+    views: ['progress', 'history', 'screen-review'],
   },
   {
     id: 'optimization',
@@ -1564,6 +1566,10 @@ export default function Page() {
             {tab === 'progress' && <ProgressView />}
 
             {tab === 'history' && <ChangeHistory />}
+
+            {tab === 'screen-review' && (
+              <ScreenReviewView onOpenSettings={() => openTab('settings')} />
+            )}
 
             {tab === 'stats' && (
               <>
