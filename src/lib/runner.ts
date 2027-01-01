@@ -3930,6 +3930,9 @@ export class Runner {
     const slots = [...limits.values()].reduce((sum, free) => sum + Math.max(0, free), 0);
 
     const phaseStart = new Date();
+    const screenProgrammes = config.PODIUM_SOAK_SCREEN_REVIEW
+      ? currentProgrammes(context.epgRows as Parameters<typeof currentProgrammes>[0], phaseStart)
+      : undefined;
     const contentSource = reorderChannelKey(config.DISPATCHARR_URL, undefined);
     const baseline = new SoakBaseline();
     const saveBaseline = () => {
@@ -4871,6 +4874,7 @@ export class Runner {
               sampleVideo: knownVideo && !samplerReserved ? verdict.result : false,
               captureHoldingSample:
                 Boolean(knownVideo && !samplerReserved) && store.needsHoldingSample(job.streamId),
+              captureScreen: config.PODIUM_SOAK_SCREEN_REVIEW,
               // Audio and video take the same sampler slot in soakStream.
               audioTrack:
                 audioExpected && !samplerReserved ? Math.max(0, preferredTrack ?? 0) : undefined,
@@ -5089,6 +5093,15 @@ export class Runner {
                 // chance to rewrite the verdict.
                 const probeFoundNoVideo =
                   verdict !== undefined && !verdict.alive && verdict.result.error === '';
+                const screen = result.contentObservation?.screenCapture;
+                const screenChannel = screen
+                  ? context.channels.find((channel) =>
+                      channelId != null
+                        ? channel.id === channelId
+                        : channel.streams.includes(job.streamId),
+                    )
+                  : undefined;
+                const programme = screenProgrammes?.get(screenChannel?.tvgId ?? '');
                 store.finishSoak(
                   job.streamId,
                   {
@@ -5115,6 +5128,15 @@ export class Runner {
                     contentSource,
                     followUp: target?.followUp,
                     contentScope: stream && contentScope(stream, selected?.content ?? null),
+                    screenSource: screen && {
+                      channel: screenChannel?.name ?? null,
+                      programme:
+                        programme && screen.capturedAt < programme.end.getTime()
+                          ? programme.title
+                          : null,
+                      stream: name,
+                      provider: providerNames.get(job.providerId) ?? `#${job.providerId}`,
+                    },
                     reportMatches: (channelId) => {
                       const gate = soakGate.channel(channelId);
                       return !('reason' in gate) && gate.content === (selected?.content ?? null);

@@ -1,4 +1,10 @@
-import { HOLDING_SAMPLE_FRAMES, type HoldingFrame, holdingFrame } from './holding-screens';
+import {
+  HOLDING_SAMPLE_FRAMES,
+  type HoldingFrame,
+  holdingFingerprint,
+  holdingFrame,
+} from './holding-screens';
+import { SCREEN_HEIGHT, SCREEN_WIDTH, type ScreenCapture, screenPng } from './screen-capture';
 
 const WIDTH = 9;
 const HEIGHT = 8;
@@ -17,7 +23,29 @@ const MAX_SPATIAL_DIFFERENCE = 3;
 
 // Leave room for coded-frame alignment around UHD and DCI 4K.
 export const SOAK_VIDEO_MAX_PIXELS = 4096 * 2304;
-export const SOAK_VISUAL_FILTER = `select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1),scale=${WIDTH}:${HEIGHT}:flags=area,format=gray`;
+export function soakVisualFilter(captureScreen: boolean): string {
+  const [width, height] = captureScreen ? [SCREEN_WIDTH, SCREEN_HEIGHT] : [WIDTH, HEIGHT];
+  return `select=isnan(prev_selected_t)+gte(t-prev_selected_t\\,1),scale=${width}:${height}:flags=area,format=gray`;
+}
+
+export const SOAK_VISUAL_FILTER = soakVisualFilter(false);
+
+function signaturePixels(pixels: Uint8Array): Uint8Array {
+  const width = SCREEN_WIDTH / WIDTH;
+  const height = SCREEN_HEIGHT / HEIGHT;
+  const result = new Uint8Array(FRAME_BYTES);
+  for (let y = 0; y < HEIGHT; y++) {
+    for (let x = 0; x < WIDTH; x++) {
+      let sum = 0;
+      for (let dy = 0; dy < height; dy++) {
+        const start = (y * height + dy) * SCREEN_WIDTH + x * width;
+        for (let dx = 0; dx < width; dx++) sum += pixels[start + dx]!;
+      }
+      result[y * WIDTH + x] = Math.round(sum / (width * height));
+    }
+  }
+  return result;
+}
 
 export type SoakVisual =
   { kind: 'freeze'; seconds: number } | { kind: 'loop'; periodSeconds: number; confidence: number };
@@ -125,9 +153,9 @@ export function matchingSoakLoops(a: SoakLoopCandidate, b: SoakLoopCandidate): b
   });
 }
 
-/** Keep signatures and one partial frame. Samples never cross reconnects. */
+/** Pair frames with their media timestamps. Samples never cross reconnects. */
 export class SoakVisualMonitor {
-  private frame = new Uint8Array(FRAME_BYTES);
+  private frame: Uint8Array;
   private offset = 0;
   private history: { signature: SoakFrameSignature; time: number }[] = [];
   private still: SoakFrameSignature | undefined;
@@ -136,13 +164,28 @@ export class SoakVisualMonitor {
   private previous = NaN;
   private windowSeconds = 0;
   private coverage = emptySoakVideoCoverage('insufficient_coverage');
-  private frames: { signature: SoakFrameSignature; holding?: HoldingFrame }[] = [];
+  private frames: {
+    signature: SoakFrameSignature;
+    holding?: HoldingFrame;
+    pixels?: Uint8Array;
+  }[] = [];
   private timestamps: number[] = [];
   private overflow = false;
   private latestLoop: SoakLoopCandidate | undefined;
+  private capture?: ScreenCapture;
   readonly candidates: SoakVisualCandidates = {};
 
-  constructor(private readonly captureHoldingSample = false) {}
+  constructor(
+    private readonly captureHoldingSample = false,
+    private readonly captureScreen = false,
+    private readonly now = Date.now,
+  ) {
+    this.frame = new Uint8Array(captureScreen ? SCREEN_WIDTH * SCREEN_HEIGHT : FRAME_BYTES);
+  }
+
+  get screenCapture(): ScreenCapture | undefined {
+    return this.overflow ? undefined : this.capture;
+  }
 
   get holdingSample(): HoldingFrame[] | undefined {
     return this.overflow || !this.captureHoldingSample ? undefined : this.holdingFrames;
@@ -186,14 +229,19 @@ export class SoakVisualMonitor {
 
   write(chunk: Uint8Array): void {
     for (let start = 0; start < chunk.length && !this.overflow; ) {
-      const end = Math.min(chunk.length, start + FRAME_BYTES - this.offset);
+      const end = Math.min(chunk.length, start + this.frame.length - this.offset);
       this.frame.set(chunk.subarray(start, end), this.offset);
       this.offset += end - start;
       start = end;
-      if (this.offset !== FRAME_BYTES) continue;
+      if (this.offset !== this.frame.length) continue;
+      const small = this.captureScreen ? signaturePixels(this.frame) : this.frame;
       this.frames.push({
-        signature: signature(this.frame),
-        holding: this.captureHoldingSample ? holdingFrame(this.frame, WIDTH, HEIGHT) : undefined,
+        signature: signature(small),
+        holding:
+          this.captureHoldingSample || this.captureScreen
+            ? holdingFrame(small, WIDTH, HEIGHT)
+            : undefined,
+        pixels: this.captureScreen && !this.capture ? this.frame.slice() : undefined,
       });
       this.drain();
       this.offset = 0;
@@ -203,7 +251,7 @@ export class SoakVisualMonitor {
   private drain(): void {
     while (this.frames.length && this.timestamps.length) {
       const frame = this.frames.shift()!;
-      this.sample(frame.signature, frame.holding, this.timestamps.shift()!);
+      this.sample(frame.signature, frame.holding, this.timestamps.shift()!, frame.pixels);
     }
     if (Math.max(this.frames.length, this.timestamps.length) > MAX_PENDING_SAMPLES) {
       this.overflow = true;
@@ -227,6 +275,7 @@ export class SoakVisualMonitor {
     current: SoakFrameSignature,
     holding: HoldingFrame | undefined,
     time: number,
+    pixels?: Uint8Array,
   ): void {
     this.latestLoop = undefined;
     const gap = time - this.previous;
@@ -255,6 +304,12 @@ export class SoakVisualMonitor {
       this.stillSince = time;
     }
     if (time - this.stillSince >= FREEZE_FRAMES - 1) {
+      if (pixels && !this.capture) {
+        const fingerprint = holdingFingerprint(this.holdingFrames);
+        if (fingerprint?.kind === 'static') {
+          this.capture = { capturedAt: this.now(), fingerprint, png: screenPng(pixels) };
+        }
+      }
       const seconds = Math.floor(time - this.stillSince);
       const previous = this.candidates.freeze;
       const adequate = this.windowSeconds >= SOAK_CONTENT_MIN_WINDOW_SECONDS;

@@ -81,6 +81,13 @@ function similar(a: HoldingFrame, b: HoldingFrame): boolean {
   return true;
 }
 
+export function matchingStaticHoldingScreens(
+  a: HoldingFingerprint,
+  b: HoldingFingerprint,
+): boolean {
+  return a.kind === 'static' && b.kind === 'static' && similar(a.frames[0]!, b.frames[0]!);
+}
+
 export function holdingFingerprint(frames: HoldingFrame[]): HoldingFingerprint | undefined {
   const tail = frames.slice(-MATCH_FRAMES);
   if (tail.length < MATCH_FRAMES || !tail.every(informative)) return undefined;

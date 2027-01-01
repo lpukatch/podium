@@ -1,4 +1,5 @@
 import type { HoldingFrame } from './holding-screens';
+import type { ScreenCapture } from './screen-capture';
 import {
   matchingSoakLoops,
   SOAK_CONTENT_MIN_WINDOW_SECONDS,
@@ -58,6 +59,8 @@ export interface SoakContentObservation {
   coverage: SoakVideoCoverage;
   candidates: SoakVisualCandidates;
   holdingSample?: HoldingFrame[];
+  /** Private review image; it is not part of the published soak diagnostics. */
+  screenCapture?: ScreenCapture;
   /** A reconnect can supply new positive evidence, but cannot verify recovery. */
   reconnected: boolean;
   /** A shortened, positive-only observation cannot verify recovery of another fault. */

@@ -715,6 +715,15 @@ export const FIELDS: FieldSpec[] = [
     group: 'stability-soak',
   },
   {
+    key: 'PODIUM_SOAK_SCREEN_REVIEW',
+    kind: 'boolean',
+    label: 'Capture still screens for review',
+    help: 'Save a thumbnail when an existing long video check sees a still picture. Review candidates under Reliability → Screen review.',
+    more: 'Podium keeps up to 128 candidates locally for seven days. This does not start more checks or change stream order.',
+    section: 'probing',
+    group: 'stability-soak',
+  },
+  {
     key: 'PODIUM_SOAK_SECONDS',
     kind: 'number',
     label: 'Soak length (seconds)',

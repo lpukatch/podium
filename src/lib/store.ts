@@ -52,6 +52,7 @@ import {
   type HoldingReference,
   holdingFingerprint,
   matchesHoldingScreen,
+  matchingStaticHoldingScreens,
 } from './holding-screens';
 import {
   type PassFailureReason,
@@ -77,6 +78,13 @@ import {
   type ReorderCause,
   type ReorderHistoryEntry,
 } from './reorder-history';
+import {
+  SCREEN_REVIEW_LIMIT,
+  SCREEN_REVIEW_TTL_MS,
+  type ScreenCapture,
+  type ScreenReviewGroup,
+  type ScreenReviewSource,
+} from './screen-capture';
 import {
   SOAK_BASELINE_EVENT_LIMIT,
   SOAK_BASELINE_HOUR_MS,
@@ -790,6 +798,15 @@ CREATE TABLE IF NOT EXISTS holding_screen_references (
     captured_at     INTEGER NOT NULL,
     enabled         INTEGER NOT NULL DEFAULT 1,
     last_matched_at INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS screen_review (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    stream_id   INTEGER NOT NULL,
+    captured_at INTEGER NOT NULL,
+    source      TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    png         BLOB
 );
 
 CREATE TABLE IF NOT EXISTS viewer_diagnostic_signals (
@@ -2481,6 +2498,7 @@ export class Store {
         now - LOOP_HISTORY_TTL_MS,
       );
       this.sql('DELETE FROM playback_reports WHERE last_seen_at < ?').run(now - 30 * 86_400_000);
+      this.sql('DELETE FROM screen_review WHERE captured_at <= ?').run(now - SCREEN_REVIEW_TTL_MS);
       this.sql(
         'UPDATE playback_reports SET holding_sample = NULL, holding_sample_at = NULL WHERE holding_sample_at <= ?',
       ).run(now - HOLDING_SAMPLE_TTL_MS);
@@ -4758,6 +4776,124 @@ export class Store {
     return rows.map((row) => ({ ...row, enabled: Boolean(row.enabled) }));
   }
 
+  private saveScreenCapture(streamId: number, capture: ScreenCapture, source: ScreenReviewSource) {
+    const cutoff = Date.now() - SCREEN_REVIEW_TTL_MS;
+    const known = this.sql(
+      `SELECT fingerprint FROM holding_screen_references WHERE enabled = 1
+       UNION ALL SELECT fingerprint FROM screen_review WHERE stream_id = ? AND captured_at > ?`,
+    ).all(streamId, cutoff) as { fingerprint: string }[];
+    if (
+      known.some(({ fingerprint }) =>
+        matchingStaticHoldingScreens(JSON.parse(fingerprint), capture.fingerprint),
+      )
+    ) {
+      return;
+    }
+    this.sql(
+      `INSERT INTO screen_review (stream_id, captured_at, source, fingerprint, png)
+       VALUES (?, ?, ?, ?, ?)`,
+    ).run(
+      streamId,
+      capture.capturedAt,
+      JSON.stringify(source),
+      JSON.stringify(capture.fingerprint),
+      capture.png,
+    );
+    this.sql(
+      `DELETE FROM screen_review WHERE captured_at <= ? OR id IN (
+         SELECT id FROM screen_review ORDER BY captured_at DESC, id DESC LIMIT -1 OFFSET ?
+       )`,
+    ).run(cutoff, SCREEN_REVIEW_LIMIT);
+  }
+
+  private pendingScreenGroups(now: number) {
+    // The oldest capture anchors the group so new matches do not change its review ID.
+    const rows = this.sql(
+      `SELECT id, captured_at AS capturedAt, source, fingerprint FROM screen_review
+       WHERE png IS NOT NULL AND captured_at > ? ORDER BY captured_at, id`,
+    ).all(now - SCREEN_REVIEW_TTL_MS) as {
+      id: number;
+      capturedAt: number;
+      source: string;
+      fingerprint: string;
+    }[];
+    const groups: {
+      fingerprint: HoldingFingerprint;
+      rows: (typeof rows)[number][];
+    }[] = [];
+    for (const row of rows) {
+      const fingerprint = JSON.parse(row.fingerprint) as HoldingFingerprint;
+      const group = groups.find((group) =>
+        matchingStaticHoldingScreens(group.fingerprint, fingerprint),
+      );
+      if (group) group.rows.push(row);
+      else groups.push({ fingerprint, rows: [row] });
+    }
+    return groups;
+  }
+
+  screenReview(now = Date.now()): ScreenReviewGroup[] {
+    return this.pendingScreenGroups(now)
+      .reverse()
+      .map(({ rows }) => ({
+        id: rows[0]!.id,
+        captures: rows.map(({ id, source, capturedAt }) => ({
+          ...(JSON.parse(source) as ScreenReviewSource),
+          id,
+          capturedAt,
+        })),
+      }));
+  }
+
+  screenReviewImage(id: number, now = Date.now()): Buffer | undefined {
+    const row = this.sql(
+      'SELECT png FROM screen_review WHERE id = ? AND png IS NOT NULL AND captured_at > ?',
+    ).get(id, now - SCREEN_REVIEW_TTL_MS) as { png: Buffer } | undefined;
+    return row?.png;
+  }
+
+  reviewScreen(
+    id: number,
+    label: string | null,
+    now = Date.now(),
+  ): 'reviewed' | 'unavailable' | 'full' {
+    return this.db
+      .transaction(() => {
+        const group = this.pendingScreenGroups(now).find(({ rows }) => rows[0]!.id === id);
+        if (!group) return 'unavailable' as const;
+        if (label !== null) {
+          const result = this.insertHoldingReference(
+            label,
+            group.fingerprint,
+            group.rows[0]!.capturedAt,
+          );
+          if (result === 'full') return result;
+        }
+        // Keep only short-lived metadata so a repeat on the same feed does not
+        // immediately put a dismissed picture back in the queue.
+        this.sql(
+          `UPDATE screen_review SET png = NULL WHERE id IN (SELECT value FROM json_each(?))`,
+        ).run(JSON.stringify(group.rows.map(({ id }) => id)));
+        return 'reviewed' as const;
+      })
+      .immediate();
+  }
+
+  private insertHoldingReference(
+    label: string,
+    fingerprint: HoldingFingerprint,
+    sampleAt: number,
+  ): 'saved' | 'full' {
+    const { count } = this.sql('SELECT COUNT(*) AS count FROM holding_screen_references').get() as {
+      count: number;
+    };
+    if (count >= HOLDING_REFERENCE_LIMIT) return 'full';
+    this.sql(
+      'INSERT INTO holding_screen_references (label, fingerprint, kind, captured_at) VALUES (?, ?, ?, ?)',
+    ).run(label, JSON.stringify(fingerprint), fingerprint.kind, sampleAt);
+    return 'saved';
+  }
+
   needsHoldingSample(streamId: number): boolean {
     const { needed } = this.sql(
       `SELECT EXISTS (SELECT 1 FROM holding_screen_references WHERE enabled = 1)
@@ -4787,15 +4923,8 @@ export class Store {
         if (!row) return 'unavailable' as const;
         const { fingerprint, streamHash } = JSON.parse(row.holding_sample) as StagedHoldingSample;
         if (streamHash !== identities.get(row.stream_id)) return 'unavailable' as const;
-        const { count } = this.sql(
-          'SELECT COUNT(*) AS count FROM holding_screen_references',
-        ).get() as {
-          count: number;
-        };
-        if (count >= HOLDING_REFERENCE_LIMIT) return 'full' as const;
-        this.sql(
-          'INSERT INTO holding_screen_references (label, fingerprint, kind, captured_at) VALUES (?, ?, ?, ?)',
-        ).run(label, JSON.stringify(fingerprint), fingerprint.kind, sampleAt);
+        const result = this.insertHoldingReference(label, fingerprint, sampleAt);
+        if (result === 'full') return result;
         this.sql(
           'UPDATE playback_reports SET holding_sample = NULL, holding_sample_at = NULL WHERE id = ?',
         ).run(reportId);
@@ -5535,16 +5664,22 @@ export class Store {
       contentSource,
       followUp,
       reportMatches = () => true,
+      screenSource,
     }: {
       contentScope?: string;
       contentSource?: string;
       followUp?: SoakFollowUp;
       reportMatches?: (channelId: number) => boolean;
+      screenSource?: ScreenReviewSource;
     } = {},
   ): void {
     this.db
       .transaction(() => {
         this.saveSoakResult(streamId, result, streamHash, contentScope, contentSource, followUp);
+        const capture = result.contentObservation?.screenCapture;
+        if (capture && screenSource && !result.stopped && !result.contentObservation?.reconnected) {
+          this.saveScreenCapture(streamId, capture, screenSource);
+        }
         if (!request) return;
         let spent = this.sql(
           `DELETE FROM soak_requests
@@ -6339,6 +6474,7 @@ export class Store {
       this.sql('DELETE FROM scoped_content_evidence').run();
       this.sql('DELETE FROM playback_reports').run();
       this.sql('DELETE FROM holding_screen_references').run();
+      this.sql('DELETE FROM screen_review').run();
       this.sql('DELETE FROM viewer_diagnostic_signals').run();
       // Records of past passes and state derived from them. A reset that kept
       // any of these would leave the UI and the metrics narrating data the
