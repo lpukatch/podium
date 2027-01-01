@@ -1,11 +1,32 @@
 import { DatabaseSync } from 'node:sqlite';
 
-const [path, hours = '24'] = process.argv.slice(2);
+const hourMs = 3_600_000;
+const now = Date.now();
+const [path, hours = '24', flag, endHour, ...extra] = process.argv.slice(2);
 const lookbackHours = Number(hours);
-if (!path || !Number.isSafeInteger(lookbackHours) || lookbackHours < 1 || lookbackHours > 168) {
-  console.error('Usage: node .ci/scripts/report-soak-coverage.mjs <podium.db> [hours: 1–168]');
+const end = endHour === undefined ? now : Date.parse(endHour);
+if (
+  !path ||
+  !Number.isSafeInteger(lookbackHours) ||
+  lookbackHours < 1 ||
+  lookbackHours > 168 ||
+  extra.length > 0 ||
+  (flag !== undefined &&
+    (flag !== '--end-hour' ||
+      !/^\d{4}-\d\d-\d\dT\d\d:00:00Z$/.test(endHour ?? '') ||
+      !Number.isFinite(end) ||
+      new Date(end).toISOString().replace('.000Z', 'Z') !== endHour ||
+      end > now))
+) {
+  console.error(
+    'Usage: node .ci/scripts/report-soak-coverage.mjs <podium.db> [hours: 1–168] [--end-hour YYYY-MM-DDTHH:00:00Z]',
+  );
   process.exit(1);
 }
+const since = end - lookbackHours * hourMs;
+const last = flag === '--end-hour' ? end - 1 : now;
+const lastHour = Math.floor(last / hourMs);
+const firstHour = lastHour - lookbackHours + 1;
 
 const db = new DatabaseSync(path, { readOnly: true, timeout: 2_000 });
 try {
@@ -33,11 +54,6 @@ try {
     console.error(`Content health schema is incomplete: ${missing.join(', ')}`);
     process.exitCode = 1;
   } else {
-    const now = Date.now();
-    const hourMs = 3_600_000;
-    const since = now - lookbackHours * hourMs;
-    const lastHour = Math.floor(now / hourMs);
-    const firstHour = lastHour - lookbackHours + 1;
     const latestSoakResults = db
       .prepare(`
         WITH results AS (
@@ -68,7 +84,7 @@ try {
                ROUND(MAX(seconds), 2) AS maxSampledSeconds
         FROM classified GROUP BY context, outcome ORDER BY context, outcome
       `)
-      .all(since, now);
+      .all(since, last);
     const retainedContentEvidence = db
       .prepare(`
         SELECT CASE
@@ -88,14 +104,27 @@ try {
         WHERE completed_at BETWEEN ? AND ? AND content_evidence IS NOT NULL
         GROUP BY state ORDER BY state
       `)
-      .all(since, now);
+      .all(since, last);
     const holdingScreens = db
       .prepare(`
         SELECT COUNT(*) AS saved, COUNT(CASE WHEN enabled = 1 THEN 1 END) AS enabled,
                COUNT(CASE WHEN last_matched_at BETWEEN ? AND ? THEN 1 END) AS matchedInWindow
         FROM holding_screen_references
       `)
-      .get(since, now);
+      .get(since, last);
+    const deliveryColumns = new Set(
+      tableInfo.all('connect_delivery_history').map(({ name }) => name),
+    );
+    const playbackSignals = deliveryColumns.has('viewer_source')
+      ? db.prepare(`
+          SELECT event, COUNT(*) AS accepted,
+                 COUNT(CASE WHEN viewer_source IS NOT NULL THEN 1 END) AS viewerMatched
+          FROM connect_delivery_history
+          WHERE received_at BETWEEN ? AND ? AND status = 204
+            AND event IN ('channel_buffering', 'stream_switch', 'channel_error')
+          GROUP BY event ORDER BY event
+        `).all(since, last)
+      : null;
     const hasBaseline = tableInfo.all('soak_baseline').length > 0;
     const baseline = hasBaseline ? {} : null;
     if (baseline) {
@@ -146,13 +175,13 @@ try {
       ? {
           // A cycle belongs to the window its original due time falls in.
           // Later attempts update that same row, even across UTC hours.
-          attribution: 'original due time; outcomes as of through, expiry is exclusive',
+          attribution: 'original due time; outcomes as of observedAt, expiry is exclusive',
           coverage: 'Only cycles observed by the scheduler and still retained. Earlier or unobserved work is unknown.',
           firstRetainedDueAt: db.prepare('SELECT MIN(due_at) AS at FROM soak_follow_ups').get().at,
           due: db.prepare(`
             SELECT work, COUNT(*) AS cycles FROM soak_follow_ups
             WHERE due_at BETWEEN ? AND ? GROUP BY work ORDER BY work
-          `).all(since, now),
+          `).all(since, last),
           outcomes: db.prepare(`
             WITH classified AS (
               SELECT work, first_started_at, verdict,
@@ -166,7 +195,7 @@ try {
             SELECT work, outcome, verdict, COUNT(*) AS cycles,
                    COUNT(first_started_at) AS started
             FROM classified GROUP BY work, outcome, verdict ORDER BY work, outcome, verdict
-          `).all(now, since, now),
+          `).all(now, since, last),
           dueToFinish: db.prepare(`
             WITH delays AS (
               SELECT work, verdict IS NOT NULL AS withVerdict, CASE
@@ -180,23 +209,25 @@ try {
             )
             SELECT work, delay, withVerdict, COUNT(*) AS cycles
             FROM delays GROUP BY work, delay, withVerdict ORDER BY work, delay, withVerdict
-          `).all(since, now),
+          `).all(since, last),
         }
       : null;
     console.log(
       JSON.stringify(
         {
           since: new Date(since).toISOString(),
-          through: new Date(now).toISOString(),
+          through: new Date(end).toISOString(),
+          observedAt: new Date(now).toISOString(),
           latestSoakResults,
           retainedContentEvidence,
           holdingScreens,
+          playbackSignals,
           baseline,
           followUps,
           baselineWindow: hasBaseline
             ? {
                 from: new Date(firstHour * hourMs).toISOString(),
-                through: new Date(now).toISOString(),
+                through: new Date(end).toISOString(),
               }
             : null,
         },
