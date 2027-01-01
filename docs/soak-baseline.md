@@ -1,5 +1,56 @@
 # Phase 5 soak baseline (#674, #657)
 
+## December 31, 2026: matched UTC field windows
+
+The deployed web and worker reported `1.21.0+g1f6e5cd`; the pod was ready by
+17:17 UTC. The table compares phase-start buckets for 18:00–03:00 UTC on
+consecutive days. The first window is a reference for the same hours on the
+previous day. The windows match in clock time but do not control for the
+programmes, accounts, viewer demand or builds that supplied the work.
+No new provider diagnostics ran.
+
+| Work | Eligible / first attempts / adequate | Median / p95 start delay upper bound | Blocked by deadline | Opens / reopens | Connection-seconds |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Event, Dec 30 → Dec 31 | 3,689 / 52 / 41 → 3,725 / 80 / 72 | 30 / 30 min → 30 / 30 min | 1,085 → 1,142 | 55 / 3 → 80 / 0 | 10,912 → 18,414 |
+| Confirmation, Dec 30 → Dec 31 | 92 / 47 / 35 → 25 / 15 / 15 | 10 / 30 min → 2 / 15 min | 10 → 6 | 49 / 2 → 15 / 0 | 9,059 → 3,601 |
+| Recovery, Dec 30 → Dec 31 | 6 / 3 / 2 → 2 / 0 / 0 | 2 / 30 min → no starts | 0 → 2 | 3 / 0 → 0 / 0 | 720 → 0 |
+
+No routine checks started in either window. Retained programme counts went
+from 341 eligible and 39 adequate to 397 eligible and 68 adequate. The table
+counts opportunities per pass; the programme counts deduplicate retained
+entries and can undercount a historical window. In the second window sampler
+reservations blocked 2,385 event opportunities. Four of 19 due confirmation
+cycles and the one due recovery cycle expired without a verdict. The
+scheduler's deadline counter counts opportunities it could not fit; it is
+separate from a cycle expiring without a verdict.
+
+For #597, the windows averaged 10.7 → 11.6 free slots and 8.3 → 8.7 usable slots
+per pass (107 → 99 passes). Mean available memory was 1,576 → 1,469 MiB.
+Event work still had a 30-minute median and p95 delay bucket ceiling in both
+windows. The slot figures are aggregate pass snapshots and cannot size a
+single provider's capacity or predict an overnight routine pass.
+
+In the same windows, whole-container CPU averaged 341 → 358 millicores
+and the peak sampled working set was 853 → 734 MiB, using one-minute
+monitoring samples. The current pod's cgroup peak since start was about
+1,606 MiB against a 2 GiB limit; that peak covers a different interval and
+includes memory outside the working set.
+
+Accepted buffering deliveries matched to a viewer went from 25 to 3, and
+accepted switch notifications went from 18 to 2. The monitored Dispatcharr's
+active-client gauge summed to about 6.02 → 2.08 client-hours (537 → 540
+one-minute samples out of 540). That gauge is an exposure proxy, not a
+viewer-only denominator, and traffic differed across the windows. The
+delivery counts do not link incidents to sampler use. Neither these counts
+nor whole-container metrics establish viewer impact or decoder-only cost.
+
+To reproduce the two retained windows while the hour buckets are available:
+
+```sh
+node .ci/scripts/report-soak-coverage.mjs /path/to/podium.db 9 --end-hour 2026-12-31T03:00:00Z
+node .ci/scripts/report-soak-coverage.mjs /path/to/podium.db 9 --end-hour 2027-01-01T03:00:00Z
+```
+
 ## Overnight production baseline: December 22, 2026
 
 At 09:34 Eastern, the web and worker both returned HTTP 200 on
@@ -78,7 +129,18 @@ exported. Hour buckets expire after seven days.
 
 The report prints `baselineWindow` separately from `since`: baseline totals use
 the current UTC hour bucket and the preceding buckets in the requested range.
-A one-hour baseline covers the current partial hour only.
+A one-hour baseline covers the current partial hour only. Use `--end-hour`
+with a UTC hour boundary to compare complete windows. The boundary is
+exclusive. Soak baseline totals are attributed to phase start and only include
+phases saved by the time the report runs. Historical runs use retained rows:
+newer results can replace latest soak rows or move a programme's last eligible,
+attempted or adequate hour forward.
+
+`playbackSignals` counts retained, accepted Dispatcharr buffering, switch and
+error deliveries. Only buffering can have a saved viewer match. An empty
+array means no such deliveries were retained for the window; `null` means the
+database schema cannot provide the breakdown. These are neither viewer hours
+nor estimates of viewer disruption.
 
 `eligible` counts candidate opportunities per worker pass. `eligible_programmes`
 counts distinct eligible live screening programmes over `baselineWindow`, with
@@ -263,6 +325,32 @@ The measured 4K pair passed the CPU target and used less peak memory. The
 These pairs do not establish memory or accuracy across fixtures in the field.
 Keep decoder defaults and leave early exit in the benchmark.
 
+### December 31 repeat on the deployed source revision
+
+Run the same low-motion 15-second 2160p HEVC fixture and wrapper, on
+`1f6e5cd` with FFmpeg n9.1 and a Ryzen AI 5 340. Seed the reference first.
+Use a fresh 2 GiB cgroup for each measurement. Run `sample` and `early` with
+the same 50-second budget, and run the paired `copy` controls for 50 and 29
+seconds. The seed only produces a reference and is excluded from the cost
+comparison, as it is reused by both measured modes.
+
+| Mode | Loopback connection | FFmpeg CPU | FFmpeg peak RSS | Peak cgroup memory | Verdict |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Copy, fixed control | 50.01 s | 0.30 s | 56.34 MiB | 83.67 MiB | Unknown |
+| Normal video sampling | 50.02 s | 19.36 s | 169.03 MiB | 195.03 MiB | Verified 15 s repeat |
+| Copy, short control | 29.02 s | 0.20 s | 56.05 MiB | 80.56 MiB | Unknown |
+| Experimental known-loop early exit | 28.64 s | 10.41 s | 168.89 MiB | 190.19 MiB | Verified 15 s repeat |
+
+One connection per run; no reopens, failed dials, or drops. The matched
+copy-subtracted FFmpeg cost per verified repeat fell from 19.06 to 10.21
+CPU-seconds (46.4%). That is 3.15 → 5.88 verified repeats per incremental
+decoder CPU-minute and 1.20 → 2.09 per loopback connection-minute. Returning
+the result took 21.38 seconds less connection time. There were two correct
+positive verdicts and two copy-only unknowns. This single positive fixture
+cannot estimate false positives or misses; the earlier fixture matrix and
+field labels are separate evidence. No provider connection or viewer session
+was used in this comparison.
+
 ## Gates for #679–#682
 
 Collect field telemetry on eligible automatic checks under the same viewer and
@@ -272,7 +360,14 @@ fault observations. Use ordinary scheduled and viewer-requested checks:
 ordinary sport, static and low-motion shots, promos/replays, intentional slates
 (coordinate with #673), short and long loops, intermittent faults, and weak or
 fragmented coverage. Count both missed faults and false positives by fault
-kind; keep unknowns separate. For deadline recovery, replay #5354 → #5365 and
+kind; keep unknowns separate. For each field label, record the expected
+content state and the time span the operator could verify on an existing
+viewer session. Compare that label with the automatic observation of the
+same programme and time span. Leave samples without an independent label
+unknown, and count incomplete negatives separately from verified clean
+observations. Use #673 for artwork-specific labels and negatives.
+
+For deadline recovery, replay #5354 → #5365 and
 compare p95 wait plus a complete soak and cooldown with the remaining hold.
 Require a live outside-window completion when capacity permits. Under pressure,
 do not wake solely for the blocked target again before five minutes unless
@@ -292,13 +387,18 @@ at least 25% lower incremental CPU per verified 4K repeat with no peak-memory
 or accuracy regression. #681
 requires #678 and #679, fresh positive evidence to extend a hold and two
 independent adequate clean samples to recover. #682 must expose those decisions
-and rollback before wider rollout.
+and rollback before wider rollout. The December 31 window and fixture
+comparison do not meet the field gate: there is no matched viewer exposure
+or independently labelled field set, and the due recovery expired without
+a verdict.
+
 ## Follow-up verdict timing
 
 The coverage report includes `followUps` on databases that have the follow-up
 ledger. It counts a confirmation or recovery cycle once, in the window that
 contains its original due time. Its first start and verdict can be in later UTC
-hours. The report uses the state at the time it runs. A verdict at the exact
+hours. The report uses the state at `observedAt`, even when selecting an
+earlier due-time window. A verdict at the exact
 expiry time is late. A cycle with no verdict remains pending until expiry or
 until newer evidence replaces it.
 
